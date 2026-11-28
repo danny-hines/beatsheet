@@ -1,6 +1,7 @@
 import { classifyGeneratedAssets, formatTime, type Asset, type Project } from "@beatsheet/schema";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ASSET_DRAG, desktop, FOLDERS_APART, hideBroken, pickFootage, posterUrl, stripUrl, pathParts } from "../lib";
+import { matchesAssetQuery, matchesCastQuery, searchTokens } from "../librarySearch";
 import type { RecordKind } from "../record";
 import { actions, getState, useProject, useStore } from "../store";
 import { RecorderDialog, RecordMenu } from "./Recorder";
@@ -36,6 +37,8 @@ export function Library() {
   const projectId = useStore((s) => s.projectId)!;
   const selection = useStore((s) => s.selection);
   const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [showIntermediates, setShowIntermediates] = useState(false);
   const used = useMemo(() => usedIn(p), [p]);
   const classified = useMemo(() => (doc ? classifyGeneratedAssets(doc, cutId) : new Map()), [doc, cutId]);
@@ -45,6 +48,9 @@ export function Library() {
   // Several picked at once (Ctrl or ⌘-click, Shift-click for a run), for what's done to them together: right-click.
   const [picked, setPicked] = useState<string[]>([]);
   const [anchor, setAnchor] = useState<string>();
+  useEffect(() => {
+    setQuery("");
+  }, [projectId]);
   useEffect(() => {
     if (!picked.length) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPicked([]);
@@ -58,11 +64,35 @@ export function Library() {
     return () => window.removeEventListener("beatsheet:record", onRecord);
   }, []);
 
-  const footage = p.assets.filter((a) => a.kind !== "music" && a.kind !== "voice");
-  const logged = footage.filter((a) => a.rating || a.moments?.length || (a.label && !/^(Photo|Video \d+s|Screen recording|Camera|Voice recording) ·/.test(a.label))).length;
-  const keep = (a: Asset) =>
+  const footage = useMemo(() => p.assets.filter((a) => a.kind !== "music" && a.kind !== "voice"), [p.assets]);
+  const logged = useMemo(
+    () => footage.filter((a) => a.rating || a.moments?.length || (a.label && !/^(Photo|Video \d+s|Screen recording|Camera|Voice recording) ·/.test(a.label))).length,
+    [footage],
+  );
+  const tokens = useMemo(() => searchTokens(query), [query]);
+  const hasQuery = tokens.length > 0;
+  const sourceLabels = useMemo(
+    () => new Map(p.sources.map((s) => [s.id, s.label ?? pathParts(s.path).filter(Boolean).pop() ?? s.path])),
+    [p.sources],
+  );
+  const defaultSourceId = p.sources[0]?.id;
+  const matchingAssetIds = useMemo(() => {
+    if (!hasQuery) return null;
+    const ids = new Set<string>();
+    for (const a of p.assets) {
+      if (matchesAssetQuery(a, tokens, sourceLabels.get(a.source ?? defaultSourceId ?? ""))) ids.add(a.id);
+    }
+    return ids;
+  }, [p.assets, hasQuery, tokens, sourceLabels, defaultSourceId]);
+  const matchingCastCount = useMemo(
+    () => (hasQuery ? (p.cast ?? []).filter((m) => matchesCastQuery(m, tokens)).length : (p.cast ?? []).length),
+    [p.cast, hasQuery, tokens],
+  );
+  const matchesQuery = (a: Asset) => !matchingAssetIds || matchingAssetIds.has(a.id);
+  const matchesFilter = (a: Asset) =>
     filter === "keepers" ? (a.rating ?? 0) >= 3 : filter === "unrated" ? !a.rating : filter === "used" ? used.has(a.id) : filter === "rejected" ? a.rating === -1 : true;
-  const music = p.assets.filter((a) => a.kind === "music");
+  const keep = (a: Asset) => matchesFilter(a) && matchesQuery(a);
+  const music = useMemo(() => p.assets.filter((a) => a.kind === "music"), [p.assets]);
   // Footage grouped by the folder it came from (when there's more than one), what was recorded here, then what was
   // made here: cut-outs, and files the agent derived or generated.
   const recorded = (a: Asset) => a.provenance?.source === "recorded";
@@ -84,6 +114,19 @@ export function Library() {
     { key: "cutouts", label: "Cut-outs", items: footage.filter((a) => a.cutout && keep(a)) },
     { key: "made", label: "Made here", items: visibleMade, hidden: hiddenMadeCount },
   ].filter((g) => (g.key === "all" && imported.length) || g.items.length || ("hidden" in g && (g.hidden ?? 0) > 0));
+  const visibleMusic = filter !== "unrated" && filter !== "rejected" ? music.filter((a) => (filter !== "used" || used.has(a.id)) && matchesQuery(a)) : [];
+  const shownFootageCount = groups.reduce((n, g) => n + g.items.length, 0);
+  const hasVisibleGroups = groups.some((g) => g.items.length > 0 || ("hidden" in g && (g.hidden ?? 0) > 0));
+  const hiddenInAll = (a: Asset) => {
+    if (showIntermediates) return false;
+    const cls = classified.get(a.id);
+    return !!cls?.intermediate && (a.rating ?? 0) < 3;
+  };
+  const allVisibleMatches =
+    hasQuery && filter !== "all"
+      ? footage.filter((a) => matchesQuery(a) && !(madeHere(a) && !a.cutout && hiddenInAll(a))).length + music.filter(matchesQuery).length
+      : 0;
+  const filterLabel = FILTERS.find(([f]) => f === filter)![1];
   const order = groups.flatMap((g) => g.items.map((a) => a.id));
   const pick = (a: Asset, e: React.MouseEvent) => {
     const shown = selection?.kind === "asset" ? selection.id : undefined;
@@ -117,8 +160,51 @@ export function Library() {
       <div className="library-head">
         <strong>Media</strong>
         <span className="dim small">
-          {footage.length} files{footage.length ? ` · ${logged === footage.length ? "all logged" : `${logged} logged`}` : ""}
+          {hasQuery
+            ? `${shownFootageCount} of ${footage.length} ${footage.length === 1 ? "file" : "files"}`
+            : `${footage.length} files${footage.length ? ` · ${logged === footage.length ? "all logged" : `${logged} logged`}` : ""}`}
         </span>
+      </div>
+      <div className="library-search">
+        <Icon name="search" size={12} className="library-search-ic" />
+        <input
+          ref={searchRef}
+          type="search"
+          value={query}
+          onChange={(e) => {
+            setHover(null);
+            setQuery(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              if (query) {
+                e.preventDefault();
+                e.stopPropagation();
+                setHover(null);
+                setQuery("");
+              } else {
+                e.currentTarget.blur();
+              }
+            }
+          }}
+          placeholder="Search descriptions, tags…"
+          aria-label="Search media"
+        />
+        {query && (
+          <button
+            type="button"
+            className="library-search-clear"
+            onClick={() => {
+              setHover(null);
+              setQuery("");
+              searchRef.current?.focus();
+            }}
+            aria-label="Clear search"
+            title="Clear search"
+          >
+            <Icon name="close" size={10} />
+          </button>
+        )}
       </div>
       <div className="library-filters">
         {FILTERS.map(([f, label]) => (
@@ -128,7 +214,7 @@ export function Library() {
         ))}
       </div>
       <div className="library-list">
-        {(footage.length > 0 || !!p.cast?.length) && <CastList />}
+        {(footage.length > 0 || !!p.cast?.length) && <CastList query={query} />}
         {groups.map((g) => (
           <div key={g.key}>
             {g.label && (
@@ -166,12 +252,29 @@ export function Library() {
             ))}
           </div>
         ))}
-        {footage.length > 0 && groups.every((g) => !g.items.length && !("hidden" in g && (g.hidden ?? 0) > 0)) && <p className="dim small library-empty">Nothing here.</p>}
+        {hasQuery
+          ? !hasVisibleGroups &&
+            !visibleMusic.length &&
+            !matchingCastCount &&
+            (footage.length > 0 || music.length > 0 || !!p.cast?.length) && (
+              <p className="dim small library-empty">
+                {filter === "all" ? `No media matches “${query.trim()}”.` : `No matches for “${query.trim()}” in ${filterLabel}.`}
+                {allVisibleMatches > 0 && (
+                  <>
+                    {" "}
+                    <button type="button" className="link small" onClick={() => setFilter("all")}>
+                      Show {allVisibleMatches} in All
+                    </button>
+                  </>
+                )}
+              </p>
+            )
+          : footage.length > 0 && !hasVisibleGroups && <p className="dim small library-empty">Nothing here.</p>}
         {!footage.length && <AddFootage big onRecord={setRecording} />}
-        {music.length > 0 && filter !== "unrated" && filter !== "rejected" && (
+        {visibleMusic.length > 0 && (
           <div>
             <div className="library-group dim small">Music</div>
-            {music.filter((a) => filter !== "used" || used.has(a.id)).map((a) => (
+            {visibleMusic.map((a) => (
               <AssetRow key={a.id} a={a} projectId={projectId} used={used.has(a.id)} selected={selection?.kind === "asset" && selection.id === a.id} />
             ))}
           </div>

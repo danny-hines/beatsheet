@@ -7,6 +7,7 @@ import type { MakeJob, SheetKind } from "@beatsheet/engine";
 import { castOf, lookGiven, mergeLook, PICTURES_EACH, renameCast, speakerLabel, type Asset, type CastMember, type Project } from "@beatsheet/schema";
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { hideBroken, posterUrl } from "../lib";
+import { matchesCastQuery, searchTokens } from "../librarySearch";
 import { lineUp } from "../multicam";
 import { actions, useProject, useStore } from "../store";
 import { comparePrice, Failed, fitOf, madeWith, modelLabel, MultiModelPicker, pickOf, useChoices, useMake, WhyNot } from "./Takes";
@@ -190,12 +191,15 @@ export const castPicture = (p: Project, m: CastMember): string | undefined =>
 export const shotsWith = (p: Project, id: string): number => [...shotsPerLook(p, id).values()].reduce((a, b) => a + b, 0);
 
 /** The cast and sets, at the top of the Library: each one's main picture, name and @id. */
-export function CastList() {
+export function CastList({ query = "" }: { query?: string }) {
   const p = useProject();
   const projectId = useStore((s) => s.projectId)!;
   const selection = useStore((s) => s.selection);
   const [adding, setAdding] = useState<{ x: number; y: number }>();
   const cast = p.cast ?? [];
+  const tokens = useMemo(() => searchTokens(query), [query]);
+  const visible = useMemo(() => (tokens.length ? cast.filter((m) => matchesCastQuery(m, tokens)) : cast), [cast, tokens]);
+  if (tokens.length && !visible.length) return null;
   return (
     <div className="cast-list">
       <div className="library-group dim small cast-head">
@@ -205,7 +209,7 @@ export function CastList() {
           + New
         </button>
       </div>
-      {cast.map((m) => {
+      {visible.map((m) => {
         const pic = castPicture(p, m);
         return (
           <button key={m.id} className={`asset-row cast-row ${selection?.kind === "cast" && selection.id === m.id ? "sel" : ""}`} onClick={() => actions.openCast(m.id)}>
@@ -223,7 +227,7 @@ export function CastList() {
           </button>
         );
       })}
-      {!cast.length && <p className="dim small library-empty">Right-click a photo to make a character or a set from it.</p>}
+      {!tokens.length && !cast.length && <p className="dim small library-empty">Right-click a photo to make a character or a set from it.</p>}
       {adding && <NewCastMenu {...adding} onClose={() => setAdding(undefined)} />}
     </div>
   );

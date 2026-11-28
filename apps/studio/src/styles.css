@@ -164,6 +164,15 @@ p { margin: 4px 0; }
 /* ---- Media library ---------------------------------------------------------------------------------------------- */
 .library { grid-area: lib; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .library-head { display: flex; align-items: baseline; gap: 8px; padding: 12px 12px 4px; }
+.library-search { position: relative; display: flex; align-items: center; margin: 4px 8px 8px; }
+.library-search-ic { position: absolute; left: 8px; color: var(--dim); pointer-events: none; }
+.library-search input { width: 100%; font-size: var(--t-2); padding: 4px 24px 4px 26px; border-color: var(--line); }
+.library-search input:hover { border-color: var(--line-2); }
+.library-search input:focus { outline: none; border-color: var(--accent); }
+.library-search input::placeholder { color: var(--dim); }
+.library-search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.library-search-clear { position: absolute; right: 4px; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--r-1); color: var(--dim); background: transparent; }
+.library-search-clear:hover:not(:disabled) { color: var(--text); background: var(--raised); }
 .library-filters { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; border-bottom: 1px solid var(--line); }
 .library-filters button { font-size: var(--t-2); padding: 2px 8px; color: var(--dim); }
 .library-filters button.on { color: var(--text); border-color: var(--accent); }
