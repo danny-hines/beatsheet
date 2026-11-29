@@ -35,6 +35,8 @@ export type MakeDraft = {
   start?: string;
   end?: string;
   refs?: string[];
+  /** Asset id of a completed 480p Seedance draft to finalize at 1080p without re-rolling. */
+  fromDraft?: string;
   useBlockout?: boolean;
   blockoutMode?: "video" | "sheet";
   blockoutPreset?: string;

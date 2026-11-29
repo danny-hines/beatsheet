@@ -19,9 +19,11 @@ import {
   buildBatch,
   CATALOG,
   commercialWords,
+  compTakes,
   cutOf,
   cutToSpeakers,
   cutWords,
+  EXTEND_MODES,
   fillerSpans,
   groupWords,
   pauseSpans,
@@ -58,6 +60,7 @@ import {
   type PlannedTake,
   type Project,
   type SubjectTrack,
+  type VideoRef,
 } from "@beatsheet/schema";
 import { castFromSubject, wardrobeFrom } from "./castfrom.ts";
 import { PLAN_ROUTES } from "./plans.ts";
@@ -73,9 +76,9 @@ import { importSceneFile, listScenes, writeScene } from "./scenes.ts";
 import { generateSfx } from "./sounds.ts";
 import { narrate } from "./narrate.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject } from "./subjects.ts";
-import { listVoices, voiceName } from "./voices.ts";
+import { designVoicePreviews, listVoices, saveDesignedVoice, voiceName } from "./voices.ts";
 import { IS_WINDOWS, putFirstOnPath } from "./platform.ts";
-import { assetPath, BUILT, cachePaths, inWorkspace } from "./paths.ts";
+import { assetPath, BUILT, cachePaths, inWorkspace, projectDir } from "./paths.ts";
 import { listProjects, loadProject, saveProject, updateFile, updateProject } from "./store.ts";
 import { yourTurn } from "./turns.ts";
 
@@ -673,12 +676,13 @@ server.registerTool(
       prompt: z.string().describe("Genre, mood, instruments, tempo, structure"),
       seconds: z.number().min(3).max(600).optional().describe("Length; default the model's choice"),
       instrumental: z.boolean().optional().describe("Default true: no vocals"),
+      fromCut: z.boolean().optional().describe("Inspect the cut's resolved shot timestamps, intents and pacing to enrich the prompt with timecoded visual turns & target duration"),
       label: z.string().optional().describe("A name for it"),
       use: z.boolean().optional().describe("Make it the cut's music (default true)"),
     },
   },
-  async ({ project: id, cut, prompt, seconds, instrumental, label, use }) => {
-    const a = await generateMusic(id, { prompt, seconds, instrumental, label, cut, use });
+  async ({ project: id, cut, prompt, seconds, instrumental, fromCut, label, use }) => {
+    const a = await generateMusic(id, { prompt, seconds, instrumental, fromCut, label, cut, use });
     return text(
       `Made "${a.label}" (${a.id}): ${a.duration ? formatTime(a.duration) : "?"}, ${a.grid?.bpm} BPM, sections ${a.sections?.map((s) => `${s.label} (${s.id}) at ${formatTime(s.start)}`).join(", ")}.${
         use === false
@@ -710,10 +714,10 @@ const makeArgs = {
     .optional()
     .describe("A cast member (cat, or cat/heist for a look) to make a reference sheet for. A character's sheet is a face close-up, the body front (cropped at the neck) and the back, made from the look's chosen portrait and its wardrobe; it becomes the chosen sheet when there's none, else joins the other sheets to choose between (set /cast/…/sheet to choose). Anything else's stills join its pictures"),
   sheetKind: z
-    .enum(["portrait", "face-sheet", "outfit-sheet", "sheet"])
+    .enum(["portrait", "face-sheet", "outfit-sheet", "sheet", "voice-sheet", "prop-scale"])
     .optional()
     .describe(
-      'With sheet: which kind of reference sheet to make. "portrait" = front head-and-shoulders likeness anchor (4:5); "face-sheet" = 360° 6-panel 3×2 bare-shoulders face turnaround (3:2) from the chosen portrait + face photos; "outfit-sheet" = headless 2-panel front+back costume turnaround (1:1, with ghost-mannequin headwear if headwear is "ghost", or a variant edit directly from the base outfitSheet with zero face refs); "sheet" = legacy combined face+body turnaround (16:9). Defaults to "outfit-sheet" for wardrobe entries, "portrait" when portrait:true, else "sheet".',
+      'With sheet: which kind of reference sheet to make. "portrait" = front head-and-shoulders likeness anchor (4:5); "face-sheet" = 360° 6-panel 3×2 bare-shoulders face turnaround (3:2) from the chosen portrait + face photos; "outfit-sheet" = headless 2-panel front+back costume turnaround (1:1, with ghost-mannequin headwear if headwear is "ghost", or a variant edit directly from the base outfitSheet with zero face refs); "sheet" = legacy combined face+body turnaround (16:9); "voice-sheet" = speaking video character reference (op: "video"); "prop-scale" = silent two-panel prop scale reference video (op: "video"). Defaults to "outfit-sheet" for wardrobe entries, "portrait" when portrait:true, else "sheet".',
     ),
   portrait: z
     .boolean()
@@ -857,8 +861,71 @@ const makeArgs = {
     .describe(
       'For video: multimodal reference audio clips sent on reference-to-video (MAGI-2, Seedance 2.5, Wan 3.0, MiniMax H3 on Runway). Combines with reference pictures and 3D camera blockouts (any start board is promoted to a reference picture). Use "music" for beat-synced motion, "speech" for voiced-line acting/lip-sync, { kind: "voice", cast } for a character\'s voice timbre, or { kind: "asset", asset, role } for any clip. Timeline-synced refs ("music"/"speech") disable lead handles and mute output audio so it never echoes over the cut\'s mix. Pass null to clear carried audioRefs',
     ),
+  videoRefs: z
+    .array(
+      z.union([
+        z.object({
+          kind: z.literal("cast-video"),
+          cast: z.string().describe("Cast member id (or id/variant) whose speaking video reference (`voiceSheet`) to attach"),
+          asset: z.string().optional().describe("Override video asset id"),
+          from: z.number().min(0).optional(),
+          to: z.number().optional(),
+          label: z.string().optional(),
+          keepAudio: z.boolean().optional(),
+        }),
+        z.object({
+          kind: z.literal("prop-scale"),
+          cast: z.string().describe("Prop cast member id whose silent scale reference video (`scaleVideo`) to attach"),
+          asset: z.string().optional(),
+          from: z.number().min(0).optional(),
+          to: z.number().optional(),
+          label: z.string().optional(),
+          keepAudio: z.boolean().optional(),
+        }),
+        z.object({
+          kind: z.literal("clip"),
+          asset: z.string().describe("Video asset id in the Library"),
+          from: z.number().min(0).optional(),
+          to: z.number().optional(),
+          label: z.string().optional(),
+          keepAudio: z.boolean().optional(),
+        }),
+      ]),
+    )
+    .nullable()
+    .optional()
+    .describe(
+      'For video: additional multimodal reference videos (speaking character voiceSheets via { kind: "cast-video", cast }, silent prop scale refs via { kind: "prop-scale", cast }, or any clip). Up to 3 on Seedance 2.5 and 5 on MAGI-2 (shared with camera/extend). Pass null to clear inherited videoRefs.',
+    ),
+  extend: z
+    .object({
+      asset: z.string().describe('Video asset id to continue seamlessly from its final frame and trailing momentum, or "take" for the shot\'s current clip'),
+      from: z.number().min(0).optional().describe("Start of trailing context window; default last 3s of the clip"),
+      to: z.number().optional().describe("End of trailing context window; default clip end"),
+      mode: z
+        .enum(EXTEND_MODES)
+        .optional()
+        .describe('Continuation archetype: "carry-on" (default), "break-hold", "new-beat", "camera-move", "dialogue-carry", or "ending"'),
+    })
+    .nullable()
+    .optional()
+    .describe("For video: seamlessly extend an existing clip using its trailing 2–3s as reference video with frame-1 continuity lock"),
+  multiShot: z
+    .boolean()
+    .optional()
+    .describe("Set true when intentionally generating a multi-shot 12–30s sequence (e.g. a full dialogue exchange to split_at_cuts and mine with comp_takes)"),
+  rawPrompt: z
+    .boolean()
+    .optional()
+    .describe("Set true when supplying a complete structured prompt (Shotcaller/Magicut) so beatsheet preserves your prompt verbatim without inline @cast prose expansion"),
   seconds: z.number().positive().optional().describe("How long it has to play; default the shot's length"),
   aspect: z.string().optional().describe('Its shape, like "9:16"; default the cut\'s first format'),
+  fromDraft: z
+    .string()
+    .optional()
+    .describe(
+      'For video: finalize a completed 480p Seedance 2.5 draft at 1080p on the same provider without re-rolling (reuses its exact prompt, references, motion and seed). Pass "take" to finalize the shot\'s currently showing clip, or a draft asset id. Valid for 14 days on fal and 7 days on Tein, Runway and Higgsfield',
+    ),
 };
 type MakeToolArgs = {
   cut?: string;
@@ -882,6 +949,11 @@ type MakeToolArgs = {
   clip?: "take" | { asset: string; from?: number; to?: number };
   camera?: "blockout" | { blockout: true; mode?: "video" | "sheet" } | { cut: string; shots?: string[]; mode?: "video" | "sheet" } | { asset: string; from?: number; to?: number } | null;
   audioRefs?: AudioRefAsk[] | null;
+  videoRefs?: (VideoRef | { kind: "cast-video"; cast: string; asset?: string } | { kind: "prop-scale"; cast: string; asset?: string })[] | null;
+  extend?: { asset: string; from?: number; to?: number; mode?: (typeof EXTEND_MODES)[number] } | null;
+  multiShot?: boolean;
+  rawPrompt?: boolean;
+  fromDraft?: string;
   seconds?: number;
   aspect?: string;
   count?: number;
@@ -942,15 +1014,17 @@ server.registerTool(
       ? `, with ${req.audioRefs.length} audio ref${req.audioRefs.length === 1 ? "" : "s"} (${req.audioRefs.map((a) => (a.kind === "music" ? `music ${a.from}–${a.to}s` : a.kind === "speech" ? `lines ${a.lines.join(",")}` : a.kind === "voice" ? `@${a.cast} voice` : `${a.asset} ${a.from}–${a.to}s`)).join(", ")})`
       : "";
     const refCount = req.packedRefs?.length ?? req.refs?.length ?? 0;
-    const how = req.clip
-      ? `changing the mouths in ${req.clip.asset} from ${req.clip.from}s to ${req.clip.to}s`
-      : req.start
-        ? refCount
-          ? `from a start frame + ${refCount} reference picture${refCount === 1 ? "" : "s"}`
-          : "from a start frame"
-        : refCount
-          ? `from ${refCount} reference picture${refCount === 1 ? "" : "s"} (${req.aspect})`
-          : req.aspect;
+    const how = req.draft
+      ? `finalizing 480p draft ${req.draft.asset} at 1080p (reuses its exact prompt, references, motion and seed)`
+      : req.clip
+        ? `changing the mouths in ${req.clip.asset} from ${req.clip.from}s to ${req.clip.to}s`
+        : req.start
+          ? refCount
+            ? `from a start frame + ${refCount} reference picture${refCount === 1 ? "" : "s"}`
+            : "from a start frame"
+          : refCount
+            ? `from ${refCount} reference picture${refCount === 1 ? "" : "s"} (${req.aspect})`
+            : req.aspect;
     const out = [
       `For ${req.op === "image" ? "a still" : `a ${req.quality ?? "rough"} clip`}${req.seconds ? ` to fill ${req.seconds}s` : ""}, ${how}${req.drive ? `, following ${req.drive.asset} from ${req.drive.from}s to ${req.drive.to}s` : ""}${req.camera ? `, keeping the camera of ${"blockout" in req.camera ? `shot ${req.camera.shot}'s blockout` : "cut" in req.camera ? `the blockout in cut ${req.camera.cut}` : req.camera.asset} from ${req.camera.from}s to ${req.camera.to}s` : ""}${req.speech ? `, saying ${"lines" in req.speech ? `line${req.speech.lines.length === 1 ? "" : "s"} ${req.speech.lines.join(", ")}` : `${req.speech.asset} from ${req.speech.from}s to ${req.speech.to}s`}` : ""}${audioSummary}${req.count && req.count > 1 ? `, ${req.count} takes` : ""}${req.cast.length ? `, with @${req.cast.join(", @")}` : ""}: ${choices.auto ? `Auto would use ${choices.auto.label} on ${choices.auto.where}.` : "nothing can make this now."}`,
     ];
@@ -979,10 +1053,10 @@ server.registerTool(
   "generate",
   {
     description:
-      'Make pictures or video with the person\'s services: takes for a shot (or several shots at once), or a reference sheet for a cast member. A placeholder shot becomes a generated shot as its first take lands; the first take is the one it shows, then the first clip over a still, then the first final over a rough. Usually: make boards first (op image, cents each) to settle look and staging, then judge per video shot between (1) References mode (refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed start-to-finish prompt) for most action, character and likeness-sensitive shots so mid-action stills aren\'t locked as frame 1 and character sheets travel with the clip; (2) 3D camera blockout + references (camera: "blockout", includeCastRefs: true, optionally refs: ["board"]) when exact camera moves or staging matter; or (3) locked start (+ optional end) for continuations from still_from_clip, calm/establishing/lettered shots, exact A->B transitions, motion copy (drive), or lip sync (speech) — and Kling 4.0 can combine start (+ end) with includeCastRefs: true. Also supports multimodal reference audio (audioRefs: music beat, voiced lines, character voice timbre, or an audio clip) on MAGI-2, Seedance 2.5, Wan 3.0, and MiniMax H3 on Runway. Makes 2 takes unless you say otherwise. Returns at once; stills land in seconds and clips in a few minutes, and jobs says where they are. Spends the person\'s money: refused past what a turn may spend without asking, and a pass over many shots starts all or nothing.',
+      'Make pictures or video with the person\'s services: takes for a shot (or several shots at once), or a reference sheet for a cast member. A placeholder shot becomes a generated shot as its first take lands; the first take is the one it shows, then the first clip over a still, then the first final over a rough. Usually: make boards first (op image, cents each) to settle look and staging, then judge per video shot between (1) References mode (refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed start-to-finish prompt) for most action, character and likeness-sensitive shots so mid-action stills aren\'t locked as frame 1 and character sheets travel with the clip; (2) 3D camera blockout + references (camera: "blockout", includeCastRefs: true, optionally refs: ["board"]) when exact camera moves or staging matter; or (3) locked start (+ optional end) for continuations from still_from_clip, calm/establishing/lettered shots, exact A->B transitions, motion copy (drive), or lip sync (speech) — and Kling 4.0 can combine start (+ end) with includeCastRefs: true. Seedance 2.5 roughs on fal, Tein, Runway and Higgsfield run in draft mode and save a provider draft id: pass fromDraft: "take" (or a draft asset id) to finalize that exact 480p take at 1080p without re-rolling. Also supports multimodal reference audio (audioRefs: music beat, voiced lines, character voice timbre, or an audio clip) on MAGI-2, Seedance 2.5, Wan 3.0, and MiniMax H3 on Runway. Makes 2 takes unless you say otherwise (1 when finalizing a draft). Returns at once; stills land in seconds and clips in a few minutes, and jobs says where they are. Spends the person\'s money: refused past what a turn may spend without asking, and a pass over many shots starts all or nothing.',
     inputSchema: {
       ...makeArgs,
-      count: z.number().int().min(1).max(4).optional().describe("How many takes (default 2; 1 is usual for a sheet or a final)"),
+      count: z.number().int().min(1).max(4).optional().describe("How many takes (default 2; 1 is usual for a sheet or a final, and default 1 when finalizing a draft)"),
       model: z.string().optional().describe("A model id from list_models; default Auto, the first ready one of the quality asked for"),
       models: z
         .array(z.string())
@@ -993,7 +1067,7 @@ server.registerTool(
     },
   },
   async ({ project: id, anyway, ...args }) => {
-    const asks = asksFor({ ...args, count: args.count ?? 2 });
+    const asks = asksFor({ ...args, count: args.count ?? (args.fromDraft ? 1 : 2) });
     const held = anyway ? [] : absentLines(absentFrom(id, asks));
     if (held.length)
       return text([
@@ -1012,9 +1086,13 @@ server.registerTool(
           ? `a 360° face sheet for @${p.ask.sheet}`
           : k === "outfit-sheet"
             ? `an outfit sheet for @${p.ask.sheet}`
-            : k === "portrait"
-              ? `a portrait for @${p.ask.sheet}`
-              : `a sheet for @${p.ask.sheet}`;
+            : k === "voice-sheet"
+              ? `a speaking reference for @${p.ask.sheet}`
+              : k === "prop-scale"
+                ? `a prop scale video for @${p.ask.sheet}`
+                : k === "portrait"
+                  ? `a portrait for @${p.ask.sheet}`
+                  : `a sheet for @${p.ask.sheet}`;
       }
       return args.op === "image" ? "a still" : "a clip";
     };
@@ -1022,8 +1100,16 @@ server.registerTool(
       (p) =>
         `- ${p.jobs.length} take${p.jobs.length === 1 ? "" : "s"} of ${what(p)} with ${p.fit.label}: ${[p.fit.seconds && `${p.fit.seconds}s`, p.fit.aspect, costAt(p.fit)].filter(Boolean).join(", ")}. Jobs ${p.jobs.map((j) => j.id).join(", ")}.`,
     );
+    const lintLines = plans.flatMap((p) =>
+      p.lint.map((l) => `- [${l.severity.toUpperCase()} ${l.id}]${p.ask.shot ? ` Shot ${p.ask.shot}:` : ""} ${l.message}${l.detail ? ` (${l.detail})` : ""}`),
+    );
     const where = args.sheet ? "They join its pictures as they finish." : args.shot || args.shots?.length ? "They land on the shots as their takes as they finish." : "They land in the project's assets as they finish.";
-    return text([`Making ${total > 0 ? usd(total) : "it"} in all, ${minutes(Math.max(...plans.map((p) => p.fit.wait ?? 0)))}:`, ...lines, `${where} Call jobs with wait to see them come in.`].join("\n"));
+    return text([
+      `Making ${total > 0 ? usd(total) : "it"} in all, ${minutes(Math.max(...plans.map((p) => p.fit.wait ?? 0)))}:`,
+      ...lines,
+      ...(lintLines.length ? ["Prompt notes:", ...lintLines] : []),
+      `${where} Call jobs with wait to see them come in.`,
+    ].join("\n"));
   },
 );
 
@@ -1834,6 +1920,239 @@ server.registerTool(
 );
 
 server.registerTool(
+  "reangle_clip",
+  {
+    description:
+      'Infinite Camera Angles & Multi-Pass Evolution: generate new camera coverage of an existing clip (or a rendered multi-angle cut stretch via `fromCut`) on Seedance 2.5 / MAGI-2 while preserving exact performance, timing, and audio. Pass timecoded `angles` (`[{ at: 0, to: 4, shot: "low-angle 24mm..." }, ...]`). Automatically adds +1s tail padding (Rourke\'s rule) and registers both the source clip and generated angle in the same multicam `angle.group` so the editor can cut freely between angles. Call jobs with wait; pass estimate: true to check cost first.',
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      asset: z.string().optional().describe("Source clip asset id to re-angle (omit when using fromCut for Pass-2 Evolution)"),
+      from: z.number().nonnegative().optional().describe("Seconds into source clip; default 0"),
+      to: z.number().positive().optional().describe("Seconds into source clip; default min(end, from + 14)"),
+      fromCut: z
+        .object({
+          cut: z.string().optional().describe("Cut id to render as the Evolution base; default current cut"),
+          from: z.number().nonnegative().describe("Start second in the cut"),
+          to: z.number().positive().describe("End second in the cut"),
+        })
+        .optional()
+        .describe("Pass-2 Evolution: render this edited cut stretch and feed it as the reference video"),
+      angles: z
+        .array(
+          z.object({
+            at: z.number().nonnegative().describe("Start second of this camera beat"),
+            to: z.number().positive().describe("End second of this camera beat"),
+            shot: z.string().describe("Camera angle, FOV/lens, height, movement, and framing for this beat"),
+          }),
+        )
+        .min(1)
+        .describe("Timecoded camera angle beats covering the stretch"),
+      prompt: z.string().optional().describe("Extra look, lens, or continuity direction"),
+      cast: z.array(z.string()).optional().describe("Cast IDs to attach face/outfit sheets for identity consistency"),
+      refs: z.array(z.string()).optional().describe("Extra reference stills (set plates, lighting sphere)"),
+      quality: z.enum(["rough", "final"]).optional().describe("Default rough (480p); final renders at 1080p"),
+      model: z.string().optional().describe("Model id; default Auto (Seedance 2.5 or MAGI-2)"),
+      via: z.string().optional().describe("Provider route"),
+      count: z.number().int().min(1).max(4).optional().describe("How many angle takes (default 1)"),
+      paddingSeconds: z.number().min(0).max(5).optional().describe("Extra seconds of tail padding (default 1)"),
+      registerAsAngle: z.boolean().optional().describe("Auto-register in a shared multicam angle.group with the source clip (default true)"),
+      angleGroup: z.string().optional().describe("Custom multicam angle group name"),
+      label: z.string().optional(),
+      estimate: z.boolean().optional().describe("Preview model choices and cost without starting a job"),
+    },
+  },
+  async ({ project: id, asset, estimate: only, ...opts }) => {
+    const { reangleClip, reanglePlan } = await import("./reangle.ts");
+    if (only) {
+      const p = reanglePlan(id, asset, opts);
+      const best = p.choices.auto;
+      return text(
+        [
+          `Re-angling ${p.sourceLabel} (${formatTime(p.from)}–${formatTime(p.to)} → ${p.seconds}s padded):`,
+          best ? `Auto: ${best.label} on ${best.where} (${costAt(best)}, ${minutes(best.wait)}).` : "No connected model supports reference-video re-angling right now (connect Tein, fal, Runway, Higgsfield or OpenRouter).",
+          ...p.choices.ready.slice(0, 4).map(fitLine),
+        ].join("\n"),
+      );
+    }
+    const r = await reangleClip(id, asset, { ...opts, spendable: turnBudget() - spentThisTurn(id) });
+    const lintNotes = r.lint.map((l) => `- [${l.severity.toUpperCase()} ${l.id}] ${l.message}`);
+    return text(
+      [
+        `Re-angling ${asset ?? "cut stretch"} (${formatTime(r.from)}–${formatTime(r.to)} → ${r.seconds}s) with ${r.fit.label} on ${r.fit.where} (${costAt(r.fit)})${r.angleGroup ? `, auto-registering in multicam group "${r.angleGroup}"` : ""}. Job ${r.jobs.map((j) => j.id).join(", ")}. Call jobs with wait to see the new angle land.`,
+        ...lintNotes,
+      ].join("\n"),
+    );
+  },
+);
+
+server.registerTool(
+  "design_voice",
+  {
+    description:
+      'Design a brand-new bespoke ElevenLabs voice from a text description (Joey\'s Voicesheet v1). Use action: "preview" to synthesize 3 audition previews (saved into the project so the person can listen and compare), then action: "save" with the chosen generatedVoiceId to save it permanently to their ElevenLabs account and optionally assign it directly to a @cast character.',
+    inputSchema: {
+      project: projectArg,
+      action: z.enum(["preview", "save"]).describe('"preview" creates 3 audition clips; "save" commits one generatedVoiceId to ElevenLabs'),
+      description: z.string().describe("Voice timbre, age, accent, pacing, and delivery texture (20–1000 chars)"),
+      text: z.string().optional().describe("Sample text to read in previews (default: English phonetic pangram)"),
+      generatedVoiceId: z.string().optional().describe('For action: "save": the generatedVoiceId returned by preview'),
+      name: z.string().optional().describe('For action: "save": permanent voice name in ElevenLabs'),
+      cast: z.string().optional().describe('For action: "save": cast member id to assign this saved voice to (`cast.voice` and `cast.voiceProfile`)'),
+    },
+  },
+  async ({ project: id, action, description, text: sampleText, generatedVoiceId, name, cast }) => {
+    if (action === "preview") {
+      const { PHONETIC_PANGRAMS } = await import("./voicesheet.ts");
+      const outDir = join(projectDir(id), "made", "voices");
+      const { previews } = await designVoicePreviews({ description, text: sampleText ?? PHONETIC_PANGRAMS.en, outDir });
+      const lines: string[] = [`Generated ${previews.length} voice previews for "${description}":`];
+      for (const [i, p] of previews.entries()) {
+        const asset = await addAsset(id, p.file, {
+          id: `voice-preview-${i + 1}`,
+          label: `Voice audition ${i + 1}`,
+          tags: ["voice-preview"],
+          provenance: { source: "generated", provider: "elevenlabs", prompt: description, createdAt: new Date().toISOString(), op: "voice-design" },
+        });
+        lines.push(`- Option ${i + 1}: asset "${asset.id}" (${p.duration ? `${p.duration.toFixed(1)}s` : "mp3"}) · generatedVoiceId: "${p.generatedVoiceId}"`);
+      }
+      lines.push('Let the person audition them (or hand_off choose with assets), then call design_voice with action: "save" and their picked generatedVoiceId.');
+      return text(lines.join("\n"));
+    }
+    if (!generatedVoiceId || !name?.trim()) return text('action: "save" requires both generatedVoiceId and name.');
+    const saved = await saveDesignedVoice({ name: name.trim(), description, generatedVoiceId });
+    if (cast) {
+      updateFile(id, (d) => {
+        const m = d.cast?.find((x) => x.id === cast);
+        if (m) {
+          m.voice = saved.voiceId;
+          if (!m.voiceProfile) m.voiceProfile = description;
+        }
+      });
+    }
+    return text(`Saved voice "${saved.name}" as ${saved.voiceId}${cast ? ` and assigned it to @${cast}` : ""}.`);
+  },
+);
+
+server.registerTool(
+  "make_voicesheet",
+  {
+    description:
+      'Create a Speaking Video Character Reference (`cast.voiceSheet`, Joey\'s Voicesheet v1) for a human character: prepares a 5–15s whole-second black-screen MP4 voice track (from `cast.voiceSample`, or synthesized via ElevenLabs v4 reading a personality-tagged phonetic pangram), pairs it with the character\'s face sheet/portrait, and generates a two-panel speaking reference clip that locks BOTH face-in-motion and voice timbre across Seedance 2.5 (including Tein for real people!) and MAGI-2.',
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      cast: z.string().describe('Character cast id (e.g. "hero" or "hero/heist")'),
+      voiceSample: z.string().optional().describe("Audio/video asset id to use as the voice track (default cast.voiceSample)"),
+      voice: z.string().optional().describe("Voice id to synthesize the pangram if no voiceSample exists (default cast.voice)"),
+      language: z.enum(["en", "ko"]).optional().describe('Phonetic pangram language (default "en")'),
+      personality: z.enum(["neutral", "cool", "warm", "bratty", "timid", "aggressive"]).optional().describe("Delivery & acting register (default neutral)"),
+      text: z.string().optional().describe("Optional custom 5–14s spoken line instead of the default phonetic pangram"),
+      quality: z.enum(["rough", "final"]).optional().describe("Default rough (480p)"),
+      model: z.string().optional(),
+      via: z.string().optional(),
+    },
+  },
+  async ({ project: id, cast, ...opts }) => {
+    const { makeVoiceSheet } = await import("./voicesheet.ts");
+    const r = await makeVoiceSheet(id, cast, { ...opts, spendable: turnBudget() - spentThisTurn(id) });
+    return text(
+      `Making speaking video reference for @${cast} (${r.duration}s, voice sample ${r.voiceSample}, track ${r.voiceTrack}) with ${r.fit.label} on ${r.fit.where} (${costAt(r.fit)}). Job ${r.jobs.map((j) => j.id).join(", ")}. Call jobs with wait; when done it lands on @${cast}'s voiceSheet for use in generate via videoRefs: [{ kind: "cast-video", cast: "${cast}" }].`,
+    );
+  },
+);
+
+server.registerTool(
+  "make_prop_scale",
+  {
+    description:
+      'Generate a silent two-panel prop scale reference video (`cast.scaleVideo`) showing a cast character holding and rotating a recurring prop against a flat 18% mid-gray field so Seedance 2.5 / MAGI-2 lock its real-world size and grip (attach in generate via videoRefs: [{ kind: "prop-scale", cast: "<propId>" }]).',
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      prop: z.string().describe("Prop cast member id"),
+      carrier: z.string().optional().describe("Human character cast id to hold the prop (default first human character)"),
+      realSize: z.string().optional().describe('Physical size & body-part ratio, e.g. "60cm long, fits from wrist to elbow, 1.2kg"'),
+      seconds: z.number().min(4).max(10).optional().describe("Duration in seconds (default 5)"),
+      quality: z.enum(["rough", "final"]).optional(),
+      model: z.string().optional(),
+      via: z.string().optional(),
+    },
+  },
+  async ({ project: id, prop, ...opts }) => {
+    const { makePropScaleVideo } = await import("./voicesheet.ts");
+    const r = makePropScaleVideo(id, prop, { ...opts, spendable: turnBudget() - spentThisTurn(id) });
+    return text(
+      `Making prop scale reference video for @${prop}${r.carrier ? ` (held by @${r.carrier})` : ""} with ${r.fit.label} on ${r.fit.where} (${costAt(r.fit)}). Job ${r.jobs.map((j) => j.id).join(", ")}. Call jobs with wait; when done it lands on @${prop}'s scaleVideo.`,
+    );
+  },
+);
+
+server.registerTool(
+  "extract_look",
+  {
+    description:
+      "Copyright-Safe Look Extractor: analyzes any reference film still or photograph into a structured `Cinematography` lock (`look.cinematography`: camera, lens, stock, lighting, grade, 70/20/10 color bands) and color palette (`look.colors`) — never naming copyrighted IP. Optionally also extracts a matte-grey lighting calibration sphere (`extractSphere: true`) and/or re-grades the user's OWN location still (`restyleAsset`) using only text so third-party copyrighted frames never go to video models.",
+    inputSchema: {
+      project: projectArg,
+      asset: z.string().describe("Reference image asset id to analyze"),
+      saveToLook: z.boolean().optional().describe("Save cinematography & palette to /look (default true)"),
+      extractSphere: z.boolean().optional().describe("Also start a matte-grey 3D lighting sphere extraction job"),
+      restyleAsset: z.string().optional().describe("Asset id of the user's OWN location photo to re-grade into the extracted look"),
+      model: z.string().optional(),
+      via: z.string().optional(),
+    },
+  },
+  async ({ project: id, ...opts }) => {
+    const { extractLook } = await import("./look.ts");
+    const r = await extractLook(id, { ...opts, spendable: turnBudget() - spentThisTurn(id) });
+    const jobs = [...(r.sphereJobs ?? []), ...(r.restyleJobs ?? [])];
+    return text(
+      [
+        `Extracted cinematography${r.analyzedByVision ? " (Gemini Vision + palette)" : " (palette)"} from ${opts.asset}${r.saved ? " and saved to /look/cinematography" : ""}:`,
+        r.prefix || JSON.stringify(r.cinematography),
+        `Colors: paper ${r.colors.paper}, ink ${r.colors.ink}, accent ${r.colors.accent}.`,
+        ...(jobs.length ? [`Started jobs: ${jobs.map((j) => j.id).join(", ")}. Call jobs with wait.`] : []),
+      ].join("\n"),
+    );
+  },
+);
+
+server.registerTool(
+  "comp_takes",
+  {
+    description:
+      "DAW-style Take Comping / Mining: replace a generated shot with a seamless chain of trimmed sub-slices mined from one or more of its video takes (e.g. best 2.5s opening from take A + crisp 3.0s reaction from take B + clean 2.0s ending from take C), keeping all downstream timeline anchors intact.",
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      shot: z.string().describe("Generated shot id to comp/split into consecutive sub-slices"),
+      slices: z
+        .array(
+          z.object({
+            take: z.string().describe("Video take asset id"),
+            from: z.number().nonnegative().describe("In-point inside the take (seconds)"),
+            to: z.number().positive().describe("Out-point inside the take (seconds)"),
+            label: z.string().optional().describe("Optional intent/note for this slice"),
+          }),
+        )
+        .min(1)
+        .describe("Ordered list of sub-slices to assemble into the timeline"),
+    },
+  },
+  async ({ project: id, cut, shot, slices }) => {
+    const { project, version } = loadProject(id, cut);
+    const doc = structuredClone(project);
+    const tl = resolveTimeline(doc, doc.formats[0]!.id);
+    const created = compTakes(doc, tl, shot, slices);
+    if (!created?.length) return text(`Couldn't comp shot ${shot}: check that it's a generated shot and every take asset exists with to > from.`);
+    const saved = saveProject(id, doc, version);
+    const nextTl = resolveTimeline(saved.project, saved.project.formats[0]!.id);
+    return text(`Comped shot ${shot} into ${created.length} slices (${slices.map((s) => `${s.take} ${s.from}–${s.to}s`).join(" → ")}). Cut is now ${formatTime(nextTl.duration)} long.`);
+  },
+);
+
+server.registerTool(
   "swap_character",
   {
     description:
@@ -2164,9 +2483,9 @@ server.registerTool(
         .optional()
         .describe('For "choose": more questions on the same card, answered together, e.g. {id: "look", message: "And which look?", options: [...each with image]}'),
       need: z
-        .enum(["song", "footage", "text", "chrome", "cast"])
+        .enum(["song", "footage", "text", "chrome", "cast", "voice"])
         .optional()
-        .describe('For "provide". "chrome" puts a button on the card that lets you use their Chrome; say what you\'ll do there. "cast": pictures of someone or somewhere only they have (their cat, themselves, their street); say whom'),
+        .describe('For "provide". "chrome" puts a button on the card that lets you use their Chrome; say what you\'ll do there. "cast": pictures of someone or somewhere only they have (their cat, themselves, their street); say whom. "voice": ask the person to record an 8-second phonetic pangram voice sample for a character'),
       proposals: z
         .array(
           z.object({
@@ -2213,7 +2532,7 @@ server.registerTool(
         let make: PlannedTake | undefined;
         if (asked) {
           const { anyway, ...args } = asked;
-          const ask = asksFor({ ...args, count: args.count ?? 2 })[0]!;
+          const ask = asksFor({ ...args, count: args.count ?? (args.fromDraft ? 1 : 2) })[0]!;
           try {
             const held = anyway ? [] : absentLines(absentFrom(id, [ask]));
             if (held.length) unplanned.push(`"${o.label}": ${held.join(" ")} ${ABSENT_WHY} If you've looked and they're there, add anyway: true to its make.`);
@@ -2241,7 +2560,7 @@ server.registerTool(
         "Handed over: it's the person's turn now. Stop here; their answer comes as your next message.",
         ...planned.map(
           ({ label, make: m }) =>
-            `"${label}" shows what it sends: ${m.pictures.length ? m.pictures.map((p) => `${p.asset} (${part[p.as]})`).join(", ") : "no pictures"}${m.camera ? `, keeping the camera of ${"blockout" in m.camera ? `shot ${m.camera.shot}'s blockout` : "cut" in m.camera ? `the blockout in cut ${m.camera.cut}` : m.camera.asset} from ${m.camera.from}s to ${m.camera.to}s` : ""}, with ${m.label} on ${m.where}${m.usd ? `, about $${m.usd.toFixed(2)}` : ""}. Picking it starts it.`,
+            `"${label}" shows what it sends: ${m.fromDraft ? `finalizing 480p draft ${m.fromDraft} at 1080p` : m.pictures.length ? m.pictures.map((p) => `${p.asset} (${part[p.as]})`).join(", ") : "no pictures"}${m.camera ? `, keeping the camera of ${"blockout" in m.camera ? `shot ${m.camera.shot}'s blockout` : "cut" in m.camera ? `the blockout in cut ${m.camera.cut}` : m.camera.asset} from ${m.camera.from}s to ${m.camera.to}s` : ""}, with ${m.label} on ${m.where}${m.usd ? `, about $${m.usd.toFixed(2)}` : ""}. Picking it starts it.`,
         ),
       ].join("\n"),
     );

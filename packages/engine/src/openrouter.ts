@@ -20,7 +20,7 @@
  */
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
-import { audioLine, cameraLine, FalError, whole, type FalAsk, type FalRequest } from "./fal.ts";
+import { allVideoUrls, audioLine, cameraLine, FalError, videoRefLines, whole, type FalAsk, type FalRequest } from "./fal.ts";
 import type { DirectOut } from "./direct.ts";
 
 const API = process.env.BEATSHEET_OPENROUTER ?? "https://openrouter.ai/api/v1";
@@ -197,12 +197,14 @@ export function openrouterVideoInput(shape: string, model: string, ask: FalAsk):
     case "openrouter-seedance-2.5":
     case "openrouter-seedance-2.5-flash": {
       // Seedance 2.5 (480p rough / 1080p final) and 2.5 Flash (480p rough / 720p final): whole seconds, native sound,
-      // references, optional reference video for keeping a blockout's camera, and optional reference audio.
-      const videoRefs = ask.camera ? [{ type: "video_url", video_url: { url: ask.camera.url } }] : [];
+      // references, optional reference video(s) for blockouts / voiceSheets / reangling, and optional reference audio.
+      const vids = allVideoUrls(ask);
+      const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
+      const videoRefs = vids.map((url) => ({ type: "video_url", video_url: { url } }));
       const allRefs = [...imgRefs, ...videoRefs, ...audioInputs];
       return {
         model,
-        prompt: `${ask.prompt}${shown}${cameraLine(ask.camera, "The reference video")}${audio}`,
+        prompt: `${ask.prompt}${shown}${cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video")}${vidNotes}${audio}`,
         duration: whole(ask.seconds),
         resolution: shape === "openrouter-seedance-2.5-flash" ? (final ? "720p" : "480p") : final ? "1080p" : "480p",
         generate_audio: true,

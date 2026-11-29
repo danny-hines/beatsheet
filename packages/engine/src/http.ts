@@ -7,7 +7,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSyn
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { EXPORT_KINDS, PEAK_RATE, SFX_SOUNDS, slugify, type Brief, type CutSpec, type ExportKind, type Rect, type RestoreSteps, type Spine } from "@beatsheet/schema";
+import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_SOUNDS, slugify, type Brief, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
 import { createHash } from "node:crypto";
 import { makeFrames, makeFullPicture, makePeaks, needsConverting } from "./media.ts";
 import { cancelInstall, checkComfy, COMFY_DEFAULT, comfyUrl, connectComfy, disconnectComfy, installModels, installStatus, OWN_WORKFLOWS, recheckComfy } from "./comfy.ts";
@@ -32,7 +32,7 @@ import { stillFromClip } from "./frames.ts";
 import { describeCast } from "./describe.ts";
 import { cancelJobs, chooseProvider, driveJobs, estimate, listJobs, makeChoices, providerRows, mergeInJobs, renameInJobs, retryJobs, spentSince, startMake, startMakeAll, startPicked, turnBudget, type MakeAsk, type SheetKind } from "./make.ts";
 import { prepareMake } from "./prepare.ts";
-import { codeRoot, compileScene, sceneFile } from "./scenes.ts";
+import { codeRoot, compileScene, sceneEventsForProject, sceneFile } from "./scenes.ts";
 import { SFX_DIR } from "./sounds.ts";
 import { addRecording, incomingPath, type RecordingKind } from "./record.ts";
 import { listVoices, previewFile, setVoiceSettings } from "./voices.ts";
@@ -40,7 +40,7 @@ import { cutOut, findSubjects, joinSubjects, trackSubject, visionStatus, type Cu
 import { addFootage, addSong, ensureCached, importFolder, lookAgain, scanFolder } from "./ingest.ts";
 import { assetPath, cachePaths, isProjectId, mediaPath, NoProjectError, projectDir, RUNTIME, sourceRoot } from "./paths.ts";
 import { IS_WINDOWS, pickerCommand, revealCommand, run as runLaunch } from "./platform.ts";
-import { ConflictError, InvalidProjectError, listProjects, loadFile, loadProject, readRaw, saveFile, trashPlan, trashProject, updateFile } from "./store.ts";
+import { ConflictError, InvalidProjectError, listProjects, loadFile, loadProject, readRaw, saveFile, saveProject, trashPlan, trashProject, updateFile } from "./store.ts";
 
 const run = promisify(execFile);
 
@@ -708,6 +708,7 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
           ...cameraAsk,
           ...audioRefsAsk,
           ...(q.get("clip") === "take" ? { clip: "take" as const } : {}),
+          ...(q.get("fromDraft") ? { fromDraft: q.get("fromDraft")! } : {}),
           prompt: q.get("prompt") ?? undefined,
           aspect: q.get("aspect") ?? undefined,
           count: Number(q.get("count")) || undefined,
@@ -1007,6 +1008,178 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       }
       if (!body.asset) return json(res, 400, { error: "Pass a reference still (asset) or a built-in preset" });
       return json(res, 200, extractLightSphere(id, { asset: body.asset, prompt: body.prompt, model: body.model, via: body.via }));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // Infinite Camera Angles & Multi-Pass Evolution (reangle_clip): estimate or start.
+  if (section === "projects" && id && action === "reangle" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as {
+      asset?: string;
+      cut?: string;
+      from?: number;
+      to?: number;
+      fromCut?: { cut?: string; from: number; to: number };
+      angles?: ReangleBeat[];
+      prompt?: string;
+      cast?: string[];
+      refs?: string[];
+      quality?: "rough" | "final";
+      model?: string;
+      via?: string;
+      count?: number;
+      paddingSeconds?: number;
+      registerAsAngle?: boolean;
+      angleGroup?: string;
+      label?: string;
+      estimate?: boolean;
+    };
+    if (!body.angles?.length) return json(res, 400, { error: "Add at least one camera angle beat" });
+    const { reangleClip, reanglePlan } = await import("./reangle.ts");
+    try {
+      if (body.estimate) return json(res, 200, reanglePlan(id, body.asset, { ...body, angles: body.angles }));
+      return json(res, 200, await reangleClip(id, body.asset, { ...body, angles: body.angles }));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // Copyright-Safe Look Extractor (cinematography lock, palette, optional light sphere & own-photo restyle).
+  if (section === "projects" && id && action === "extract-look" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as {
+      asset?: string;
+      saveToLook?: boolean;
+      extractSphere?: boolean;
+      restyleAsset?: string;
+      model?: string;
+      via?: string;
+    };
+    if (!body.asset) return json(res, 400, { error: "Pass a reference still (asset)" });
+    const { extractLook } = await import("./look.ts");
+    try {
+      return json(res, 200, await extractLook(id, { ...body, asset: body.asset }));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // ElevenLabs Voice Design (preview 3 candidates or save one and assign to cast).
+  if (section === "projects" && id && action === "voice-design" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as {
+      action?: "preview" | "save";
+      description?: string;
+      text?: string;
+      generatedVoiceId?: string;
+      name?: string;
+      cast?: string;
+    };
+    const { designVoicePreviews, saveDesignedVoice } = await import("./voices.ts");
+    try {
+      if (body.action === "save") {
+        if (!body.generatedVoiceId || !body.name?.trim() || !body.description?.trim()) {
+          return json(res, 400, { error: "Pass generatedVoiceId, name, and description" });
+        }
+        const saved = await saveDesignedVoice({ name: body.name.trim(), description: body.description.trim(), generatedVoiceId: body.generatedVoiceId });
+        if (body.cast) {
+          updateFile(id, (d) => {
+            const m = d.cast?.find((x) => x.id === body.cast);
+            if (m) {
+              m.voice = saved.voiceId;
+              if (!m.voiceProfile) m.voiceProfile = body.description!.trim();
+            }
+          });
+        }
+        return json(res, 200, saved);
+      }
+      if (!body.description?.trim()) return json(res, 400, { error: "Describe the voice to design" });
+      const { PHONETIC_PANGRAMS } = await import("./voicesheet.ts");
+      const outDir = join(projectDir(id), "made", "voices");
+      const { previews } = await designVoicePreviews({ description: body.description.trim(), text: body.text?.trim() || PHONETIC_PANGRAMS.en, outDir });
+      return json(res, 200, {
+        previews: previews.map((p) => ({
+          generatedVoiceId: p.generatedVoiceId,
+          audioBase64: readFileSync(p.file).toString("base64"),
+          mediaType: p.mediaType ?? "audio/mpeg",
+          duration: p.duration,
+        })),
+      });
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // Speaking Video Character Reference (voiceSheet) and Silent Prop Scale Video (scaleVideo).
+  if (section === "projects" && id && action === "voice-sheet" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as {
+      cast?: string;
+      cut?: string;
+      voiceSample?: string;
+      voice?: string;
+      language?: "en" | "ko";
+      personality?: "neutral" | "cool" | "warm" | "bratty" | "timid" | "aggressive";
+      text?: string;
+      quality?: "rough" | "final";
+      model?: string;
+      via?: string;
+    };
+    if (!body.cast) return json(res, 400, { error: "Which cast member?" });
+    const { makeVoiceSheet } = await import("./voicesheet.ts");
+    try {
+      return json(res, 200, await makeVoiceSheet(id, body.cast, body));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  if (section === "projects" && id && action === "prop-scale" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as {
+      prop?: string;
+      cut?: string;
+      carrier?: string;
+      realSize?: string;
+      seconds?: number;
+      quality?: "rough" | "final";
+      model?: string;
+      via?: string;
+    };
+    if (!body.prop) return json(res, 400, { error: "Which prop?" });
+    const { makePropScaleVideo } = await import("./voicesheet.ts");
+    try {
+      return json(res, 200, makePropScaleVideo(id, body.prop, body));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // Coded scene emitted events (`events(props, duration, ctx)`) for `scene-event` timeline anchors.
+  if (section === "projects" && id && action === "scene-events" && req.method === "GET") {
+    const q = new URL(req.url ?? "", "http://local").searchParams;
+    try {
+      const { project } = loadProject(id, q.get("cut") ?? undefined);
+      const events = await sceneEventsForProject(id, project, q.get("format") ?? undefined);
+      return json(res, 200, { events });
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // DAW-style Take Comping / Mining: split a generated shot into ordered sub-slices across takes.
+  if (section === "projects" && id && action === "comp-takes" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { cut?: string; shot?: string; slices?: TakeSlice[] };
+    if (!body.shot || !body.slices?.length) return json(res, 400, { error: "Pass shot and at least one take slice" });
+    try {
+      const { project, version } = loadProject(id, body.cut);
+      const doc = structuredClone(project);
+      const tl = resolveTimeline(doc, doc.formats[0]!.id);
+      const created = compTakes(doc, tl, body.shot, body.slices);
+      if (!created?.length) return json(res, 400, { error: `Couldn't comp shot "${body.shot}" with those slices` });
+      const saved = saveProject(id, doc, version);
+      return json(res, 200, { ok: true, shots: created, version: saved.version });
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // Detect visual cuts inside a clip or multi-shot take (populates shot-1, shot-2... moments).
+  if (section === "projects" && id && action === "split-cuts" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { asset?: string; threshold?: number };
+    if (!body.asset) return json(res, 400, { error: "Split which clip?" });
+    const { splitAtCuts } = await import("./shotsplit.ts");
+    try {
+      return json(res, 200, { moments: await splitAtCuts(id, body.asset, { threshold: body.threshold }) });
     } catch (err) {
       return json(res, 400, { error: said(err) });
     }

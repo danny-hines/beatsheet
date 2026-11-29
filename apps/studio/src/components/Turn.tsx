@@ -396,6 +396,19 @@ function sendsPictures(projectId: string, assets: Asset[] | undefined, cast: Pro
     const name = `${named(s.asset)}, ${round1(s.from)}–${round1(s.to)}s`;
     out.push({ id: `${of}/sends/${out.length}`, of, part, name, caption: `${part}: ${name} (${s.asset})`, video: true, src: proxyUrl(projectId, s.asset), thumb: posterUrl(projectId, s.asset) });
   }
+  if (m.fromDraft) {
+    const name = named(m.fromDraft);
+    out.push({
+      id: `${of}/sends/${out.length}`,
+      of,
+      part: "Finalizes draft",
+      name,
+      caption: `Finalizes 480p draft at 1080p: ${name} (${m.fromDraft})`,
+      video: true,
+      src: proxyUrl(projectId, m.fromDraft),
+      thumb: posterUrl(projectId, m.fromDraft),
+    });
+  }
   return out;
 }
 

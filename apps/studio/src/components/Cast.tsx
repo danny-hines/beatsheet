@@ -12,7 +12,7 @@ import { lineUp } from "../multicam";
 import { actions, useProject, useStore } from "../store";
 import { comparePrice, Failed, fitOf, madeWith, modelLabel, MultiModelPicker, pickOf, useChoices, useMake, WhyNot } from "./Takes";
 import { Viewer } from "./Viewer";
-import { AddPhotoTile, CharacterSteps, hasFileDrop, isOwnPhoto, NonHumanSteps, Picture, PICTURE_DRAG, uploadCastPhotos, WardrobeSteps } from "./CastSteps";
+import { AddPhotoTile, CharacterSteps, hasFileDrop, isOwnPhoto, NonHumanSteps, Picture, PICTURE_DRAG, PropScalePanel, uploadCastPhotos, WardrobeSteps } from "./CastSteps";
 import { PopMenu, TextField } from "./ui";
 import { VoicePicker } from "./Voices";
 import { Icon } from "./Icon";
@@ -680,6 +680,7 @@ function CastPanel({ id }: { id: string }) {
               </button>
               {makeSummary && <span className="dim small">{makeSummary}</span>}
             </div>
+            {m.kind === "prop" && !variant && <PropScalePanel projectId={projectId} member={m} edit={edit} />}
           </>
         )}
         {m.kind !== "character" && m.kind !== "wardrobe" && (

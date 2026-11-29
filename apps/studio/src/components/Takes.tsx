@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { MakeAsk, MakeJob } from "@beatsheet/engine";
-import { aspectOf, blockoutDuration, cameraOfTake, CATALOG, castOf, commercialWords, removeShotTake, resolveTimeline, showTake, type Asset, type Choices, type Fit, type FitOk, type MakeOp, type Quality, type Shot } from "@beatsheet/schema";
+import { aspectOf, blockoutDuration, cameraOfTake, CATALOG, castOf, commercialWords, draftOf, lintPrompt, removeShotTake, resolveTimeline, showTake, type Asset, type Choices, type Fit, type FitOk, type MakeOp, type Quality, type Shot } from "@beatsheet/schema";
 import { useDismissedJobs } from "../dismissedJobs";
 import { hideBroken, posterUrl, proxyUrl, round2 } from "../lib";
 import { unknownCastMentions } from "../mentions";
@@ -203,6 +203,7 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
   const prompt = c.kind === "placeholder" ? c.description : ((op === "video" ? c.clipPrompt : undefined) ?? c.prompt);
   const stillsWords = op === "video" && showing?.kind === "image" && c.kind === "generated" && !c.clipPrompt;
   const [quality, setQuality] = useState<Quality>("rough");
+  const [finalizeDraft, setFinalizeDraft] = useState(true);
   const [fromBoard, setFromBoard] = useState(true);
   const [toEnd, setToEnd] = useState(true);
   const [picked, setModel] = useState<string>();
@@ -261,10 +262,16 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
             : {}
         : { camera: "none" }
       : {};
+  const showingDraft = showing && showing.provenance?.params?.quality !== "final" ? draftOf(showing, CATALOG) : undefined;
+  const finalizing = op === "video" && quality === "final" && !!showingDraft?.ok && finalizeDraft;
   const { going, make, sending, error, failed, retry, dismiss } = useMake((j) => j.shot === shot.id && (!j.cut || j.cut === cutId), `${shot.id}:${cutId}`);
-  const { choices, problem, absent } = useChoices({ op, shot: shot.id, cut: cutId, count, seconds: length, start, end: op === "video" ? (end ?? "none") : undefined, quality: op === "video" ? quality : undefined, ...drive, ...lipsync, ...camera });
+  const { choices, problem, absent } = useChoices(
+    finalizing
+      ? { op: "video", shot: shot.id, cut: cutId, count: 1, quality: "final", fromDraft: showing!.id }
+      : { op, shot: shot.id, cut: cutId, count, seconds: length, start, end: op === "video" ? (end ?? "none") : undefined, quality: op === "video" ? quality : undefined, ...drive, ...lipsync, ...camera },
+  );
   // Another take comes from the model that made the one showing (or the last of its kind), until another is picked.
-  const model = picked ?? pickOfTake(choices, [showing, ...[...shown].reverse()].find((a) => a?.kind === op));
+  const model = finalizing ? "" : (picked ?? pickOfTake(choices, [showing, ...[...shown].reverse()].find((a) => a?.kind === op)));
   const chosen = fitOf(choices, model);
   // A model picked for stills can't make video, and the other way round.
   useEffect(() => {
@@ -272,6 +279,19 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
   }, [choices, picked]);
   const style = p.look?.style ? p.cast?.find((m) => m.id === p.look!.style && m.kind === "style") : undefined;
   const unknown = unknownCastMentions(prompt, p.cast);
+  const chosenModel = chosen ? CATALOG.find((m) => m.id === chosen.model) : undefined;
+  const promptLint = useMemo(
+    () =>
+      lintPrompt({
+        model: chosen?.model ?? "",
+        op,
+        prompt,
+        seconds: length,
+        editDepth: op === "image" && showing?.kind === "image" ? (showing.provenance?.editDepth ?? 0) : undefined,
+        maxPromptChars: chosenModel?.maxPromptChars,
+      }),
+    [chosen?.model, chosenModel?.maxPromptChars, op, prompt, length, showing],
+  );
 
   const pick = (id: string) => pickTake(shot.id, id, length);
   const editPrompt = (v: string) =>
@@ -343,8 +363,23 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
       )}
       <label>
         Prompt
+        {chosenModel?.maxPromptChars && (
+          <span className={`dim small mono ${prompt.length > chosenModel.maxPromptChars ? "warn" : ""}`} style={{ marginLeft: 8 }}>
+            {prompt.length.toLocaleString()} / {chosenModel.maxPromptChars.toLocaleString()} chars
+          </span>
+        )}
         <MentionTextField multiline value={prompt} placeholder={op === "video" ? "What moves, and how the camera does." : "What's in the shot, and how the camera sees it. Type @ to pick cast and looks"} onCommit={editPrompt} />
       </label>
+      {promptLint.length > 0 && (
+        <ul className="plain small" style={{ margin: "4px 0" }}>
+          {promptLint.map((l) => (
+            <li key={l.id} className={l.severity === "error" ? "warn" : "dim"}>
+              <strong>{l.severity === "error" ? "Fix:" : "Tip:"}</strong> {l.message}
+              {l.detail ? ` ${l.detail}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
       {stillsWords && <p className="dim small">These are the still's words. Say what moves and how the camera does: a clip that repeats its picture barely moves.</p>}
       {(named.length > 0 || unknown.length > 0 || style) && (
         <p className="dim small cast-line">
@@ -370,28 +405,38 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
             <option value="final">Final</option>
           </select>
         )}
-        <select value={count} onChange={(e) => setCount(Number(e.target.value))} title="How many takes" aria-label="How many takes">
-          {[1, 2, 3, 4].map((n) => (
-            <option key={n} value={n}>
-              {n}
-            </option>
-          ))}
-        </select>
-        <ModelPicker choices={choices} model={model} setModel={setModel} />
+        {!finalizing && (
+          <select value={count} onChange={(e) => setCount(Number(e.target.value))} title="How many takes" aria-label="How many takes">
+            {[1, 2, 3, 4].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        )}
+        {!finalizing && <ModelPicker choices={choices} model={model} setModel={setModel} />}
       </div>
-      {op === "video" && board && !changing && (
+      {op === "video" && quality === "final" && showingDraft?.ok && (
+        <label className="check-row small" title="Re-renders the exact 480p draft at 1080p using its saved provider draft ID — keeps its motion, framing, references and seed">
+          <input type="checkbox" checked={finalizeDraft} onChange={(e) => setFinalizeDraft(e.target.checked)} />
+          Finalize showing 480p draft at 1080p ({chosen ? `${chosen.label} on ${chosen.where}` : showingDraft.label}
+          {showingDraft.daysLeft ? ` · ${showingDraft.daysLeft}d left` : ""})
+        </label>
+      )}
+      {op === "video" && quality === "final" && showingDraft && !showingDraft.ok && <p className="dim small">{showingDraft.reason}</p>}
+      {op === "video" && !finalizing && board && !changing && (
         <label className="check-row small">
           <input type="checkbox" checked={fromBoard} onChange={(e) => setFromBoard(e.target.checked)} />
           {keeping ? "Give it the chosen still, as a reference" : "Start from the chosen still"}
         </label>
       )}
-      {endFrame && (
+      {!finalizing && endFrame && (
         <label className="check-row small" title="The clip ends on the frame the shot's clips were made to end on">
           <input type="checkbox" checked={toEnd} onChange={(e) => setToEnd(e.target.checked)} />
           End on the shot's end frame
         </label>
       )}
-      {op === "video" && heard.length > 0 && (
+      {op === "video" && !finalizing && heard.length > 0 && (
         <>
           <label className="check-row small" title="Lip-sync: whoever's in it says the lines heard while the shot plays, in step with the cut's voice">
             <input
@@ -608,37 +653,41 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
       <div className="make-row">
         <button
           className="primary"
-          disabled={!chosen || !prompt.trim() || sending}
+          disabled={!chosen || (!finalizing && !prompt.trim()) || sending}
           onClick={() =>
-            void make({
-              op,
-              cut: cutId,
-              shot: shot.id,
-              prompt,
-              count,
-              ...(op === "video"
-                ? {
-                    quality,
-                    end: end ?? null,
-                    drive: speaking ? null : (follow ?? null),
-                    camera: keeping
-                      ? "blockout" in keeping
-                        ? { blockout: true as const, ...(keeping.mode ? { mode: keeping.mode } : {}) }
-                        : "cut" in keeping
-                          ? { cut: keeping.cut, ...(keeping.shots?.length ? { shots: keeping.shots } : {}), ...(keeping.mode ? { mode: keeping.mode } : {}) }
-                          : keeping
-                      : null,
-                    speech: speaking ? {} : null,
-                    ...(changing ? { clip: "take" as const } : {}),
-                  }
-                : {}),
-              ...pickOf(model),
-              ...(start ? { start } : {}),
-              ...(length ? { seconds: length } : {}),
-            })
+            void make(
+              finalizing
+                ? { op: "video", cut: cutId, shot: shot.id, quality: "final", count: 1, fromDraft: showing!.id }
+                : {
+                    op,
+                    cut: cutId,
+                    shot: shot.id,
+                    prompt,
+                    count,
+                    ...(op === "video"
+                      ? {
+                          quality,
+                          end: end ?? null,
+                          drive: speaking ? null : (follow ?? null),
+                          camera: keeping
+                            ? "blockout" in keeping
+                              ? { blockout: true as const, ...(keeping.mode ? { mode: keeping.mode } : {}) }
+                              : "cut" in keeping
+                                ? { cut: keeping.cut, ...(keeping.shots?.length ? { shots: keeping.shots } : {}), ...(keeping.mode ? { mode: keeping.mode } : {}) }
+                                : keeping
+                            : null,
+                          speech: speaking ? {} : null,
+                          ...(changing ? { clip: "take" as const } : {}),
+                        }
+                      : {}),
+                    ...pickOf(model),
+                    ...(start ? { start } : {}),
+                    ...(length ? { seconds: length } : {}),
+                  },
+            )
           }
         >
-          Make {count} {what}
+          {finalizing ? "Finalize draft at 1080p" : `Make ${count} ${what}`}
           {chosen?.usd !== undefined ? ` · ${cost(chosen)}` : ""}
         </button>
         {strip && going.length > 0 && <span className="dim small">{going.length} on the way</span>}

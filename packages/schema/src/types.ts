@@ -47,6 +47,13 @@ export const Anchor = z.discriminatedUnion("kind", [
     offset,
   }),
   z.object({ kind: z.literal("shot"), shot: z.string(), edge, offset }),
+  z.object({
+    kind: z.literal("scene-event"),
+    shot: z.string().describe("A coded shot whose component exports `events(props, duration, ctx)`"),
+    event: z.string().describe("Named motion beat emitted by the scene, e.g. 'card.open'"),
+    quant: z.number().positive().optional().describe("Optional posterisation grid (poses/sec) to snap the event up to, e.g. 12"),
+    offset,
+  }),
   z.object({ kind: z.literal("marker"), marker: z.string(), offset }),
   z.object({ kind: z.literal("end"), offset }),
 ]);
@@ -134,6 +141,21 @@ export const Grade = z.object({
 export type Grade = z.infer<typeof Grade>;
 
 /**
+ * Structured global cinematography lock (camera package, lens, film stock, lighting and color bands) prefixed at the
+ * start of photographic board & video prompts so every shot reads like one continuous camera shoot.
+ */
+export const Cinematography = z.object({
+  camera: z.string().optional().describe("Camera body/sensor feel, e.g. 'ARRI Alexa 35, large-format spherical'"),
+  lens: z.string().optional().describe("Lens family and default aperture/DOF, e.g. 'ARRI Signature Prime 35mm, T1.8 shallow DOF'"),
+  stock: z.string().optional().describe("Film stock / capture finish, e.g. '35mm Kodak Vision3 500T, fine organic grain'"),
+  lighting: z.string().optional().describe("Project-wide lighting character, e.g. 'soft overcast daylight with warm practical rims'"),
+  grade: z.string().optional().describe("Color rendition, e.g. 'low macro contrast, lifted shadows, muted teal shadows, warm skin'"),
+  colorBands: z.string().optional().describe("70/20/10 sourced color bands, e.g. '~70% slate concrete; ~20% warm tungsten skin; ~10% amber neon'"),
+  note: z.string().optional().describe("Extra look rules (e.g. lived-in imperfection note; avoid hyper-symmetrical AI gloss)"),
+});
+export type Cinematography = z.infer<typeof Cinematography>;
+
+/**
  * The project's visual identity: colours, type, texture and grade that titles, captions, scenes and footage draw with.
  * From the brand when there is one (a site's CSS, a logo); for personal footage, from the footage itself and the
  * occasion (the sand and sea of a beach trip, the candlelight of a wedding), in the mood the person is after.
@@ -165,6 +187,7 @@ export const Look = z.object({
     .string()
     .optional()
     .describe("The style made shots are drawn in: the id of a style in the cast (@hand-drawn). Sheets and boards follow it unless a cast member has its own; without one, they're photographs"),
+  cinematography: Cinematography.optional().describe("Global camera/lens/stock/grade lock prefixed onto photographic still and video prompts"),
   lightPreset: z.string().optional().describe("Default relighting preset id (from RELIGHT_PRESETS) for footage and lighting continuity"),
   lightSphere: z.string().optional().describe("Asset id of a lit calibration sphere (from a preset or extracted from a reference still) that unifies relighting across shots"),
 });
@@ -221,6 +244,12 @@ export const MusicSection = z.object({
 });
 export type MusicSection = z.infer<typeof MusicSection>;
 
+export const DraftRef = z.object({
+  id: z.string().describe("Provider's draft or task id used to finalize this 480p rough take at 1080p without re-rolling"),
+  expiresAt: z.string().optional().describe("ISO 8601 timestamp after which the provider expires this draft"),
+});
+export type DraftRef = z.infer<typeof DraftRef>;
+
 export const Provenance = z.object({
   source: z.enum(["import", "capture", "generated", "recorded", "synth", "restored"]),
   provider: z.string().optional(),
@@ -234,6 +263,9 @@ export const Provenance = z.object({
   params: z.record(z.string(), z.unknown()).optional().describe("Enough to ask again: the catalog model, length, aspect"),
   job: z.string().optional().describe("The job that made it"),
   cast: z.array(z.string()).optional().describe("The cast and sets it was made with"),
+  draft: DraftRef.optional().describe("When a rough clip was generated in draft mode, the provider id needed to finalize it at 1080p"),
+  editDepth: z.number().int().min(0).optional().describe("How many sequential AI still edits deep this asset is (0 = fresh generation; >=2 risks edit washing)"),
+  rootAsset: z.string().optional().describe("Original base asset id when this asset was created by editing another generated still"),
 });
 export type Provenance = z.infer<typeof Provenance>;
 
@@ -269,6 +301,14 @@ export const Asset = z.object({
   moments: z.array(Moment).optional(),
   grid: BeatGrid.optional(),
   sections: z.array(MusicSection).optional(),
+  audioMarkers: z
+    .object({
+      onset: z.number().min(0).describe("Seconds where amplitude first crosses 8% of peak"),
+      peak: z.number().min(0).describe("Seconds of peak 10ms envelope energy (for align: 'peak')"),
+      tailEnd: z.number().min(0).describe("Seconds where envelope drops below 5% of peak (for align: 'end')"),
+    })
+    .optional()
+    .describe("Precomputed 10ms amplitude envelope markers for millisecond-accurate SFX cue alignment"),
   provenance: Provenance.optional(),
   color: z.string().optional().describe("Stand-in swatch when no thumbnail exists yet"),
   subjects: z.array(SubjectTrack).optional().describe("Faces, people and things found or followed in it, for effects that follow them"),
@@ -399,20 +439,117 @@ export const Music = z.object({
 });
 export type Music = z.infer<typeof Music>;
 
-/** The sounds that come with beatsheet (synthesized for it, free to use). */
-export const SFX_SOUNDS = ["whoosh", "whoosh-short", "swish", "pop", "pop-high", "pop-low", "tick", "click", "typing", "impact", "boom", "riser", "shimmer", "glitch", "shutter", "success", "ding"] as const;
+/** The sounds that come with beatsheet (synthesized for it at 48 kHz stereo, free to use). */
+export const SFX_SOUNDS = [
+  "whoosh",
+  "whoosh-short",
+  "swish",
+  "pop",
+  "pop-high",
+  "pop-low",
+  "tick",
+  "click",
+  "typing",
+  "impact",
+  "boom",
+  "riser",
+  "shimmer",
+  "glitch",
+  "shutter",
+  "success",
+  "ding",
+  "sub-hit",
+  "ui-pop-soft",
+  "marimba-click",
+  "suction",
+  "air-bed",
+  "pad-warm",
+] as const;
+export type SfxSoundName = (typeof SFX_SOUNDS)[number];
 /** How long each built-in sound lasts, in seconds (packages/engine/sfx; make_sfx.py makes them). */
-export const SFX_SECONDS: Record<(typeof SFX_SOUNDS)[number], number> = {
-  whoosh: 0.7, "whoosh-short": 0.32, swish: 0.22, pop: 0.12, "pop-high": 0.09, "pop-low": 0.16, tick: 0.035, click: 0.06, typing: 1.1,
-  impact: 0.7, boom: 1.4, riser: 1.6, shimmer: 1.3, glitch: 0.35, shutter: 0.19, success: 0.95, ding: 1.1,
+export const SFX_SECONDS: Record<SfxSoundName, number> = {
+  whoosh: 0.7,
+  "whoosh-short": 0.32,
+  swish: 0.22,
+  pop: 0.12,
+  "pop-high": 0.09,
+  "pop-low": 0.16,
+  tick: 0.035,
+  click: 0.06,
+  typing: 1.1,
+  impact: 0.7,
+  boom: 1.4,
+  riser: 1.6,
+  shimmer: 1.3,
+  glitch: 0.35,
+  shutter: 0.185,
+  success: 0.95,
+  ding: 1.1,
+  "sub-hit": 0.55,
+  "ui-pop-soft": 0.11,
+  "marimba-click": 0.14,
+  suction: 0.24,
+  "air-bed": 4.0,
+  "pad-warm": 4.0,
+};
+/** Precomputed 10ms envelope alignment markers (onset > 8%, peak argmax, tail > 5%) for built-in sounds, in seconds. */
+export const SFX_MARKERS: Record<SfxSoundName, { onset: number; peak: number; tailEnd: number }> = {
+  whoosh: { onset: 0.1173, peak: 0.3936, tailEnd: 0.64 },
+  "whoosh-short": { onset: 0.0485, peak: 0.1545, tailEnd: 0.2962 },
+  swish: { onset: 0.0235, peak: 0.0877, tailEnd: 0.1951 },
+  pop: { onset: 0, peak: 0.0066, tailEnd: 0.0736 },
+  "pop-high": { onset: 0, peak: 0.007, tailEnd: 0.0592 },
+  "pop-low": { onset: 0, peak: 0.0075, tailEnd: 0.0932 },
+  tick: { onset: 0, peak: 0.0053, tailEnd: 0.0228 },
+  click: { onset: 0, peak: 0.005, tailEnd: 0.0445 },
+  typing: { onset: 0.011, peak: 0.4636, tailEnd: 0.9782 },
+  impact: { onset: 0, peak: 0.0066, tailEnd: 0.4465 },
+  boom: { onset: 0, peak: 0.0157, tailEnd: 1.0582 },
+  riser: { onset: 0.5504, peak: 1.583, tailEnd: 1.6 },
+  shimmer: { onset: 0, peak: 0.0287, tailEnd: 0.8758 },
+  glitch: { onset: 0, peak: 0.0089, tailEnd: 0.3191 },
+  shutter: { onset: 0, peak: 0.005, tailEnd: 0.1046 },
+  success: { onset: 0, peak: 0.0079, tailEnd: 0.4753 },
+  ding: { onset: 0, peak: 0.008, tailEnd: 0.7025 },
+  "sub-hit": { onset: 0, peak: 0.0116, tailEnd: 0.3699 },
+  "ui-pop-soft": { onset: 0, peak: 0.0082, tailEnd: 0.0638 },
+  "marimba-click": { onset: 0, peak: 0.0067, tailEnd: 0.0736 },
+  suction: { onset: 0.0643, peak: 0.2128, tailEnd: 0.24 },
+  "air-bed": { onset: 0, peak: 3.4163, tailEnd: 4.0 },
+  "pad-warm": { onset: 0, peak: 0.4412, tailEnd: 4.0 },
 };
 
-/** A sound effect on a moment of the cut: a whoosh on a cut, a pop when a card lands, the shutter on "click". */
+export const SFX_ALIGN = ["start", "peak", "end"] as const;
+export type SfxAlign = (typeof SFX_ALIGN)[number];
+
+/** One breakpoint in a bed cue's volume automation envelope (in dB relative to the cue's gain). */
+export const SfxEnvPoint = z.object({
+  at: Anchor,
+  db: z.number().min(-60).max(12).describe("Level adjustment in dB at this anchor (0 = unity, -12 = quarter loudness)"),
+});
+export type SfxEnvPoint = z.infer<typeof SfxEnvPoint>;
+
+/**
+ * A sound effect or ambient bed on a moment of the cut: a whoosh peaking dead-on a cut (`align: "peak"`), a riser
+ * ending right on a reveal (`align: "end"`), a pitch-ratcheted marimba click (`pitch: 1.15`), or a looping ambient
+ * bed (`type: "bed"`) automated to cut anchors (`env`).
+ */
 export const SfxCue = z.object({
   id: z.string(),
-  sound: z.string().describe("A built-in sound (whoosh, whoosh-short, swish, pop, pop-high, pop-low, tick, click, typing, impact, boom, riser, shimmer, glitch, shutter, success, ding) or an asset id"),
+  sound: z.string().describe("A built-in sound (whoosh, whoosh-short, swish, pop, pop-high, pop-low, tick, click, typing, impact, boom, riser, shimmer, glitch, shutter, success, ding, sub-hit, ui-pop-soft, marimba-click, suction, air-bed, pad-warm) or an asset id"),
   at: Anchor,
   gain: z.number().optional().describe("Default 0.5"),
+  align: z.enum(SFX_ALIGN).optional().describe('Which envelope point lands on `at`: "start" (default, sample 0 / onset), "peak" (argmax energy, ideal for whooshes/hits), or "end" (tail end, ideal for risers)'),
+  pitch: z.number().min(0.25).max(4).optional().describe("Playback pitch/rate multiplier (e.g. 0.90 -> 1.30 for rising card-flip clicks)"),
+  pan: z.number().min(-1).max(1).optional().describe("Stereo pan (-1 left .. 0 center .. +1 right)"),
+  lp: z.number().positive().optional().describe("Optional low-pass filter cutoff in Hz (e.g. 1800 to soften harsh highs)"),
+  hp: z.number().positive().optional().describe("Optional high-pass filter cutoff in Hz (e.g. 140 to clear rumble)"),
+  dur: z.number().positive().optional().describe("Optional trim duration in seconds (with smooth fadeOut)"),
+  fadeIn: z.number().min(0).optional().describe("Fade-in duration in seconds"),
+  fadeOut: z.number().min(0).optional().describe("Fade-out duration in seconds"),
+  type: z.enum(["one-shot", "bed"]).optional().describe('"bed" loops the sound from `at` until `end` (or cut end) with optional `env` automation'),
+  end: Anchor.optional().describe("For beds: where the looping bed ends (default: cut end)"),
+  env: z.array(SfxEnvPoint).optional().describe("For beds (or shaped hits): piecewise dB level envelope anchored to cut moments"),
   only: z.array(z.string()).optional(),
 });
 export type SfxCue = z.infer<typeof SfxCue>;
@@ -464,6 +601,52 @@ export type Reframe = z.infer<typeof Reframe>;
 
 export const AudioRefRole = z.enum(["voice", "music", "dialogue", "ambience"]);
 export type AudioRefRole = z.infer<typeof AudioRefRole>;
+
+export const EXTEND_MODES = ["carry-on", "break-hold", "new-beat", "camera-move", "dialogue-carry", "ending"] as const;
+export type ExtendMode = (typeof EXTEND_MODES)[number];
+
+/**
+ * Additional multimodal reference videos sent alongside reference pictures and an optional camera blockout
+ * (Seedance 2.5, MAGI-2): a character's speaking two-panel Voicesheet (locks face + outfit + voice + acting),
+ * a prop scale reference clip, or a raw clip stretch (such as a black-screen voice MP4 or extension tail).
+ */
+export const VideoRef = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("cast-video"),
+    cast: z.string().describe("Cast id (or id/variant) whose speaking video character reference (`voiceSheet`) is attached"),
+    asset: z.string().describe("Asset id of the speaking video reference clip"),
+    from: z.number().min(0).optional(),
+    to: z.number().min(0).optional(),
+    label: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal("prop-scale"),
+    cast: z.string().describe("Prop cast id whose scale reference video (`scaleVideo`) is attached"),
+    asset: z.string().describe("Asset id of the prop scale reference clip"),
+    from: z.number().min(0).optional(),
+    to: z.number().min(0).optional(),
+    label: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal("clip"),
+    asset: z.string().describe("Asset id of a reference video clip"),
+    from: z.number().min(0).optional(),
+    to: z.number().min(0).optional(),
+    keepAudio: z.boolean().optional().describe("Preserve the reference clip's audio track (default true for voice/reangle/extend refs)"),
+    role: z.enum(["reference", "extend", "voice-video", "reangle"]).optional(),
+    label: z.string().optional(),
+  }),
+]);
+export type VideoRef = z.infer<typeof VideoRef>;
+
+/** Structured model-aware preflight warning or error surfaced before generating a take. */
+export const PromptLint = z.object({
+  id: z.string(),
+  severity: z.enum(["error", "warn"]),
+  message: z.string(),
+  detail: z.string().optional(),
+});
+export type PromptLint = z.infer<typeof PromptLint>;
 
 /**
  * Reference audio sent to a multimodal video model (MAGI-2, Seedance 2.5, Wan 3.0, MiniMax H3 on Runway):
@@ -680,6 +863,20 @@ export const ShotContent = z.discriminatedUnion("kind", [
       .array(AudioRef)
       .optional()
       .describe("Reference audio sent to multimodal video models (MAGI-2, Seedance 2.5, Wan 3.0, MiniMax H3 on Runway): music beat, voiced lines, character voice timbre, or an audio clip"),
+    videoRefs: z
+      .array(VideoRef)
+      .optional()
+      .describe("Additional multimodal reference videos (speaking character voiceSheets, prop scale references, or voice/extension clips)"),
+    extend: z
+      .object({
+        asset: z.string().describe("Prior video asset being seamlessly extended"),
+        from: z.number().min(0).optional(),
+        to: z.number().min(0).optional(),
+        mode: z.enum(EXTEND_MODES).optional().describe("Extension archetype: carry-on, break-hold, new-beat, camera-move, dialogue-carry, or ending"),
+      })
+      .optional()
+      .describe("When set, this generated shot continues seamlessly from the final frame and trailing momentum of another clip"),
+    multiShot: z.boolean().optional().describe("True when intentionally generating a multi-shot 12–30s sequence (skips 'one continuous shot' guards so cuts can be mined with split_at_cuts)"),
     in: z.number().optional().describe("Seconds into the take: takes are made a little longer than the shot, so it can be retimed"),
     reframe: z.record(z.string(), Reframe).optional().describe("Per format id, as for a clip: where the take sits in a format of another shape"),
     effects: z.array(ClipEffect).optional().describe("As for a clip, following a subject found on the take"),
@@ -909,6 +1106,12 @@ export const PlannedTake = z.object({
   clip: Stretch.optional().describe("The stretch of a clip whose mouths it changes"),
   speech: z.union([z.object({ lines: z.array(z.string()), from: z.number(), to: z.number() }), Stretch]).optional(),
   audioRefs: z.array(AudioRef).optional().describe("Reference audio sent with the take (music slice, voiced lines, character voice timbre, or an audio clip)"),
+  videoRefs: z.array(VideoRef).optional().describe("Additional reference videos sent with the take (speaking character voiceSheets, prop scale clips, voice MP4s)"),
+  extend: z
+    .object({ asset: z.string(), from: z.number().optional(), to: z.number().optional(), mode: z.enum(EXTEND_MODES).optional() })
+    .optional(),
+  fromDraft: z.string().optional().describe("Asset id of the 480p draft take finalized at 1080p without re-rolling"),
+  lint: z.array(PromptLint).optional().describe("Model-aware preflight warnings/errors checked before spending"),
   told: z.string().describe("The words as the service gets them, with what the engine adds about the pictures, the blockout and the reference audio"),
   started: z.array(z.string()).optional().describe("The jobs picking it started"),
 });
@@ -975,8 +1178,8 @@ export const HandOff = z.discriminatedUnion("kind", [
     kind: z.literal("provide"),
     message: z.string(),
     need: z
-      .enum(["song", "footage", "text", "chrome", "cast"])
-      .describe("chrome: the person's own signed-in Chrome, which they let the agent use with one click; cast: pictures of someone or somewhere only they have"),
+      .enum(["song", "footage", "text", "chrome", "cast", "voice"])
+      .describe("chrome: the person's own signed-in Chrome, which they let the agent use with one click; cast: pictures of someone or somewhere only they have; voice: an 8s phonetic pangram voice sample for a character"),
   }),
 ]);
 export type HandOff = z.infer<typeof HandOff>;
@@ -1001,10 +1204,16 @@ export const HEADWEAR_MODES = ["none", "ghost", "face"] as const;
 export const HeadwearMode = z.enum(HEADWEAR_MODES);
 export type HeadwearMode = z.infer<typeof HeadwearMode>;
 
+/** How a headless outfit sheet terminates at the neckline: hollow-collar (crew/jacket/hood) vs clean horizontal neck-cut (strapless/camisole/plunge). */
+export const HEADLESS_CUT_MODES = ["hollow-collar", "neck-cut"] as const;
+export const HeadlessCutMode = z.enum(HEADLESS_CUT_MODES);
+export type HeadlessCutMode = z.infer<typeof HeadlessCutMode>;
+
 /**
  * How a character's (or shared wardrobe's) look is settled, step by step: raw face photos, a chosen portrait, an
  * optional 360° 6-panel bare face turnaround, wardrobe references + a headless (or ghost-mannequin) outfit turnaround
- * (or a link to a reusable `wardrobe` cast entry), plus legacy combined sheets for backwards compatibility.
+ * (or a link to a reusable `wardrobe` cast entry), an optional speaking two-panel video character reference (`voiceSheet`),
+ * plus legacy combined sheets for backwards compatibility.
  * beatsheet packages these canonical ingredients procedurally to match each target model.
  */
 const LookSteps = {
@@ -1035,6 +1244,14 @@ const LookSteps = {
   headwear: HeadwearMode
     .optional()
     .describe('How headwear or face-mounted costume pieces are handled: "none" (clean headless collar), "ghost" (hat/hood/helmet on outfit sheet over an empty gray void), or "face" (strapped beard/wimple/facial blood baked into this look\'s portrait and face sheet)'),
+  headlessCut: HeadlessCutMode
+    .optional()
+    .describe('Neckline termination for outfit sheets: "hollow-collar" (default for crew/collared/hooded tops) or "neck-cut" (flat horizontal mannequin cut at base of throat for strapless, camisole, halter or deep plunge necklines)'),
+  voiceSheet: z
+    .string()
+    .optional()
+    .describe("Chosen two-panel Seedance 2.5 speaking video character reference locking face in motion, outfit, voice timbre and emotional acting range"),
+  voiceSheets: z.array(z.string()).optional().describe("Other speaking video character references made for this look"),
   sheet: z.string().optional().describe("Legacy or manual combined character sheet (face + front/back body in one image); used when separate face and outfit sheets aren't set"),
   sheets: z.array(z.string()).optional().describe("The other combined sheets made for this look"),
 };
@@ -1093,6 +1310,13 @@ export const CastMember = z.object({
     .describe("The same one in another look (an outfit, a state, a time of day): @cat/heist"),
   voice: z.string().optional().describe("For a character: the voice that reads its lines"),
   voiceSample: z.string().optional().describe("For a character: an audio or video asset id used as their reference voice timbre"),
+  voiceProfile: z.string().optional().describe("Voice identity description (register, texture, pace, accent) for Voice Design and dialogue prompts"),
+  actingProfile: z.string().optional().describe("Physicality, stillness and emotional delivery range (2–3 personality adjectives + movement traits)"),
+  height: z.string().optional().describe("Real-world height for consistent scale across shots, e.g. '178 cm' or '6\\'1\"'"),
+  build: z.string().optional().describe("Physical build and proportion cues, e.g. 'lean athletic, broad shoulders'"),
+  realSize: z.string().optional().describe("For a prop: exact size in cm and body-part scale comparison, e.g. '60cm, reaching from hand to elbow'"),
+  scaleVideo: z.string().optional().describe("For a prop: chosen two-panel prop scale reference video clip"),
+  scaleVideos: z.array(z.string()).optional().describe("For a prop: other prop scale reference videos made for this prop"),
   style: z.string().optional().describe("For one drawn unlike the rest (a cartoon cat in a photographed street): the id of a style in the cast. Default the look's"),
 });
 export type CastMember = z.infer<typeof CastMember>;

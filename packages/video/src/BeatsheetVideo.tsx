@@ -29,7 +29,9 @@ import {
   type Look,
   type Motion,
   type Project,
+  type ResolvedSfx,
   type ResolvedShot,
+  type SceneEvent,
   type Shot,
   type SubjectTrack,
   type Timeline,
@@ -58,6 +60,8 @@ export type VideoProps = {
   transparent?: boolean;
   /** When set during review_cut still renders, measures rendered text/media/error boxes and logs BS_LAYOUT JSON. */
   auditLayout?: boolean;
+  /** Emitted timestamps from coded scenes' `events(props, duration, ctx)` exports, keyed by shot id. */
+  sceneEvents?: Record<string, SceneEvent[]>;
 };
 
 /** How loud a part of the mix plays: its level in the cut, off when it's muted or another part is soloed. */
@@ -80,14 +84,46 @@ export const soundUrl = (base: string, a: Asset, quality: MediaQuality) => (a.pi
 /** Size, frame rate and length of the composition for a project in one format. */
 export function metadataFor(props: VideoProps) {
   const fmt = props.project.formats.find((f) => f.id === props.format) ?? props.project.formats[0]!;
-  const tl = resolveTimeline(props.project, fmt.id);
+  const tl = resolveTimeline(props.project, fmt.id, { sceneEvents: props.sceneEvents });
   const seconds = Number.isFinite(tl.duration) && tl.duration > 0 ? tl.duration : 1;
   return { width: fmt.width, height: fmt.height, fps: fmt.fps, durationInFrames: Math.max(1, Math.ceil(seconds * fmt.fps)) };
 }
 
-export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBase, quality, codeVersion, solo, words, transparent, auditLayout }) => {
+/** Evaluates fade-in, fade-out, and piecewise dB envelope automation for a shaped SFX or bed cue at frame `fr`. */
+function sfxGainAt(x: ResolvedSfx, fr: number, durFrames: number, fps: number, baseGain: number): number {
+  const tRel = fr / fps;
+  const durSec = durFrames / fps;
+  const fadeIn = x.fadeIn && x.fadeIn > 0 ? Math.min(1, Math.max(0, tRel / x.fadeIn)) : 1;
+  const fadeOut = x.fadeOut && x.fadeOut > 0 ? Math.min(1, Math.max(0, (durSec - tRel) / x.fadeOut)) : 1;
+  let envGain = 1;
+  if (x.env?.length) {
+    const tAbs = Math.max(0, x.t) + tRel;
+    const pts = x.env;
+    let db = pts[0]!.db;
+    if (tAbs <= pts[0]!.t) {
+      db = pts[0]!.db;
+    } else if (tAbs >= pts[pts.length - 1]!.t) {
+      db = pts[pts.length - 1]!.db;
+    } else {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i]!;
+        const b = pts[i + 1]!;
+        if (tAbs >= a.t && tAbs <= b.t) {
+          const span = b.t - a.t;
+          const u = span > 1e-6 ? (tAbs - a.t) / span : 0;
+          db = a.db + (b.db - a.db) * u;
+          break;
+        }
+      }
+    }
+    envGain = Math.pow(10, db / 20);
+  }
+  return Math.max(0, baseGain * fadeIn * fadeOut * envGain);
+}
+
+export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBase, quality, codeVersion, solo, words, transparent, auditLayout, sceneEvents }) => {
   const { fps } = useVideoConfig();
-  const tl = useMemo(() => resolveTimeline(project, format), [project, format]);
+  const tl = useMemo(() => resolveTimeline(project, format, { sceneEvents }), [project, format, sceneEvents]);
   const assets = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project]);
   const shots = useMemo(() => new Map(project.shots.map((s) => [s.id, s])), [project]);
   const f = (t: number) => Math.round(t * fps);
@@ -160,10 +196,28 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
         const a = assets.get(x.sound);
         const src = a ? assetUrl(mediaBase, a, "original") : (SFX_SOUNDS as readonly string[]).includes(x.sound) ? `${mediaBase}/sfx/${x.sound}` : undefined;
         if (!src) return null;
+        const pitch = x.pitch && x.pitch > 0 ? x.pitch : 1;
+        const natural = (a?.duration ?? SFX_SECONDS[x.sound as keyof typeof SFX_SECONDS] ?? 2) / pitch;
+        const startSec = Math.max(0, x.t);
+        const durSec =
+          x.type === "bed"
+            ? Math.max(0.1, (x.end !== undefined && Number.isFinite(x.end) ? x.end : tl.duration) - startSec)
+            : x.dur !== undefined && x.dur > 0
+              ? x.dur
+              : Math.max(0.1, natural - (x.trimStart ?? 0) + 0.1);
+        const durFrames = Math.max(1, f(durSec));
+        const hasDynamicGain = !!(x.fadeIn || x.fadeOut || x.env?.length);
+        const baseGain = x.gain * sfx.gain;
         return (
-          // As long as the sound itself (a little over), so a run of quick pops doesn't hold a pile of audio open.
-          <Sequence key={x.id} from={Math.max(0, f(x.t))} durationInFrames={Math.max(1, f((a?.duration ?? SFX_SECONDS[x.sound as keyof typeof SFX_SECONDS] ?? 2) + 0.1))} name={`sound ${x.id}`}>
-            <Audio src={src} volume={x.gain * sfx.gain} onError={mediaError(`sound ${x.sound}`)} />
+          <Sequence key={x.id} from={f(startSec)} durationInFrames={durFrames} name={`sound ${x.id}`}>
+            <Audio
+              src={src}
+              trimBefore={x.trimStart ? f(x.trimStart * pitch) : undefined}
+              playbackRate={pitch !== 1 ? pitch : undefined}
+              loop={x.type === "bed" ? true : undefined}
+              volume={hasDynamicGain ? (fr) => sfxGainAt(x, fr, durFrames, fps, baseGain) : baseGain}
+              onError={mediaError(`sound ${x.sound}`)}
+            />
           </Sequence>
         );
       })}

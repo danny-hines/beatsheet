@@ -35,7 +35,7 @@ What separates a great one from an edit anyone could do in 20 minutes:
 
 ## Building it
 
-1. **Beat sheet.** Before any shots, plan 10–16 beats for 60–90 s. Each beat is a line, what's on screen, how it moves, and the sound. The usual arc:
+1. **Design backwards + numbered storyboard gate (`BEATS.md`).** Lock the final CTA / end card first (zero drift in the last 1–1.5s), then plan 10–16 beats for 60–90 s in a numbered table (`# | Time / Anchor | VO / Text | Visual & Motion | → Transition into Next`) so transitions use shape-morphs or earned cuts instead of generic cross-dissolves. The usual arc:
    - the **hook** in the first 2 s, a promise or a surprise;
    - the **title or payoff** early, within the first ~10%;
    - **how it works**;
@@ -48,29 +48,25 @@ What separates a great one from an edit anyone could do in 20 minutes:
 2. **Script.**
    - Short spoken lines, one thought each, about 2.5 words a second.
    - Concrete nouns and real numbers. Say it out loud in your head and cut what doesn't earn its place.
-   - Spell out numbers and names in `tts` ("five thousand milliamp-hour").
-3. **Voice.** `narrate` the lines, in the person's default voice unless they asked for another.
+   - Spell out numbers and names in `tts` ("five thousand milliamp-hour"). With ElevenLabs `eleven_v4`, you may add at most one bracketed delivery tag per clause in `tts` (`[warm]`, `[curious]`, `[laughs softly]`, `[whispers]`) — beatsheet automatically strips `[tags]` from captions and word alignment.
+3. **Voice.** `narrate` the lines, in the person's default voice unless they asked for another (or design a custom voice with `design_voice`).
 4. **Music.**
-   - `set_song` if they gave one. Otherwise, if they asked, `generate_music`: instrumental, its energy matched to the arc, a few seconds longer than the narration.
+   - `set_song` if they gave one. Otherwise, if they asked, `generate_music` with `fromCut: true` so beatsheet feeds the cut's resolved shot timestamps, intents, and pacing directly into the scoring brief (instrumental, matching visual pulse cadence, sitting 8–10 dB under voice/SFX).
    - Then `fit_music`, so the song's own ending lands on the last frame.
    - It dips under the voice by itself (`/music/duck` to change how much).
 5. **Pictures.** For each beat, a shot:
    - **Footage:** a clip with `content.motion` or a `reframe`.
-   - **Designed:** for the hook, the reveal, the payoff and the end card, a scene written for this project with `write_scene`, in its design system; `kit:…` for the quick ones.
+   - **Designed:** for the hook, the reveal, the payoff and the end card, a scene written for this project with `write_scene`, in its design system (exporting pure `events(props, duration, ctx)` for exact audio sync — see `motion/pitfalls.md`); `kit:…` for the quick ones.
    - Start shots on words (`{"kind":"word","line":"how","word":"transforms"}`) so the picture turns with the sentence.
    - Each designed scene carries one idea, its parts timed to words.
    - Vary them: never three of the same kind in a row.
 6. **Captions.** `/captions` `{}`. Set `captions: false` on shots whose type already says the words.
-7. **Sound.** `/sfx` cues, 20–60 for a 60–90 s video, gain 0.3–0.6 so they sit under the voice:
-   - `whoosh` into scene changes;
-   - `pop` or `tick` as cards and labels land;
-   - `impact` or `boom` on reveals;
-   - `shutter` or `click` on product actions;
-   - `riser` into the title;
-   - `success` on a payoff;
-   - `typing` under typed text.
-
-   `generate_sfx` for anything specific, like the product's own sound.
+7. **Sound (envelope-aligned & tasteful).** Built-in sounds are 48 kHz stereo with calibrated `onset`/`peak`/`tailEnd` markers (`SFX_MARKERS`), so use `align` (`"peak"` or `"end"`) and bind cues to `scene-event` or `word` anchors (gain 0.25–0.55 under voice):
+   - **Whooshes (`whoosh`, `whoosh-soft`) ONLY for real physical motion** (pans, swipes, flying objects) with `align: "peak"` — never slap loud whooshes on static hard cuts;
+   - **Cuts, morphs & UI locks:** subtle `ui-pop-soft`, `marimba-click`, `pop`, `tick`, `suction` (`align: "peak"`), or `sub-hit` — vary `pitch` (`0.94–1.18`) and `gain` across staggered items so lists feel musical, never robotic;
+   - **Reveals & transitions:** `riser` with `align: "end"` leading cleanly into `impact` or `sub-hit` on the exact reveal frame;
+   - **Ambient beds:** layer a quiet looping `type: "bed"` (`air-bed` or `pad-warm`, `gain: 0.12–0.2`, with `fadeIn`/`fadeOut` and `env` dips) underneath sparse motion sections;
+   - Avoid cliché cash-register dings or long mechanical typing loops on sleek SaaS brands. Use `generate_sfx` for product-specific sounds.
 8. **Check.**
    - `frame` each designed scene: before, mid-move and settled. Critique each hero scene against the `motion` skill's checklist and revise it at least once.
    - `review_cut` the whole thing, and fix the holds, the uncropped footage, the silences, anything cut off (pass `from`/`to` or `shots` for a quick check after a targeted polish). If your runtime can read video files, watch the preview MP4 `review_cut` saves (with sound) to check pacing, audio mix, ducking, SFX timing and motion directly.
@@ -90,9 +86,8 @@ When the story is told by people on camera (an interview, a vlog, a how-to) rath
 - Does something change every second or so, with nothing still for 2 s?
 - Is type big and short (about six words at once, captions aside), with one highlight colour?
 - Do the designed scenes look like this brand's, built around something from the product, or like a template? Would a motion designer be happy to put their name on them?
-- Is it real throughout: real names, numbers, screenshots, quotes, photos, the product's own sounds?
-- Are strangers' faces blurred, and nothing private on screen?
-- Does it end on a clear call to action and the brand?
+- Is it real throughout and above-board: verified claims/numbers from real sources, real screenshots scrubbed of private emails/API keys/personal info, commercial-safe fonts/music/models, strangers' faces blurred?
+- Does it end on a clear call to action and the brand, held completely still for the final 1–1.5s and centered on its visible bounding box?
 
 ## Notes from the person
 

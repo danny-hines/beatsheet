@@ -4,23 +4,54 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { slugify, type Asset } from "@beatsheet/schema";
+import { resolveTimeline, slugify, type Asset } from "@beatsheet/schema";
 import { addSong } from "./ingest.ts";
 import { projectDir } from "./paths.ts";
 import { getSecret, readSettings } from "./settings.ts";
+import { loadProject } from "./store.ts";
 
 export type MusicRequest = {
   /** Genre, mood, instruments, tempo, structure: "punchy synth-pop, 124 BPM, big drop at 8s, bright and upbeat". */
   prompt: string;
-  /** Length in seconds (3 to 600). Default: the model's choice. */
+  /** Length in seconds (3 to 600). Default: the model's choice (or cut duration when `fromCut` is true). */
   seconds?: number;
   /** No vocals (the default: a montage's song shouldn't fight a voiceover or captions). */
   instrumental?: boolean;
   /** The cut whose music it becomes (default the first), unless `use` is false. */
   cut?: string;
+  /** When true, inspects the cut's resolved shot timestamps, intents and pacing to enrich the music prompt with timecoded turns & duration. */
+  fromCut?: boolean;
   use?: boolean;
   label?: string;
 };
+
+/** Builds a concise timeline-aware scoring brief from the cut's resolved shot turns and duration. */
+export function timelineMusicBrief(projectId: string, cutId?: string): { brief: string; seconds?: number } {
+  const { project } = loadProject(projectId, cutId);
+  const fmt = project.formats[0];
+  if (!fmt) return { brief: "" };
+  const tl = resolveTimeline(project, fmt.id);
+  const picTracks = new Set(project.tracks.filter((t) => t.kind === "picture").map((t) => t.id));
+  const shots = tl.shots
+    .filter((s) => picTracks.has(s.track) && Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start)
+    .sort((a, b) => a.start - b.start);
+  if (!shots.length) return { brief: "" };
+  const total = Number.isFinite(tl.duration) && tl.duration > 0 ? Math.round(tl.duration * 10) / 10 : undefined;
+  const turns = shots.slice(0, 12).map((rs) => {
+    const raw = project.shots.find((x) => x.id === rs.id);
+    const label = raw?.intent?.trim() || (raw?.content.kind === "generated" ? raw.content.prompt.slice(0, 42) : rs.id);
+    return `${rs.start.toFixed(1)}s: ${label}`;
+  });
+  const avgLen = shots.reduce((sum, s) => sum + (s.end - s.start), 0) / shots.length;
+  const energy = avgLen < 2.5 ? "fast-cut kinetic cadence" : avgLen < 5 ? "medium narrative cadence" : "measured cinematic phrasing";
+  const brief = [
+    total ? `Target total length ${total}s with ${energy}.` : `Pacing: ${energy}.`,
+    turns.length ? `Timecoded visual turns to score cleanly: ${turns.join("; ")}.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return { brief, seconds: total ? Math.min(600, Math.max(3, Math.ceil(total))) : undefined };
+}
 
 /** The newest model first; an account or plan that can't use it gets the next. */
 const MODELS = ["music_v2_5", "music_v1"];
@@ -30,9 +61,12 @@ export async function generateMusic(projectId: string, req: MusicRequest, log: (
   if (!readSettings().services.elevenlabs) throw new Error("Making music needs an ElevenLabs key. The person can add one in Settings → Media services.");
   const key = await getSecret("elevenlabs");
   if (!key) throw new Error("The ElevenLabs key isn't in the Keychain any more. The person can add it again in Settings → Media services.");
-  const prompt = req.prompt.trim();
-  if (!prompt) throw new Error("Describe the song: genre, mood, tempo, instruments");
-  const seconds = req.seconds === undefined ? undefined : Math.round(Math.min(600, Math.max(3, req.seconds)));
+  const cutBrief = req.fromCut ? timelineMusicBrief(projectId, req.cut) : undefined;
+  const basePrompt = req.prompt.trim();
+  if (!basePrompt) throw new Error("Describe the song: genre, mood, tempo, instruments");
+  const prompt = cutBrief?.brief ? `${basePrompt}. ${cutBrief.brief}` : basePrompt;
+  const rawSeconds = req.seconds ?? cutBrief?.seconds;
+  const seconds = rawSeconds === undefined ? undefined : Math.round(Math.min(600, Math.max(3, rawSeconds)));
 
   let audio: Buffer | undefined, model = "", problem = "";
   for (const m of MODELS) {

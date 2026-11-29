@@ -7,6 +7,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { build, type Plugin } from "esbuild";
+import { resolveTimeline, type Project, type SceneEvent } from "@beatsheet/schema";
 import { expandHome, projectDir, RESOURCES } from "./paths.ts";
 import { loadFile } from "./store.ts";
 
@@ -148,5 +149,122 @@ export function listScenes(projectId: string): string[] {
     }
   };
   walk(dir);
+  return out;
+}
+
+/**
+ * Pure stub modules handed to compiled scene code when evaluating a coded scene's optional `events(props, duration, ctx)`
+ * export in Node (outside the browser/Remotion tree). Real math helpers (`prog`, `clamp`, `ease`) are provided so
+ * scenes can derive exact event timestamps from the same animation math they render with.
+ */
+function sceneEventRequire(spec: string): unknown {
+  const clamp = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
+  const prog = (t: number, start: number, dur: number) => (dur <= 0 ? (t >= start ? 1 : 0) : clamp((t - start) / dur));
+  const noopProxy = (): unknown =>
+    new Proxy(
+      function () {
+        return noopProxy();
+      },
+      {
+        get(_t, prop) {
+          if (prop === "__esModule") return true;
+          if (prop === "default") return noopProxy();
+          return noopProxy();
+        },
+      },
+    );
+  if (spec === "@beatsheet/motion") {
+    return new Proxy(
+      {
+        clamp,
+        prog,
+        ease: {
+          out: (x: number) => 1 - Math.pow(1 - clamp(x), 3),
+          in: (x: number) => Math.pow(clamp(x), 3),
+          inOut: (x: number) => {
+            const c = clamp(x);
+            return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+          },
+          spring: (x: number) => 1 - Math.exp(-6 * clamp(x)) * Math.cos(12 * clamp(x)),
+        },
+      },
+      {
+        get(target, prop) {
+          if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+          return noopProxy();
+        },
+      },
+    );
+  }
+  return noopProxy();
+}
+
+/**
+ * Evaluates optional pure `events(props, duration, ctx)` exports on every coded scene shot in `project` for `formatId`
+ * and returns a map `shotId -> SceneEvent[]` that `resolveTimeline` uses to resolve `{ kind: "scene-event" }` anchors.
+ * Never throws: any compile or runtime error in a scene simply yields no events for that shot.
+ */
+export async function sceneEventsForProject(
+  projectId: string,
+  project: Project,
+  formatId?: string,
+): Promise<Record<string, SceneEvent[]>> {
+  const fmt = project.formats.find((f) => f.id === formatId) ?? project.formats[0];
+  if (!fmt) return {};
+  const codedShots = project.shots.filter((s) => s.content.kind === "coded" && !s.content.component.startsWith("kit:"));
+  if (!codedShots.length) return {};
+
+  const baseTl = resolveTimeline(project, fmt.id);
+  const byShotId = new Map(baseTl.shots.map((s) => [s.id, s]));
+  const root = codeRoot(projectId);
+  const nodeModules = [join(root, "node_modules")];
+  const out: Record<string, SceneEvent[]> = {};
+
+  for (const shot of codedShots) {
+    if (shot.content.kind !== "coded") continue;
+    const [filePart, exportName] = shot.content.component.split("#");
+    if (!filePart) continue;
+    let filePath: string;
+    try {
+      filePath = sceneFile(projectId, filePart);
+    } catch {
+      continue;
+    }
+    const compiled = await compileScene(filePath, nodeModules);
+    if ("error" in compiled) continue;
+    const fnName = exportName && compiled.exports.includes(`${exportName}Events`)
+      ? `${exportName}Events`
+      : compiled.exports.includes("events")
+        ? "events"
+        : undefined;
+    if (!fnName) continue;
+
+    const span = byShotId.get(shot.id);
+    const duration = span && Number.isFinite(span.start) && Number.isFinite(span.end) && span.end > span.start ? span.end - span.start : 5;
+    try {
+      const mod: { exports: Record<string, unknown> } = { exports: {} };
+      const run = new Function("require", "exports", "module", compiled.code) as (
+        req: (s: string) => unknown,
+        exp: Record<string, unknown>,
+        m: { exports: Record<string, unknown> },
+      ) => void;
+      run(sceneEventRequire, mod.exports, mod);
+      const fn = mod.exports[fnName];
+      if (typeof fn !== "function") continue;
+      const raw = (fn as (props: Record<string, unknown>, duration: number, ctx: { fps: number; width: number; height: number }) => unknown)(
+        shot.content.props ?? {},
+        duration,
+        { fps: fmt.fps, width: fmt.width, height: fmt.height },
+      );
+      if (!Array.isArray(raw)) continue;
+      const clean: SceneEvent[] = raw
+        .filter((e): e is { name: string; t: number } => !!e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" && typeof (e as { t?: unknown }).t === "number" && Number.isFinite((e as { t: number }).t))
+        .map((e) => ({ name: e.name, t: Math.round(e.t * 10000) / 10000 }))
+        .sort((a, b) => a.t - b.t);
+      if (clean.length) out[shot.id] = clean;
+    } catch {
+      // Never throw on a scene's events() export.
+    }
+  }
   return out;
 }

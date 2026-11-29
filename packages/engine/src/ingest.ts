@@ -9,6 +9,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { autoAssemble, formatPreset, SCHEMA_VERSION, STAGE_IDS, type Asset, type Brief, type Cut, type CutSpec, type Format, type Project, type ProjectFile, type Spine } from "@beatsheet/schema";
 import { averageColor, makeImageProxy, makePlayable, makePoster, makeStrip, makeVideoProxy, pool } from "./media.ts";
+import { computeAudioMarkers } from "./audio.ts";
 import { analyzeMusic } from "./music.ts";
 import { assetPath, cachePaths, expandHome, originalPath, playablePath, ROOTS, samePath } from "./paths.ts";
 import { unzipCommand } from "./platform.ts";
@@ -386,12 +387,23 @@ export async function ensureCached(project: { sources: Project["sources"] }, dir
 export async function addAsset(
   id: string,
   file: string,
-  meta: { id?: string; label?: string; tags?: string[]; rating?: number; provenance?: Asset["provenance"]; cutout?: Asset["cutout"]; version?: Asset["version"]; capturedAt?: string } = {},
+  meta: {
+    id?: string;
+    label?: string;
+    tags?: string[];
+    rating?: number;
+    provenance?: Asset["provenance"];
+    cutout?: Asset["cutout"];
+    version?: Asset["version"];
+    angle?: Asset["angle"];
+    capturedAt?: string;
+  } = {},
 ): Promise<Asset> {
   const path = resolve(expandHome(file));
   if (!existsSync(path)) throw new Error(`No file at ${path}`);
   const info = await probe(path);
   const kind: Asset["kind"] = info.kind === "image" ? "image" : info.kind === "video" ? "video" : meta.tags?.includes("voice") ? "voice" : meta.tags?.includes("sfx") ? "sfx" : "audio";
+  const audioMarkers = kind === "sfx" || kind === "audio" ? await computeAudioMarkers(path) : undefined;
   const { doc, dir } = loadFile(id);
   const asset: Asset = {
     id: meta.id ? freeAssetId(meta.id, new Set(doc.assets.map((a) => a.id))) : assetId(basename(path), kind, info.capturedAt, new Set(doc.assets.map((a) => a.id))),
@@ -405,9 +417,11 @@ export async function addAsset(
     capturedAt: meta.capturedAt,
     tags: meta.tags,
     rating: meta.rating,
+    ...(audioMarkers ? { audioMarkers } : {}),
     provenance: meta.provenance ?? { source: "generated", createdAt: new Date().toISOString() },
     cutout: meta.cutout,
     version: meta.version,
+    ...(meta.angle ? { angle: meta.angle } : {}),
   };
   await ensureCached({ sources: doc.sources }, dir, asset);
   updateFile(id, (d) => void d.assets.push(asset));

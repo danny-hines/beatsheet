@@ -13,14 +13,15 @@ export type AssetGuide =
   | { kind: "snapshot-video"; label: string; src: string; snapshot: string; shot?: string; legacyCut?: string }
   | { kind: "snapshot-sheet"; label: string; src: string; snapshot: string; shot?: string; legacyCut?: string }
   | { kind: "live-blockout"; label: string; pick: BlockoutPick; shot?: string; legacyCut?: string }
-  | { kind: "clip"; label: string; assetId: string; from: number; to?: number; role: "camera" | "drive" | "version" };
+  | { kind: "clip"; label: string; assetId: string; from: number; to?: number; role: "camera" | "drive" | "version" | "draft" };
 
-/** Resolves the driving guide (blockout snapshot, legacy blockout cut, motion clip, or version source) for an asset. */
+/** Resolves the driving guide (blockout snapshot, legacy blockout cut, motion clip, version source, or 480p draft) for an asset. */
 export function guideOfAsset(projectId: string, doc: ProjectFile | undefined, cutId: string | undefined, asset: Asset | undefined): AssetGuide | undefined {
   if (!asset) return undefined;
   const params = (asset.provenance?.params ?? {}) as {
     camera?: Camera & { snapshot?: string; snapshotKind?: "video" | "image" };
     drive?: { asset: string; from: number; to?: number };
+    fromDraft?: string;
   };
   const cam = params.camera;
   if (cam) {
@@ -78,6 +79,16 @@ export function guideOfAsset(projectId: string, doc: ProjectFile | undefined, cu
       from: asset.version.from,
       to: asset.duration ? asset.version.from + asset.duration : undefined,
       role: "version",
+    };
+  }
+  if (params.fromDraft && doc?.assets.some((x) => x.id === params.fromDraft)) {
+    const srcAsset = doc.assets.find((x) => x.id === params.fromDraft);
+    return {
+      kind: "clip",
+      label: `480p draft · ${srcAsset?.label ?? params.fromDraft}`,
+      assetId: params.fromDraft,
+      from: 0,
+      role: "draft",
     };
   }
   return undefined;

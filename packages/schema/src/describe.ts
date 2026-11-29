@@ -37,6 +37,8 @@ export function describeAnchor(a: Anchor, project?: Project): string {
         return `moment "${a.moment}" in ${a.shot}`;
       case "shot":
         return `${a.shot} ${a.edge === "end" ? "ends" : "starts"}`;
+      case "scene-event":
+        return `event "${a.event}" in ${a.shot}`;
       case "marker":
         return `marker ${project?.markers?.find((m) => m.id === a.marker)?.label ?? a.marker}`;
       case "end":

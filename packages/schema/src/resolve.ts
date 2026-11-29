@@ -4,7 +4,7 @@
  * Problems never throw. Each one becomes a diagnostic and the affected item gets NaN times, so the studio can draw
  * everything that does resolve and flag what doesn't.
  */
-import type { Anchor, Asset, Line, MusicCue, Project, Shot } from "./types.ts";
+import { SFX_MARKERS, type Anchor, type Asset, type Line, type MusicCue, type Project, type SfxAlign, type SfxSoundName, type Shot } from "./types.ts";
 
 export type Diagnostic = { where: string; message: string };
 export type ResolvedWord = { w: string; s: number; e: number };
@@ -23,7 +23,36 @@ export type ResolvedBeat = { t: number; bar: boolean };
 export type ResolvedSection = { id: string; label: string; start: number; end: number; cue: string };
 export type ResolvedShot = { id: string; track: string; start: number; end: number; sourceIn?: number };
 export type ResolvedMarker = { id: string; label: string; t: number };
-export type ResolvedSfx = { id: string; sound: string; t: number; gain: number };
+export type ResolvedSfx = {
+  id: string;
+  sound: string;
+  /** Timeline start time (after applying align shift and clamping at 0). */
+  t: number;
+  /** The resolved anchor target time before alignment shift (for UI markers & sync audits). */
+  at?: number;
+  /** Seconds trimmed from the head of the sound when pre-roll extends before t = 0. */
+  trimStart?: number;
+  gain: number;
+  align?: SfxAlign;
+  pitch?: number;
+  pan?: number;
+  lp?: number;
+  hp?: number;
+  dur?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  type?: "one-shot" | "bed";
+  end?: number;
+  env?: { t: number; db: number }[];
+};
+
+/** A single timestamped motion event emitted by a coded scene's pure `events(props, duration, ctx)` export. */
+export type SceneEvent = { name: string; t: number };
+
+/** Optional inputs supplied by the runtime/engine when resolving scene-emitted motion events. */
+export type ResolveOpts = {
+  sceneEvents?: Record<string, SceneEvent[]>;
+};
 
 export type Timeline = {
   format: string;
@@ -47,7 +76,7 @@ class ResolveError extends Error {}
 /** Loose word match used everywhere a word is named: case and punctuation don't count. */
 export const cleanWord = (w: string) => w.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-export function resolveTimeline(project: Project, formatId?: string): Timeline {
+export function resolveTimeline(project: Project, formatId?: string, opts?: ResolveOpts): Timeline {
   const format = formatId ?? project.formats[0]!.id;
   const inFormat = (x: { only?: string[] }) => !x.only || x.only.includes(format);
   const diagnostics: Diagnostic[] = [];
@@ -283,6 +312,15 @@ export function resolveTimeline(project: Project, formatId?: string): Timeline {
           if (!s) throw new ResolveError(`no shot "${a.shot}" in the ${format} cut`);
           return a.edge === "end" ? shotEnd(s) : shotStart(s);
         }
+        case "scene-event": {
+          const s = shotById.get(a.shot);
+          if (!s) throw new ResolveError(`no shot "${a.shot}" in the ${format} cut`);
+          const list = opts?.sceneEvents?.[a.shot];
+          const hit = list?.find((ev) => ev.name === a.event);
+          if (!hit || !Number.isFinite(hit.t)) throw new ResolveError(`shot "${a.shot}" has no scene event "${a.event}"`);
+          const rel = a.quant ? Math.ceil(hit.t * a.quant - EPS) / a.quant : hit.t;
+          return shotStart(s) + rel;
+        }
         case "marker": {
           const m = project.markers?.find((x) => x.id === a.marker);
           if (!m) throw new ResolveError(`no marker "${a.marker}"`);
@@ -349,12 +387,50 @@ export function resolveTimeline(project: Project, formatId?: string): Timeline {
     label: m.label,
     t: attempt(`marker ${m.id}`, () => anchor(m.at)),
   }));
-  const sfx: ResolvedSfx[] = (project.sfx ?? []).filter(inFormat).map((c) => ({
-    id: c.id,
-    sound: c.sound,
-    t: attempt(`sound ${c.id}`, () => anchor(c.at)),
-    gain: c.gain ?? 0.5,
-  }));
+  const sfx: ResolvedSfx[] = (project.sfx ?? []).filter(inFormat).map((c) => {
+    const targetT = attempt(`sound ${c.id}`, () => anchor(c.at));
+    const pitch = c.pitch ?? 1;
+    const markers = assets.get(c.sound)?.audioMarkers ?? SFX_MARKERS[c.sound as SfxSoundName];
+    const align = c.align;
+    const shiftRaw =
+      align === "peak"
+        ? (markers?.peak ?? 0)
+        : align === "end"
+          ? (markers?.tailEnd ?? assets.get(c.sound)?.duration ?? 0)
+          : align === "start"
+            ? (markers?.onset ?? 0)
+            : 0;
+    const shift = shiftRaw / pitch;
+    const rawStart = Number.isFinite(targetT) ? targetT - shift : targetT;
+    const trimStart = Number.isFinite(rawStart) && rawStart < 0 ? Math.round(-rawStart * 10000) / 10000 : undefined;
+    const t = Number.isFinite(rawStart) ? Math.max(0, Math.round(rawStart * 10000) / 10000) : rawStart;
+    const end = c.end ? attempt(`sound ${c.id} end`, () => anchor(c.end!)) : c.type === "bed" ? duration : undefined;
+    const env = c.env?.length
+      ? c.env
+          .map((pt, i) => ({ t: attempt(`sound ${c.id} env.${i}`, () => anchor(pt.at)), db: pt.db }))
+          .filter((pt) => Number.isFinite(pt.t))
+          .sort((a, b) => a.t - b.t)
+      : undefined;
+    return {
+      id: c.id,
+      sound: c.sound,
+      t,
+      ...(Number.isFinite(targetT) && shift !== 0 ? { at: targetT } : {}),
+      ...(trimStart ? { trimStart } : {}),
+      gain: c.gain ?? 0.5,
+      ...(align ? { align } : {}),
+      ...(c.pitch !== undefined ? { pitch: c.pitch } : {}),
+      ...(c.pan !== undefined ? { pan: c.pan } : {}),
+      ...(c.lp !== undefined ? { lp: c.lp } : {}),
+      ...(c.hp !== undefined ? { hp: c.hp } : {}),
+      ...(c.dur !== undefined ? { dur: c.dur } : {}),
+      ...(c.fadeIn !== undefined ? { fadeIn: c.fadeIn } : {}),
+      ...(c.fadeOut !== undefined ? { fadeOut: c.fadeOut } : {}),
+      ...(c.type ? { type: c.type } : {}),
+      ...(end !== undefined ? { end } : {}),
+      ...(env?.length ? { env } : {}),
+    };
+  });
 
   return {
     format,
@@ -371,9 +447,9 @@ export function resolveTimeline(project: Project, formatId?: string): Timeline {
 }
 
 /** Resolves one anchor against a project, outside a full timeline pass. */
-export function resolveAnchor(project: Project, a: Anchor, formatId?: string): number {
+export function resolveAnchor(project: Project, a: Anchor, formatId?: string, opts?: ResolveOpts): number {
   const probe: Project = { ...project, markers: [...(project.markers ?? []), { id: "__probe", label: "", at: a }] };
-  return resolveTimeline(probe, formatId).markers.find((m) => m.id === "__probe")!.t;
+  return resolveTimeline(probe, formatId, opts).markers.find((m) => m.id === "__probe")!.t;
 }
 
 function gapAfter(line: Line, format: string, fallback: number) {

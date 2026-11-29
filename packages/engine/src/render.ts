@@ -13,6 +13,7 @@ import type { MediaQuality, VideoProps } from "@beatsheet/video";
 import { renderBrowser } from "./chrome.ts";
 import { startServer } from "./http.ts";
 import { BUILT, RESOURCES } from "./paths.ts";
+import { sceneEventsForProject } from "./scenes.ts";
 import { loadProject } from "./store.ts";
 import { wordsInCut } from "./transcribe.ts";
 
@@ -34,10 +35,19 @@ async function prepare(id: string, cut: string | undefined, format: string | und
   const project = override ?? loaded.project;
   const dir = loaded.dir;
   const fmt = project.formats.find((f) => f.id === format) ?? project.formats[0]!;
-  const [url, origin, browserExecutable] = await Promise.all([getBundle(), startServer(), renderBrowser()]);
+  const [url, origin, browserExecutable, sceneEvents] = await Promise.all([getBundle(), startServer(), renderBrowser(), sceneEventsForProject(id, project, fmt.id)]);
   // How every Remotion call here opens Chrome: with WebGL, and in an installed app the one copy beatsheet keeps.
   const chrome = { chromiumOptions, browserExecutable };
-  const inputProps: VideoProps = { project, format: fmt.id, mediaBase: `${origin}/media/${id}`, quality, words: wordsInCut(id, project), ...(transparent ? { transparent } : {}), ...(auditLayout ? { auditLayout } : {}) };
+  const inputProps: VideoProps = {
+    project,
+    format: fmt.id,
+    mediaBase: `${origin}/media/${id}`,
+    quality,
+    words: wordsInCut(id, project),
+    ...(Object.keys(sceneEvents).length ? { sceneEvents } : {}),
+    ...(transparent ? { transparent } : {}),
+    ...(auditLayout ? { auditLayout } : {}),
+  };
   const composition = await selectComposition({ serveUrl: url, id: "beatsheet", inputProps, ...chrome });
   return { project, dir, fmt, url, inputProps, composition, chrome };
 }

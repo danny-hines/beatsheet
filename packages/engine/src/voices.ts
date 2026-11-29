@@ -310,16 +310,32 @@ async function elevenSpeak(voiceId: string, text: string, out: string): Promise<
   return { file, duration, words: tidy(words.length ? words : estimateWords(text, duration), duration) };
 }
 
-/** ElevenLabs times every character; words are the runs between spaces, timed from their first letter to their last. */
+/** Strips ElevenLabs v4 bracketed emotion/stage tags like `[whispers]` or `[laughs softly]` from text. */
+export const stripAudioTags = (text: string) => text.replace(/\[[^\]]+\]/g, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * ElevenLabs times every character; words are the runs between spaces, timed from their first letter to their last.
+ * Bracketed ElevenLabs v4 audio tags (`[whispers]`, `[laughs softly]`, `[sighs]`) are skipped so they never leak into
+ * word anchors or captions.
+ */
 export function wordsFromAlignment(a: Alignment): Word[] {
   const words: Word[] = [];
-  let w = "", s = 0, e = 0, started = false;
+  let w = "", s = 0, e = 0, started = false, inTag = false;
   const flush = () => {
     if (w.trim() && started) words.push({ w: w.trim(), s, e });
     w = "";
     started = false;
   };
   a.characters.forEach((c, i) => {
+    if (c === "[") {
+      flush();
+      inTag = true;
+      return;
+    }
+    if (inTag) {
+      if (c === "]") inTag = false;
+      return;
+    }
     if (/\s/.test(c)) return flush();
     w += c;
     // Punctuation is written with the word but doesn't stretch its time (a full stop's time is mostly the pause).
@@ -335,7 +351,7 @@ export function wordsFromAlignment(a: Alignment): Word[] {
 
 /** Without timings, a fair guess: time shared out by letters, with a breath at punctuation. */
 export function estimateWords(text: string, duration: number): Word[] {
-  const parts = text.split(/\s+/).filter(Boolean);
+  const parts = stripAudioTags(text).split(/\s+/).filter(Boolean);
   const weight = (p: string) => p.replace(/[^\p{L}\p{N}]/gu, "").length + 1 + (/[,;:]$/.test(p) ? 3 : /[.!?]$/.test(p) ? 5 : 0);
   const total = parts.reduce((n, p) => n + weight(p), 0) || 1;
   const from = Math.min(0.05, duration * 0.05), span = Math.max(0, duration - from - 0.1);
@@ -381,4 +397,86 @@ export async function previewFile(voice: string): Promise<string> {
     }
   }
   return (await speak(voice, SAMPLE, base)).file;
+}
+
+// ---- ElevenLabs Voice Design (create-previews + save-voice)
+
+export type DesignedVoicePreview = {
+  generatedVoiceId: string;
+  file: string;
+  duration?: number;
+  mediaType?: string;
+};
+
+const DEFAULT_DESIGN_TEXT =
+  "That quick beige fox jumped in the air over each thin dog. Look out, I shout, for he's foiled you again — creating quiet chaos everywhere we go, and somehow still holding a straight face.";
+
+/**
+ * Designs 3 custom voice previews via ElevenLabs Text-to-Voice Design API from a natural-language voice description
+ * (register, texture, pace, accent, "recorded close in a quiet room"), saving MP3 previews locally for auditioning.
+ */
+export async function designVoicePreviews(opts: {
+  description: string;
+  text?: string;
+  outDir?: string;
+  modelId?: string;
+}): Promise<{ previews: DesignedVoicePreview[]; text: string }> {
+  const description = opts.description.trim();
+  if (description.length < 20) throw new Error("Describe the voice in at least 20 characters (register, texture, pace, accent, room tone)");
+  const text = (opts.text?.trim() || DEFAULT_DESIGN_TEXT);
+  if (text.length < 100) throw new Error("Voice design preview text must be at least 100 characters so ElevenLabs can capture its full timbre");
+  const res = await eleven("/v1/text-to-voice/create-previews", {
+    method: "POST",
+    body: JSON.stringify({
+      voice_description: description,
+      text,
+      ...(opts.modelId ? { model_id: opts.modelId } : {}),
+      output_format: "mp3_44100_128",
+    }),
+    timeout: 120_000,
+  });
+  const body = (await res.json()) as {
+    previews?: { generated_voice_id: string; audio_base_64: string; media_type?: string; duration_secs?: number }[];
+  };
+  const list = body.previews ?? [];
+  if (!list.length) throw new Error("ElevenLabs returned no voice design previews");
+  const dir = opts.outDir ?? join(VOICES_DIR, "designed");
+  mkdirSync(dir, { recursive: true });
+  const previews: DesignedVoicePreview[] = list.map((p) => {
+    const file = join(dir, `${p.generated_voice_id}.mp3`);
+    writeFileSync(file, Buffer.from(p.audio_base_64, "base64"));
+    return {
+      generatedVoiceId: p.generated_voice_id,
+      file,
+      ...(typeof p.duration_secs === "number" ? { duration: p.duration_secs } : {}),
+      ...(p.media_type ? { mediaType: p.media_type } : {}),
+    };
+  });
+  return { previews, text };
+}
+
+/**
+ * Permanently saves one designed voice preview to the user's ElevenLabs account and returns its beatsheet voice id
+ * (`elevenlabs:<voice_id>`), ready to assign to `cast.voice` or the cut's narration voice.
+ */
+export async function saveDesignedVoice(opts: {
+  generatedVoiceId: string;
+  name: string;
+  description: string;
+  labels?: Record<string, string>;
+}): Promise<{ voiceId: string; name: string }> {
+  const res = await eleven("/v1/text-to-voice/create-voice-from-preview", {
+    method: "POST",
+    body: JSON.stringify({
+      voice_name: opts.name.trim(),
+      voice_description: opts.description.trim(),
+      generated_voice_id: opts.generatedVoiceId,
+      ...(opts.labels ? { labels: opts.labels } : {}),
+    }),
+    timeout: 60_000,
+  });
+  const body = (await res.json()) as { voice_id?: string; name?: string };
+  if (!body.voice_id) throw new Error("ElevenLabs saved the voice but returned no voice_id");
+  elevenCache = undefined;
+  return { voiceId: `elevenlabs:${body.voice_id}`, name: body.name ?? opts.name.trim() };
 }

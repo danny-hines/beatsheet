@@ -12,6 +12,8 @@ import {
   castOf,
   castPackFor,
   castPictures,
+  draftOf,
+  finalizableDraft,
   lookAssets,
   PREVIS_BY_ID,
   PREVIS_MOVES,
@@ -68,6 +70,7 @@ function modelBadges(m: CatalogModel | undefined): string[] {
   if (m.takes.drive) out.push("Motion copy");
   if (m.takes.speech) out.push(m.takes.clip ? "Lip sync + Dub" : "Lip sync");
   if (m.takes.audio) out.push("Audio refs");
+  if (m.takes.draft) out.push("Draft → 1080p");
   if (m.sound) out.push("Sound");
   return out;
 }
@@ -124,7 +127,9 @@ export function CreatePage({
 
   const [shotId, setShotId] = useState(initial.shot ?? "");
   const [op, setOp] = useState<MakeOp>(initOp);
-  const [quality, setQuality] = useState<Quality>(initial.quality ?? "rough");
+  const [quality, setQuality] = useState<Quality>(initial.fromDraft ? "final" : (initial.quality ?? "rough"));
+  const [fromDraftId, setFromDraftId] = useState<string | undefined>(initial.fromDraft);
+  const [optOutDraft, setOptOutDraft] = useState(false);
   const initPick = initial.model ? (initial.via ? `${initial.model}@${initial.via}` : initial.model) : "";
   const [modelPick, setModelPick] = useState(initOp === "video" ? initPick : "");
   const [stillPicks, setStillPicks] = useState<string[] | undefined>(initOp === "image" && initPick ? [initPick] : undefined);
@@ -195,6 +200,8 @@ export function CreatePage({
   // Switch target shot cleanly, pre-populating its prompt, board and blockout if available.
   const changeShot = (nextId: string) => {
     setShotId(nextId);
+    setFromDraftId(undefined);
+    setOptOutDraft(false);
     const s = nextId ? p.shots.find((x) => x.id === nextId) : undefined;
     if (!s) return;
     const b = boardOfShot(p.assets, p.cast, s);
@@ -229,7 +236,21 @@ export function CreatePage({
   }, [p, shot, namedCast]);
 
   const showingTakeId = shot?.content.kind === "generated" ? shot.content.take : undefined;
-  const showingVideo = !!showingTakeId && p.assets.find((a) => a.id === showingTakeId)?.kind === "video";
+  const showingAsset = showingTakeId ? p.assets.find((a) => a.id === showingTakeId) : undefined;
+  const showingVideo = showingAsset?.kind === "video";
+  const shotDraftInfo = shot ? finalizableDraft(p, shot, CATALOG) : undefined;
+  const shotShowingDraftState = showingAsset && showingAsset.provenance?.params?.quality !== "final" ? draftOf(showingAsset, CATALOG) : undefined;
+  const explicitDraftAsset = fromDraftId ? p.assets.find((a) => a.id === fromDraftId) : undefined;
+  const explicitDraftState = explicitDraftAsset ? draftOf(explicitDraftAsset, CATALOG) : undefined;
+  const activeDraft =
+    op === "video" && quality === "final"
+      ? explicitDraftAsset && explicitDraftState?.ok
+        ? { asset: explicitDraftAsset, draft: explicitDraftState }
+        : !optOutDraft && shotDraftInfo
+          ? shotDraftInfo
+          : undefined
+      : undefined;
+  const finalizing = !!activeDraft;
   const hasShotBlockout = !!shot?.blockout?.beats.length;
   const activeCameraQuery =
     op !== "video"
@@ -263,24 +284,28 @@ export function CreatePage({
   const activeSpeech = op === "video" && inputMode === "speech" ? { speech: "lines", ...(speechDub && showingVideo ? { clip: "take" } : {}) } : { speech: "none" };
   const effectiveSeconds = op === "video" ? (shotSeconds ?? seconds) : undefined;
 
-  const { choices, problem, absent } = useChoices({
-    op,
-    cut: cutId,
-    shot: shot?.id,
-    prompt: settledPrompt,
-    count,
-    seconds: effectiveSeconds,
-    aspect: shot ? undefined : aspect,
-    quality: op === "video" ? quality : undefined,
-    start: activeStart,
-    end: op === "video" ? (activeEnd ?? "none") : undefined,
-    refs: activeRefs.length ? activeRefs.join(",") : undefined,
-    includeCastRefs: activeIncludeCast ? "1" : undefined,
-    audioRefs: op === "video" ? (activeAudioRefs.length ? JSON.stringify(activeAudioRefs) : "none") : undefined,
-    ...(op === "video" ? activeDrive : {}),
-    ...(op === "video" ? activeSpeech : {}),
-    ...activeCameraQuery,
-  });
+  const { choices, problem, absent } = useChoices(
+    finalizing
+      ? { op: "video", cut: cutId, shot: shot?.id, quality: "final", count: 1, fromDraft: activeDraft!.asset.id }
+      : {
+          op,
+          cut: cutId,
+          shot: shot?.id,
+          prompt: settledPrompt,
+          count,
+          seconds: effectiveSeconds,
+          aspect: shot ? undefined : aspect,
+          quality: op === "video" ? quality : undefined,
+          start: activeStart,
+          end: op === "video" ? (activeEnd ?? "none") : undefined,
+          refs: activeRefs.length ? activeRefs.join(",") : undefined,
+          includeCastRefs: activeIncludeCast ? "1" : undefined,
+          audioRefs: op === "video" ? (activeAudioRefs.length ? JSON.stringify(activeAudioRefs) : "none") : undefined,
+          ...(op === "video" ? activeDrive : {}),
+          ...(op === "video" ? activeSpeech : {}),
+          ...activeCameraQuery,
+        },
+  );
 
   // When a specific model is selected, automatically adapt inputMode if the chosen model only works in another paradigm.
   const activeStillPicks = useMemo(
@@ -290,7 +315,7 @@ export function CreatePage({
   const stillFits = useMemo(() => activeStillPicks.map((x) => fitOf(choices, x)!), [activeStillPicks, choices]);
   const comparingStills = op === "image" && stillFits.length > 1;
   const stillPrice = comparePrice(stillFits);
-  const chosenFit = op === "image" ? stillFits[0] : fitOf(choices, modelPick);
+  const chosenFit = op === "image" ? stillFits[0] : finalizing ? choices?.auto : fitOf(choices, modelPick);
   const primaryPick = op === "image" ? (activeStillPicks[0] ?? "") : modelPick;
   const catalogModel = CATALOG.find((m) => m.id === (pickOf(primaryPick).model ?? chosenFit?.model));
   const activeRoute = catalogModel?.routes.find((r) => r.via === (pickOf(primaryPick).via ?? chosenFit?.route));
@@ -425,36 +450,45 @@ export function CreatePage({
   const make = async () => {
     setError("");
     setSending(true);
-    const baseAsk: MakeAsk = {
-      op,
-      cut: cutId,
-      prompt: prompt.trim(),
-      count,
-      ...(shot ? { shot: shot.id } : { aspect }),
-      ...(activeRefs.length ? { refs: activeRefs } : {}),
-      ...(activeIncludeCast ? { includeCastRefs: true } : {}),
-      ...(op === "video"
-        ? {
-            ...pickOf(modelPick),
-            quality,
-            ...(activeStart ? { start: activeStart } : {}),
-            end: activeEnd ?? null,
-            drive: inputMode === "drive" && drive ? drive : null,
-            speech: inputMode === "speech" ? {} : null,
-            ...(inputMode === "speech" && speechDub && showingVideo ? { clip: "take" as const } : {}),
-            camera:
-              inputMode === "blockout"
-                ? hasShotBlockout
-                  ? { blockout: true, mode: blockoutMode }
-                  : legacyCut
-                    ? { cut: legacyCut, mode: blockoutMode }
-                    : null
-                : null,
-            audioRefs: activeAudioRefs.length ? activeAudioRefs : null,
-            ...(effectiveSeconds ? { seconds: effectiveSeconds } : {}),
-          }
-        : {}),
-    };
+    const baseAsk: MakeAsk = finalizing
+      ? {
+          op: "video",
+          cut: cutId,
+          ...(shot ? { shot: shot.id } : {}),
+          quality: "final",
+          count: 1,
+          fromDraft: activeDraft!.asset.id,
+        }
+      : {
+          op,
+          cut: cutId,
+          prompt: prompt.trim(),
+          count,
+          ...(shot ? { shot: shot.id } : { aspect }),
+          ...(activeRefs.length ? { refs: activeRefs } : {}),
+          ...(activeIncludeCast ? { includeCastRefs: true } : {}),
+          ...(op === "video"
+            ? {
+                ...pickOf(modelPick),
+                quality,
+                ...(activeStart ? { start: activeStart } : {}),
+                end: activeEnd ?? null,
+                drive: inputMode === "drive" && drive ? drive : null,
+                speech: inputMode === "speech" ? {} : null,
+                ...(inputMode === "speech" && speechDub && showingVideo ? { clip: "take" as const } : {}),
+                camera:
+                  inputMode === "blockout"
+                    ? hasShotBlockout
+                      ? { blockout: true, mode: blockoutMode }
+                      : legacyCut
+                        ? { cut: legacyCut, mode: blockoutMode }
+                        : null
+                    : null,
+                audioRefs: activeAudioRefs.length ? activeAudioRefs : null,
+                ...(effectiveSeconds ? { seconds: effectiveSeconds } : {}),
+              }
+            : {}),
+        };
     const payload =
       op === "image" && stillPicks?.length
         ? activeStillPicks.length > 1
@@ -479,9 +513,11 @@ export function CreatePage({
   const missingBlockout = op === "video" && inputMode === "blockout" && !hasShotBlockout && !legacyCut;
   const missingStart = op === "video" && (inputMode === "board" || inputMode === "drive") && !activeStart;
   const missingDrive = op === "video" && inputMode === "drive" && !drive;
-  const totalCount = comparingStills ? count * stillFits.length : count;
+  const totalCount = comparingStills ? count * stillFits.length : finalizing ? 1 : count;
   const totalCostLabel = comparingStills ? stillPrice : chosenFit?.usd !== undefined ? cost(chosenFit) : "";
-  const canSubmit = (op === "image" ? stillFits.length > 0 : !!chosenFit) && !!prompt.trim() && !sending && !missingBlockout && !missingDrive;
+  const canSubmit = finalizing
+    ? !!chosenFit && !sending
+    : (op === "image" ? stillFits.length > 0 : !!chosenFit) && !!prompt.trim() && !sending && !missingBlockout && !missingDrive;
 
   const roleTag = (role?: string) => (role === "face-sheet" ? "360° face" : role === "portrait" ? "face" : role === "outfit" ? "outfit" : role === "composite" ? "face+outfit" : "");
   const flightPics: { id: string; part: string; label: string }[] = [
@@ -556,7 +592,16 @@ export function CreatePage({
           </button>
         </div>
         {op === "video" && (
-          <select value={quality} onChange={(e) => setQuality(e.target.value as Quality)} aria-label="Quality">
+          <select
+            value={quality}
+            onChange={(e) => {
+              const next = e.target.value as Quality;
+              setQuality(next);
+              if (next !== "final") setFromDraftId(undefined);
+              else setOptOutDraft(false);
+            }}
+            aria-label="Quality"
+          >
             <option value="rough">Rough</option>
             <option value="final">Final</option>
           </select>
@@ -587,7 +632,67 @@ export function CreatePage({
 
       <div className="create-cols">
         <section className="create-main">
-          {/* 1. Model & Route */}
+          {finalizing && activeDraft ? (
+            <div className="create-section">
+              <div className="create-section-head">
+                <h4>Finalize 480p draft at 1080p</h4>
+                <div className="create-badges">
+                  <span className="pill small">No re-roll</span>
+                  {activeDraft.draft.daysLeft !== undefined && <span className="pill small">Expires in {activeDraft.draft.daysLeft}d</span>}
+                </div>
+              </div>
+              <div className="slot-card slot-wide">
+                <div className="slot-picked">
+                  <img src={posterUrl(projectId, activeDraft.asset.id)} alt="" onError={hideBroken} />
+                  <div className="slot-picked-meta">
+                    <strong className="small">{activeDraft.asset.label ?? activeDraft.asset.id}</strong>
+                    <span className="dim small">
+                      {chosenFit ? `${chosenFit.label} on ${chosenFit.where}` : `${activeDraft.draft.label} (${activeDraft.draft.route})`}
+                      {activeDraft.draft.seconds ? ` · ${activeDraft.draft.seconds}s` : ""}
+                      {activeDraft.draft.cameraSeconds ? " · guided by reference video" : ""}
+                    </span>
+                    <p className="dim small">
+                      Re-renders this exact 480p draft natively at 1080p using its saved provider draft ID — keeping its motion, framing, references and seed without re-uploading.
+                    </p>
+                    <div className="make-row">
+                      <button
+                        type="button"
+                        className="small"
+                        onClick={() => {
+                          setFromDraftId(undefined);
+                          setOptOutDraft(true);
+                        }}
+                      >
+                        Generate a fresh 1080p clip instead
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {op === "video" && quality === "final" && shotDraftInfo && (
+                <div className="make-row small">
+                  <span className="dim">
+                    This shot has a 480p {shotDraftInfo.draft.label} draft ({shotDraftInfo.asset.id}) that can be finalized at 1080p without re-rolling.
+                  </span>
+                  <button
+                    type="button"
+                    className="link small"
+                    onClick={() => {
+                      setOptOutDraft(false);
+                      setFromDraftId(shotDraftInfo.asset.id);
+                    }}
+                  >
+                    Finalize draft instead
+                  </button>
+                </div>
+              )}
+              {op === "video" && quality === "final" && !shotDraftInfo && shotShowingDraftState && !shotShowingDraftState.ok && (
+                <p className="dim small">{shotShowingDraftState.reason}</p>
+              )}
+              {/* 1. Model & Route */}
           <div className="create-section">
             <div className="create-section-head">
               <h4>{comparingStills ? "Models" : "Model"}</h4>
@@ -1188,6 +1293,8 @@ export function CreatePage({
               </div>
             )}
           </div>
+            </>
+          )}
         </section>
 
         {/* Right Column: Flight Check */}
@@ -1219,66 +1326,86 @@ export function CreatePage({
             </p>
           )}
 
-          {(flightPics.length > 0 || (op === "video" && inputMode === "blockout" && (hasShotBlockout || legacyCut)) || activeAudioRefs.length > 0) && (
+          {finalizing && activeDraft ? (
             <div className="flight-sends">
-              <span className="dim small">Will upload</span>
+              <span className="dim small">Finalizing draft (no re-upload)</span>
               <div className="flight-pics">
-                {flightPics.map((fp, i) => (
-                  <div key={`${fp.id}-${i}`} className="flight-pic" title={fp.label}>
-                    <img src={posterUrl(projectId, fp.id)} alt="" onError={hideBroken} />
-                    <span>{fp.part}</span>
-                  </div>
-                ))}
-                {op === "video" && inputMode === "blockout" && (hasShotBlockout || legacyCut) && (
-                  <div className="flight-pic blockout">
-                    <span>{blockoutMode === "sheet" ? "16-frame sheet" : "Blockout MP4"}</span>
-                  </div>
-                )}
-                {activeAudioRefs.map((ar, i) => {
-                  const info = describeAudioRef(ar);
-                  return (
-                    <div key={`audio-${i}`} className="flight-pic audio" title={`${info.role}: ${info.text}`}>
-                      <span>
-                        {info.role}: {info.text}
-                      </span>
-                    </div>
-                  );
-                })}
+                <div className="flight-pic" title={activeDraft.asset.label ?? activeDraft.asset.id}>
+                  <img src={posterUrl(projectId, activeDraft.asset.id)} alt="" onError={hideBroken} />
+                  <span>480p draft</span>
+                </div>
               </div>
             </div>
+          ) : (
+            (flightPics.length > 0 || (op === "video" && inputMode === "blockout" && (hasShotBlockout || legacyCut)) || activeAudioRefs.length > 0) && (
+              <div className="flight-sends">
+                <span className="dim small">Will upload</span>
+                <div className="flight-pics">
+                  {flightPics.map((fp, i) => (
+                    <div key={`${fp.id}-${i}`} className="flight-pic" title={fp.label}>
+                      <img src={posterUrl(projectId, fp.id)} alt="" onError={hideBroken} />
+                      <span>{fp.part}</span>
+                    </div>
+                  ))}
+                  {op === "video" && inputMode === "blockout" && (hasShotBlockout || legacyCut) && (
+                    <div className="flight-pic blockout">
+                      <span>{blockoutMode === "sheet" ? "16-frame sheet" : "Blockout MP4"}</span>
+                    </div>
+                  )}
+                  {activeAudioRefs.map((ar, i) => {
+                    const info = describeAudioRef(ar);
+                    return (
+                      <div key={`audio-${i}`} className="flight-pic audio" title={`${info.role}: ${info.text}`}>
+                        <span>
+                          {info.role}: {info.text}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )
           )}
 
-          {op === "video" && absent.length > 0 && (
+          {!finalizing && op === "video" && absent.length > 0 && (
             <p className="warn small">
               {absent.join(", ")} {absent.length === 1 ? "isn't" : "aren't"} in this clip's pictures, so the model would invent them.
             </p>
           )}
-          {missingStart && <p className="dim small">No board still attached yet — starting from a settled still usually gives much better results.</p>}
-          {missingBlockout && <p className="warn small">Attach a camera blockout preset (or ask the agent for one) before generating.</p>}
+          {!finalizing && missingStart && <p className="dim small">No board still attached yet — starting from a settled still usually gives much better results.</p>}
+          {!finalizing && missingBlockout && <p className="warn small">Attach a camera blockout preset (or ask the agent for one) before generating.</p>}
           {(error || problem) && <p className="warn small">{error || problem}</p>}
-          <WhyNot choices={choices} />
+          {!finalizing && <WhyNot choices={choices} />}
 
           <div className="flight-foot">
             <div className="make-row">
-              <span className="dim small">{comparingStills ? "Takes each" : "Takes"}</span>
-              <span className="stepper">
-                <button disabled={count <= 1} onClick={() => setCount(count - 1)} aria-label="One fewer">
-                  <Icon name="minus" size={10} />
-                </button>
-                <span>{count}</span>
-                <button disabled={count >= 4} onClick={() => setCount(count + 1)} aria-label="One more">
-                  <Icon name="add" size={10} />
-                </button>
-              </span>
+              {finalizing ? (
+                <span className="dim small">1080p final</span>
+              ) : (
+                <>
+                  <span className="dim small">{comparingStills ? "Takes each" : "Takes"}</span>
+                  <span className="stepper">
+                    <button disabled={count <= 1} onClick={() => setCount(count - 1)} aria-label="One fewer">
+                      <Icon name="minus" size={10} />
+                    </button>
+                    <span>{count}</span>
+                    <button disabled={count >= 4} onClick={() => setCount(count + 1)} aria-label="One more">
+                      <Icon name="add" size={10} />
+                    </button>
+                  </span>
+                </>
+              )}
               <span className="spacer" />
               {totalCostLabel && <strong className="small">{totalCostLabel}</strong>}
             </div>
             <button className="primary create-go" disabled={!canSubmit} onClick={() => void make()} title="Start generating (⌘ Enter)">
               {sending
                 ? "Starting…"
-                : comparingStills
-                  ? `Make ${totalCount} stills (${count} × ${stillFits.length} models)`
-                  : `Make ${count} ${what}`}
+                : finalizing
+                  ? "Finalize draft at 1080p"
+                  : comparingStills
+                    ? `Make ${totalCount} stills (${count} × ${stillFits.length} models)`
+                    : `Make ${count} ${what}`}
               {totalCostLabel && !sending ? ` · ${totalCostLabel}` : ""}
             </button>
           </div>

@@ -10,12 +10,16 @@ import {
   aspectOf,
   blockoutDuration,
   CATALOG,
+  draftOf,
+  EXTEND_MODES,
   FIDELITY,
+  finalizableDraft,
   PREVIS_BY_ID,
   PREVIS_MOVES,
   type Asset,
   type AudioRef,
   type Camera,
+  type ExtendMode,
   type Fidelity,
   type MakeOp,
   type Project,
@@ -32,6 +36,7 @@ import { Icon } from "./Icon";
 import { MentionField } from "./MentionField";
 import { AskBlockoutDialog, formatBlockoutAgentPrompt, PrevisPresetPicker } from "./PrevisPicker";
 import { NotesFor } from "./Side";
+import { TakeComp } from "./TakeComp";
 import { madeWith, modelLabel, money, pickOf, pickTake, removeTake } from "./Takes";
 import { answer } from "./Turn";
 import { FidelityPill } from "./ui";
@@ -143,7 +148,8 @@ export function passShots(p: Project, op: MakeOp, quality: Quality): Shot[] {
     if (op === "image") return !takes.some((a) => a.kind === "image");
     const board = c.kind === "generated" && (kindOf(c.take)?.kind === "image" || !!c.start || !!c.refs?.some((id) => kindOf(id)?.kind === "image"));
     const clips = takes.filter((a) => a.kind === "video");
-    return board && (quality === "final" ? !clips.some((a) => a.provenance?.params?.quality === "final") : !clips.length);
+    const hasDraft = quality === "final" && !!finalizableDraft(p, s, CATALOG);
+    return (board || hasDraft) && (quality === "final" ? !clips.some((a) => a.provenance?.params?.quality === "final") : !clips.length);
   });
 }
 
@@ -159,12 +165,22 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
   const p = useProject();
   const [op, setOp] = useState(start.op);
   const [quality, setQuality] = useState(start.quality);
-  const [count, setCount] = useState(2);
+  const [count, setCount] = useState(start.quality === "final" ? 1 : 2);
   const [picked, setModel] = useState("");
   const video = op === "video";
   const shots = passShots(p, op, quality);
   const model = pickOf(picked).model;
-  const asks: MakeAsk[] = shots.map((s) => ({ op, cut: cutId, shot: s.id, count, ...(model ? { model } : {}), ...(video ? { quality, start: "board" } : {}) }));
+  const draftByShot = new Map(shots.flatMap((s) => {
+    const d = video && quality === "final" ? finalizableDraft(p, s, CATALOG) : undefined;
+    return d ? [[s.id, d] as const] : [];
+  }));
+  const draftCount = draftByShot.size;
+  const allDrafts = shots.length > 0 && draftCount === shots.length;
+  const asks: MakeAsk[] = shots.map((s) => {
+    const d = draftByShot.get(s.id);
+    if (d) return { op: "video", cut: cutId, shot: s.id, count: 1, quality: "final", fromDraft: d.asset.id };
+    return { op, cut: cutId, shot: s.id, count, ...(model ? { model } : {}), ...(video ? { quality, start: "board" } : {}) };
+  });
   const key = JSON.stringify(asks.map((a) => ({ ...a, model: undefined })));
   const [est, setEst] = useState<Estimate>();
   const [sending, setSending] = useState(false);
@@ -213,7 +229,13 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
       </div>
       <p className="small dim">
         {all
-          ? `${all} shot${all === 1 ? "" : "s"} ${video ? `with a still and no ${quality === "final" ? "final" : "clip"} yet` : "with no still yet"}: ${shots.map((s) => s.id).join(", ")}. Each one's own description is its prompt${video ? ", from its chosen still" : ""}.`
+          ? draftCount > 0
+            ? `${all} shot${all === 1 ? "" : "s"} with no final yet: ${shots.map((s) => s.id).join(", ")}. ${
+                allDrafts
+                  ? `All ${all === 1 ? "will finalize its" : "finalize their"} existing 480p draft at 1080p without re-rolling.`
+                  : `${draftCount} finalize${draftCount === 1 ? "s its" : " their"} existing 480p draft at 1080p without re-rolling; ${all - draftCount} render${all - draftCount === 1 ? "s" : ""} fresh from ${all - draftCount === 1 ? "its" : "their"} chosen still.`
+              }`
+            : `${all} shot${all === 1 ? "" : "s"} ${video ? `with a still and no ${quality === "final" ? "final" : "clip"} yet` : "with no still yet"}: ${shots.map((s) => s.id).join(", ")}. Each one's own description is its prompt${video ? ", from its chosen still" : ""}.`
           : video
             ? `Every shot with a still already has a ${quality === "final" ? "final" : "clip"}.`
             : "Every shot already has a still."}
@@ -255,31 +277,35 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
             <option value="final">Final</option>
           </select>
         )}
-        <select value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="How many" title="How many takes a shot">
-          {[1, 2, 3, 4].map((n) => (
-            <option key={n} value={n}>
-              {n} a shot
-            </option>
-          ))}
-        </select>
-        <select value={model ?? ""} onChange={(e) => setModel(e.target.value)} aria-label="Model" title="Which model makes them">
-          <option value="">{est ? `Auto · ${est.auto.made === all ? money(est.auto.usd) : `can make ${est.auto.made} of ${all}`}` : "Auto"}</option>
-          {est?.rows
-            .filter((r) => r.made > 0)
-            .sort((a, b) => b.made - a.made || a.usd - b.usd)
-            .map((r) => (
-              <option key={r.model} value={r.model} disabled={r.made !== all}>
-                {short(r)}
-              </option>
-            ))}
-        </select>
+        {!allDrafts && (
+          <>
+            <select value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="How many" title="How many takes a shot">
+              {[1, 2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  {n} a shot
+                </option>
+              ))}
+            </select>
+            <select value={model ?? ""} onChange={(e) => setModel(e.target.value)} aria-label="Model" title="Which model makes them">
+              <option value="">{est ? `Auto · ${est.auto.made === all ? money(est.auto.usd) : `can make ${est.auto.made} of ${all}`}` : "Auto"}</option>
+              {est?.rows
+                .filter((r) => r.made > 0)
+                .sort((a, b) => b.made - a.made || a.usd - b.usd)
+                .map((r) => (
+                  <option key={r.model} value={r.model} disabled={r.made !== all}>
+                    {short(r)}
+                  </option>
+                ))}
+            </select>
+          </>
+        )}
       </div>
       {est && !ok && all > 0 && (
         <p className="warn small">{[...est.problems, ...(row?.unfit ?? [])].map((x) => `${x.shot ? `Shot ${x.shot}: ` : ""}${x.reason}`).join(". ") || "Nothing can make all of them now."}</p>
       )}
       <div className="make-row">
         <button className="primary" disabled={!all || !ok || sending} onClick={() => void make()}>
-          Make {count} {what} for each of {all} shot{all === 1 ? "" : "s"}
+          {allDrafts ? `Finalize ${all} draft${all === 1 ? "" : "s"} at 1080p` : `Make ${count} ${what} for each of ${all} shot${all === 1 ? "" : "s"}`}
           {usd !== undefined && ok ? ` · ${usd === 0 ? (CATALOG.find((m) => m.id === model)?.routes.every((r) => r.via === "comfy") ? "on your graphics card" : "on your plan") : money(usd)}` : ""}
         </button>
         {error && <span className="warn small">{error}</span>}
@@ -487,6 +513,14 @@ export function ShotPage({
   const [tweakNote, setTweakNote] = useState("");
   const [rerolling, setRerolling] = useState(false);
   const [rerollError, setRerollError] = useState("");
+  const [extendOpen, setExtendOpen] = useState(false);
+  const [extendMode, setExtendMode] = useState<ExtendMode>("carry-on");
+  const [extendPrompt, setExtendPrompt] = useState("");
+  const [extendSec, setExtendSec] = useState(5);
+  const [extending, setExtending] = useState(false);
+  const [compOpen, setCompOpen] = useState(false);
+  const [splitting, setSplitting] = useState(false);
+  const [stageNote, setStageNote] = useState("");
   const { isDismissed, dismiss: dismissFailed } = useDismissedJobs(projectId);
 
   // A take that's just arrived is the one to look at, and stays pinned in the tray so freshly made stills never hide themselves.
@@ -505,6 +539,24 @@ export function ShotPage({
 
   const look = takes.find((a) => a.id === looking) ?? takes.find((a) => a.id === showing) ?? takes.at(-1);
   const lookJob = look ? jobs.find((j) => j.asset === look.id) : undefined;
+  const lookDraft = look && look.provenance?.params?.quality !== "final" ? draftOf(look, CATALOG) : undefined;
+  const showingDraftInfo = finalizableDraft(p, shot, CATALOG);
+  const finalizeTarget = lookDraft?.ok && look ? { asset: look, draft: lookDraft } : showingDraftInfo;
+  const openFinalizeDraft = (target: { asset: Asset; draft: Extract<NonNullable<typeof lookDraft>, { ok: true }> }) =>
+    onCreate({
+      backLabel: `Shot ${shot.id}`,
+      draft: {
+        shot: shot.id,
+        op: "video",
+        quality: "final",
+        fromDraft: target.asset.id,
+        model: target.draft.model,
+        via: target.draft.route,
+        inputMode: "board",
+        prompt: shotPrompt(shot, "video"),
+        count: 1,
+      },
+    });
   const guide = guideOfAsset(projectId, doc, cutId, look);
   const shotJobs = jobs.filter((j) => j.shot === shot.id && (!j.cut || j.cut === cutId));
   const going = shotJobs.filter(isOpen);
@@ -639,6 +691,68 @@ export function ShotPage({
     }
   };
 
+  const EXTEND_LABEL: Record<ExtendMode, string> = {
+    "carry-on": "Carry on",
+    "break-hold": "Break hold",
+    "new-beat": "New beat",
+    "camera-move": "Camera move",
+    "dialogue-carry": "More dialogue",
+    ending: "Ending",
+  };
+
+  const extendLook = async () => {
+    if (!look || look.kind !== "video") return;
+    setRerollError("");
+    setStageNote("");
+    setExtending(true);
+    try {
+      const ask: MakeAsk = {
+        op: "video",
+        cut: cutId,
+        shot: shot.id,
+        prompt: extendPrompt.trim() || shotPrompt(shot, "video") || "Continue the motion seamlessly",
+        extend: { asset: look.id, mode: extendMode },
+        seconds: extendSec,
+        quality: (look.provenance?.params?.quality as Quality | undefined) ?? "rough",
+        count: 1,
+      };
+      const res = await fetch(`/api/projects/${projectId}/make`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ask) });
+      const j = (await res.json()) as { jobs?: MakeJob[]; error?: string };
+      if (!res.ok || !j.jobs) throw new Error(j.error ?? `${res.status}`);
+      onStarted(j.jobs);
+      setExtendOpen(false);
+      setStageNote(`Extending ${look.id} (${EXTEND_LABEL[extendMode]}, ${extendSec}s). Watch the take strip as it finishes.`);
+    } catch (e) {
+      setRerollError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExtending(false);
+    }
+  };
+
+  const splitLookCuts = async () => {
+    if (!look || look.kind !== "video") return;
+    setRerollError("");
+    setStageNote("");
+    setSplitting(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/split-cuts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ asset: look.id }),
+      });
+      const j = (await res.json()) as { moments?: { id: string; t: number; end?: number }[]; error?: string };
+      if (!res.ok) throw new Error(j.error ?? `${res.status}`);
+      await actions.reload();
+      const n = j.moments?.length ?? 0;
+      setStageNote(n > 1 ? `Detected ${n} visual cuts in ${look.id} — open Comp takes to mine and assemble slices.` : `No internal cuts found in ${look.id}.`);
+      if (n > 1) setCompOpen(true);
+    } catch (e) {
+      setRerollError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSplitting(false);
+    }
+  };
+
   // When clips exist, keep the active board, any stills generated AFTER the latest clip, and any stills that arrived this visit visible; fold only older superseded stills.
   const hasClipsOrGoing = clips.length > 0 || goingClips.length > 0;
   const latestClipAt = clips.reduce((max, cl) => {
@@ -749,9 +863,53 @@ export function ShotPage({
                   Saved blockout snapshot
                 </span>
               )}
+              {look.kind === "image" && (look.provenance?.editDepth ?? 0) >= 2 && (
+                <button
+                  className="pill small warn"
+                  title={`Edited ${look.provenance?.editDepth} times in sequence — regenerate clean from the base image to avoid waxy skin & texture wash`}
+                  onClick={() =>
+                    openMakeTake({
+                      op: "image",
+                      inputMode: look.provenance?.rootAsset ? "refs" : "text",
+                      ...(look.provenance?.rootAsset ? { refs: [look.provenance.rootAsset] } : {}),
+                    })
+                  }
+                >
+                  Edit depth {look.provenance?.editDepth} · Regenerate clean
+                </button>
+              )}
               <span className="spacer" />
+              {look.kind === "video" && (
+                <button onClick={() => setExtendOpen((v) => !v)} title="Continue this clip seamlessly from its final frame and trailing momentum">
+                  {extendOpen ? "Hide extend" : "Extend…"}
+                </button>
+              )}
+              {look.kind === "video" && (look.duration ?? 0) >= 6 && (
+                <button disabled={splitting} onClick={() => void splitLookCuts()} title="Detect visual cuts inside this multi-shot take">
+                  {splitting ? "Splitting…" : "Split cuts"}
+                </button>
+              )}
+              {clips.length >= 1 && (
+                <button onClick={() => setCompOpen((v) => !v)} title="Mine and comp the best sub-ranges across takes onto the timeline">
+                  {compOpen ? "Close comp" : "Comp takes…"}
+                </button>
+              )}
               {look.provenance?.source === "generated" && (
                 <>
+                  {lookDraft?.ok && (
+                    <button
+                      className="primary"
+                      onClick={() => openFinalizeDraft({ asset: look, draft: lookDraft })}
+                      title={`Render this exact 480p draft at 1080p without re-rolling${lookDraft.daysLeft ? ` (${lookDraft.daysLeft}d left)` : ""}`}
+                    >
+                      Finalize 1080p…
+                    </button>
+                  )}
+                  {lookDraft && !lookDraft.ok && lookDraft.expired && (
+                    <span className="pill small dim" title={lookDraft.reason}>
+                      Draft expired
+                    </span>
+                  )}
                   <button disabled={rerolling} onClick={() => void rerollLook()} title="Generate 1 more take with the exact same settings">
                     {rerolling ? "Starting…" : "Re-roll"}
                   </button>
@@ -775,6 +933,45 @@ export function ShotPage({
             </div>
           )}
           {rerollError && <p className="warn small">{rerollError}</p>}
+          {stageNote && <p className="good small">{stageNote}</p>}
+          {extendOpen && look?.kind === "video" && (
+            <section className="change-clip" style={{ marginTop: 8 }}>
+              <div className="make-row small">
+                <strong>Extend from final frame</strong>
+                <span className="spacer" />
+                <button type="button" className="link small" onClick={() => setExtendOpen(false)}>
+                  Close
+                </button>
+              </div>
+              <div className="chips" style={{ margin: "6px 0" }}>
+                {EXTEND_MODES.map((m) => (
+                  <button key={m} type="button" className={`chip ${extendMode === m ? "on" : ""}`} onClick={() => setExtendMode(m)}>
+                    {EXTEND_LABEL[m]}
+                  </button>
+                ))}
+              </div>
+              <div className="make-row small">
+                <input
+                  type="text"
+                  style={{ flex: 1 }}
+                  value={extendPrompt}
+                  onChange={(e) => setExtendPrompt(e.target.value)}
+                  placeholder="What happens next from the final frame…"
+                />
+                <select value={extendSec} onChange={(e) => setExtendSec(Number(e.target.value))} aria-label="Extension duration">
+                  {[4, 5, 6, 8, 10, 12, 15].map((s) => (
+                    <option key={s} value={s}>
+                      {s}s
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="primary" disabled={extending} onClick={() => void extendLook()}>
+                  {extending ? "Starting…" : "Extend clip"}
+                </button>
+              </div>
+            </section>
+          )}
+          {compOpen && clips.length >= 1 && <TakeComp shot={shot} clips={clips} onClose={() => setCompOpen(false)} />}
           {failedJobs.length > 0 && (
             <div className="shot-failed-list" role="alert">
               {failedJobs.map((j) => (
@@ -912,16 +1109,38 @@ export function ShotPage({
             <h4>Make for this shot</h4>
             <p className="small dim shot-recipe-prompt">{shotPrompt(shot) || "No prompt written yet."}</p>
             <div className="shot-recipe-actions">
-              <button className="primary" onClick={() => openMakeTake()}>
-                <Icon name="add" size={12} /> {boardForVideo || hasBlockout ? (look?.kind === "image" ? "Make video from this still…" : "Make video take…") : "Make board stills…"}
-              </button>
-              <div className="make-row">
-                {(boardForVideo || hasBlockout) && (
-                  <button className="small" onClick={() => openMakeTake({ op: "image" })} title="Generate fresh board stills for this shot">
-                    New board stills…
+              {finalizeTarget ? (
+                <>
+                  <button
+                    className="primary"
+                    onClick={() => openFinalizeDraft(finalizeTarget)}
+                    title={`Render ${finalizeTarget.asset.id} at 1080p using its saved draft ID — keeps exact motion, framing and seed`}
+                  >
+                    Finalize 1080p from draft…
                   </button>
-                )}
-              </div>
+                  <div className="make-row">
+                    <button className="small" onClick={() => openMakeTake({ quality: "rough" })}>
+                      New rough clip…
+                    </button>
+                    <button className="small" onClick={() => openMakeTake({ op: "image" })} title="Generate fresh board stills for this shot">
+                      New board stills…
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <button className="primary" onClick={() => openMakeTake()}>
+                    <Icon name="add" size={12} /> {boardForVideo || hasBlockout ? (look?.kind === "image" ? "Make video from this still…" : "Make video take…") : "Make board stills…"}
+                  </button>
+                  <div className="make-row">
+                    {(boardForVideo || hasBlockout) && (
+                      <button className="small" onClick={() => openMakeTake({ op: "image" })} title="Generate fresh board stills for this shot">
+                        New board stills…
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -1058,6 +1277,7 @@ export function Given({ a }: { a: Asset }) {
   if (made?.source !== "generated") return null;
   const asked = (made.params ?? {}) as {
     prompt?: string;
+    fromDraft?: string;
     start?: string;
     end?: string;
     drive?: { asset?: string };
@@ -1069,18 +1289,20 @@ export function Given({ a }: { a: Asset }) {
   const audioRefs = asked.audioRefs ?? [];
   const audioOnlyIds = new Set(audioRefs.flatMap((ar) => ("asset" in ar && p.assets.find((x) => x.id === ar.asset)?.kind !== "image" ? [ar.asset] : [])));
   const part = (id: string) =>
-    id === asked.start
-      ? "Starts from"
-      : id === asked.end
-        ? "Ends on"
-        : id === asked.drive?.asset
-          ? "Moves like"
-          : id === asked.clip?.asset
-            ? "Mouths changed in"
-            : id === camAsset
-              ? "Camera of"
-              : "Reference";
-  const from = [...new Set([asked.start, asked.end, asked.drive?.asset, asked.clip?.asset, camAsset, ...(made.refs ?? [])].filter((id): id is string => !!id && !audioOnlyIds.has(id)))];
+    id === asked.fromDraft
+      ? "Finalized from"
+      : id === asked.start
+        ? "Starts from"
+        : id === asked.end
+          ? "Ends on"
+          : id === asked.drive?.asset
+            ? "Moves like"
+            : id === asked.clip?.asset
+              ? "Mouths changed in"
+              : id === camAsset
+                ? "Camera of"
+                : "Reference";
+  const from = [...new Set([asked.fromDraft, asked.start, asked.end, asked.drive?.asset, asked.clip?.asset, camAsset, ...(made.refs ?? [])].filter((id): id is string => !!id && !audioOnlyIds.has(id)))];
   const camBlockout = asked.camera && ("blockout" in asked.camera || "cut" in asked.camera) ? asked.camera : undefined;
   const told = asked.prompt ?? made.prompt;
   if (!from.length && !camBlockout && !audioRefs.length && !told) return null;

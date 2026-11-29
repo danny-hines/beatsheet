@@ -87,6 +87,8 @@ export function checkCut(p: Project): CheckIssue[] {
       else if (!a.transcript) add(`cast.${i}.heard.${j}`, `"${h.asset}" hasn't been transcribed`);
     });
     if (m.voiceSample && !ids.assets.has(m.voiceSample)) add(`cast.${i}.voiceSample`, `unknown asset "${m.voiceSample}"`);
+    if (m.scaleVideo && !ids.assets.has(m.scaleVideo)) add(`cast.${i}.scaleVideo`, `unknown asset "${m.scaleVideo}"`);
+    m.scaleVideos?.forEach((a, j) => ids.assets.has(a) || add(`cast.${i}.scaleVideos.${j}`, `unknown asset "${a}"`));
     dupes(`cast.${i}.variants`, m.variants ?? []);
     m.variants?.forEach((v) => castIds.add(`${m.id}/${v.id}`));
   });
@@ -111,7 +113,7 @@ export function checkCut(p: Project): CheckIssue[] {
   const anchor = (path: string, a: Anchor | undefined) => {
     if (!a) return;
     if ((a.kind === "line" || a.kind === "word") && !ids.lines.has(a.line)) add(path, `unknown line "${a.line}"`);
-    if ((a.kind === "shot" || a.kind === "moment") && !ids.shots.has(a.shot)) add(path, `unknown shot "${a.shot}"`);
+    if ((a.kind === "shot" || a.kind === "moment" || a.kind === "scene-event") && !ids.shots.has(a.shot)) add(path, `unknown shot "${a.shot}"`);
     if (a.kind === "section" && !ids.sections.has(a.section)) add(path, `unknown section "${a.section}"`);
     if (a.kind === "beat" && a.from && !ids.sections.has(a.from)) add(path, `unknown section "${a.from}"`);
     if (a.kind === "marker" && !ids.markers.has(a.marker)) add(path, `unknown marker "${a.marker}"`);
@@ -171,12 +173,19 @@ export function checkCut(p: Project): CheckIssue[] {
           for (const l of a.lines) if (!ids.lines.has(l)) add(`${path}.content.audioRefs.${j}.lines`, `unknown line "${l}"`);
         }
       });
+      c.videoRefs?.forEach((v, j) => {
+        if (!ids.assets.has(v.asset)) add(`${path}.content.videoRefs.${j}.asset`, `unknown asset "${v.asset}"`);
+        if ((v.kind === "cast-video" || v.kind === "prop-scale") && !castIds.has(v.cast)) add(`${path}.content.videoRefs.${j}.cast`, `no cast member "${v.cast}"`);
+      });
+      if (c.extend && !ids.assets.has(c.extend.asset)) add(`${path}.content.extend.asset`, `unknown asset "${c.extend.asset}"`);
     }
   });
   p.sfx?.forEach((c, i) => {
     if (!(SFX_SOUNDS as readonly string[]).includes(c.sound) && !ids.assets.has(c.sound)) add(`sfx.${i}.sound`, `"${c.sound}" is neither a built-in sound nor an asset`);
     formats(`sfx.${i}.only`, c.only);
     anchor(`sfx.${i}.at`, c.at);
+    anchor(`sfx.${i}.end`, c.end);
+    c.env?.forEach((pt, j) => anchor(`sfx.${i}.env.${j}.at`, pt.at));
   });
   if (p.look?.logo && !ids.assets.has(p.look.logo)) add("look.logo", `unknown asset "${p.look.logo}"`);
   p.markers?.forEach((m, i) => anchor(`markers.${i}.at`, m.at));

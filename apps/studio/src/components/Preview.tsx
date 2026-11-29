@@ -1,4 +1,4 @@
-import { formatTime, noteShots, subjectAt } from "@beatsheet/schema";
+import { formatTime, noteShots, subjectAt, type SceneEvent } from "@beatsheet/schema";
 import { BeatsheetVideo, metadataFor, placement, underlayFinder, type VideoProps } from "@beatsheet/video";
 import { Player, Thumbnail, type PlayerRef } from "@remotion/player";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -31,7 +31,33 @@ export function Preview({ at }: { at?: number }) {
   const drew = useRef(false);
 
   const codeVersion = useStore((s) => s.codeVersion);
-  const inputProps = useMemo<VideoProps>(() => ({ project, format: formatId, mediaBase: `/media/${projectId}`, quality: "proxy", codeVersion, solo, words }), [project, formatId, projectId, codeVersion, solo, words]);
+  const cutId = useStore((s) => s.cutId);
+  const [sceneEvents, setSceneEvents] = useState<Record<string, SceneEvent[]> | undefined>();
+  const codedKey = useMemo(
+    () =>
+      project.shots
+        .filter((s) => s.content.kind === "coded" && !s.content.component.startsWith("kit:"))
+        .map((s) => `${s.id}:${s.content.kind === "coded" ? s.content.component : ""}:${JSON.stringify(s.content.kind === "coded" ? s.content.props : undefined)}`)
+        .join("|"),
+    [project.shots],
+  );
+  useEffect(() => {
+    if (!codedKey) {
+      setSceneEvents(undefined);
+      return;
+    }
+    let live = true;
+    const q = new URLSearchParams({ ...(cutId ? { cut: cutId } : {}), format: formatId });
+    void fetch(`/api/projects/${projectId}/scene-events?${q}`)
+      .then((r) => (r.ok ? (r.json() as Promise<{ events?: Record<string, SceneEvent[]> }>) : undefined))
+      .then((j) => live && setSceneEvents(j?.events && Object.keys(j.events).length ? j.events : undefined))
+      .catch(() => {});
+    return () => void (live = false);
+  }, [projectId, cutId, formatId, codeVersion, codedKey]);
+  const inputProps = useMemo<VideoProps>(
+    () => ({ project, format: formatId, mediaBase: `/media/${projectId}`, quality: "proxy", codeVersion, solo, words, ...(sceneEvents ? { sceneEvents } : {}) }),
+    [project, formatId, projectId, codeVersion, solo, words, sceneEvents],
+  );
   const meta = useMemo(() => metadataFor(inputProps), [inputProps]);
 
   // If the composition throws, Remotion's player shows ⚠️ until it's made again. Show what went wrong instead, and

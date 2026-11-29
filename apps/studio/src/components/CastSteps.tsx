@@ -6,9 +6,9 @@
  * - Wardrobes: reusable headless front/back outfit turnarounds shared across characters and variants (clean vs tattered).
  */
 import type { MakeJob, SheetKind } from "@beatsheet/engine";
-import { characterIngredients, lookGiven, resolveWardrobe, type Asset, type CastLook, type CastMember, type HeadwearMode } from "@beatsheet/schema";
+import { characterIngredients, lookGiven, resolveWardrobe, type Asset, type CastLook, type CastMember, type HeadlessCutMode, type HeadwearMode } from "@beatsheet/schema";
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
-import { ASSET_DRAG, desktop, hideBroken, posterUrl } from "../lib";
+import { ASSET_DRAG, desktop, hideBroken, posterUrl, proxyUrl } from "../lib";
 import { actions, useProject } from "../store";
 import { madeWith, modelLabel } from "./Takes";
 import { PopMenu, TextField } from "./ui";
@@ -853,6 +853,24 @@ export function CharacterSteps({
           </select>
         </label>
         <label>
+          <span>Neckline cut <span className="dim">· outfit sheet</span></span>
+          <select
+            value={look.headlessCut ?? ""}
+            onChange={(e) => {
+              const v = e.target.value as HeadlessCutMode | "";
+              editLook((l) => {
+                if (v) l.headlessCut = v;
+                else delete l.headlessCut;
+              });
+            }}
+            aria-label="Outfit neckline cut mode"
+          >
+            {variant && <option value="">Inherit {plainLabel}&apos;s ({m.headlessCut ?? "hollow-collar"})</option>}
+            <option value="hollow-collar">Hollow collar (structured collars, jackets, shirts)</option>
+            <option value="neck-cut">Clean neck cut (open necklines, straps, sundresses)</option>
+          </select>
+        </label>
+        <label>
           {variant ? (
             <span>
               Outfit changes in this look <span className="dim">· only for this look&apos;s outfit sheet &amp; shots</span>
@@ -953,6 +971,8 @@ export function CharacterSteps({
           </>
         )}
       </Step>
+
+      <CharacterVoiceStep projectId={projectId} member={m} variant={variant} edit={edit} />
 
       <details className="cast-fold" open={hasLegacySheet && !hasDecoupledReady}>
         <summary>Combined sheet (legacy / manual){look.sheet ? " · chosen" : ""}</summary>
@@ -1251,6 +1271,24 @@ export function WardrobeSteps({
             {variant && <option value="">Inherit {plainLabel}&apos;s ({m.headwear ?? "none"})</option>}
             <option value="none">None — headless collarless outfit</option>
             <option value="ghost">Hat / hood / helmet / mask — ghost mannequin over empty void</option>
+          </select>
+        </label>
+        <label>
+          <span>Neckline cut</span>
+          <select
+            value={look.headlessCut ?? ""}
+            onChange={(e) => {
+              const v = e.target.value as HeadlessCutMode | "";
+              editLook((l) => {
+                if (v) l.headlessCut = v;
+                else delete l.headlessCut;
+              });
+            }}
+            aria-label="Wardrobe neckline cut mode"
+          >
+            {variant && <option value="">Inherit {plainLabel}&apos;s ({m.headlessCut ?? "hollow-collar"})</option>}
+            <option value="hollow-collar">Hollow collar (structured collars, jackets, shirts)</option>
+            <option value="neck-cut">Clean neck cut (open necklines, straps, sundresses)</option>
           </select>
         </label>
         <div {...dropOn("wardrobe")}>
@@ -1870,5 +1908,401 @@ export function Picture({
         </button>
       )}
     </span>
+  );
+}
+
+const PANGRAMS = {
+  en: "Please call Stella. Ask her to bring these things with her from the store: six spoons of fresh snow peas, five thick slabs of blue cheese, and maybe a snack for her brother Bob.",
+  ko: "다람쥐 헌 쳇바퀴에 타고파. 키스의 고유조건은 입술끼리 만나야 하고 특별한 기술은 필요치 않다.",
+} as const;
+
+type VoicePreviewItem = { generatedVoiceId: string; audioBase64: string; mediaType: string; duration?: number };
+
+/**
+ * Step 5 on human characters: Voice & Speaking Video Reference (`cast.voiceSheet`).
+ * - Guided 8s Phonetic Pangram Recorder (saves straight to `cast.voiceSample`)
+ * - ElevenLabs Design Voice (3 previews -> 1-click Save & Assign to `cast.voice`)
+ * - Make Speaking Video Reference (`voiceSheet` for Seedance 2.5 / MAGI-2 face+voice lock)
+ */
+function CharacterVoiceStep({
+  projectId,
+  member: m,
+  variant,
+  edit,
+}: {
+  projectId: string;
+  member: CastMember;
+  variant?: NonNullable<CastMember["variants"]>[number];
+  edit: (fn: (m: CastMember) => void) => void;
+}) {
+  const p = useProject();
+  const look = variant ?? m;
+  const castKey = variant ? `${m.id}/${variant.id}` : m.id;
+  const voiceSheet = look.voiceSheet ?? m.voiceSheet;
+  const voiceAssets = p.assets.filter((a) => ["audio", "voice", "video"].includes(a.kind));
+
+  // Guided pangram recorder
+  const [lang, setLang] = useState<"en" | "ko">("en");
+  const [recOpen, setRecOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recSec, setRecSec] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+
+  // ElevenLabs Design Voice
+  const [designOpen, setDesignOpen] = useState(false);
+  const [voiceDesc, setVoiceDesc] = useState(m.voiceProfile ?? "");
+  const [previews, setPreviews] = useState<VoicePreviewItem[]>([]);
+  const [designBusy, setDesignBusy] = useState(false);
+  const [savingVoice, setSavingVoice] = useState<string>("");
+
+  // Speaking Video Reference (voiceSheet)
+  const [personality, setPersonality] = useState<"neutral" | "cool" | "warm" | "bratty" | "timid" | "aggressive">("neutral");
+  const [sheetBusy, setSheetBusy] = useState(false);
+  const [said, setSaid] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      recorderRef.current?.stream.getTracks().forEach((tr) => tr.stop());
+    };
+  }, []);
+
+  const startRec = async () => {
+    setError("");
+    setSaid("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      chunksRef.current = [];
+      rec.ondataavailable = (ev) => ev.data.size > 0 && chunksRef.current.push(ev.data);
+      rec.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        if (timerRef.current !== null) window.clearInterval(timerRef.current);
+        timerRef.current = null;
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
+        void uploadRecording(blob);
+      };
+      recorderRef.current = rec;
+      rec.start();
+      setRecording(true);
+      setRecSec(0);
+      timerRef.current = window.setInterval(() => setRecSec((s) => s + 1), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Microphone access was denied");
+    }
+  };
+
+  const stopRec = () => {
+    setRecording(false);
+    recorderRef.current?.stop();
+  };
+
+  const uploadRecording = async (blob: Blob) => {
+    try {
+      const label = `${m.name || m.id} voice pangram`;
+      const url = `/api/projects/${projectId}/recordings?kind=voice&label=${encodeURIComponent(label)}&at=${Date.now()}`;
+      const res = await fetch(url, { method: "POST", headers: { "content-type": blob.type || "audio/webm" }, body: blob });
+      const job = (await res.json()) as { id?: string; error?: string };
+      if (!res.ok || !job.id) throw new Error(job.error ?? "Upload failed");
+      let assetId = "";
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 400));
+        const st = await fetch(`/api/jobs/${job.id}`).then((r) => r.json() as Promise<{ status: string; output?: string; error?: string }>);
+        if (st.status === "done" && st.output) {
+          assetId = st.output;
+          break;
+        }
+        if (st.status === "failed") throw new Error(st.error ?? "Processing recording failed");
+      }
+      if (assetId) {
+        await actions.reload();
+        edit((x) => void (x.voiceSample = assetId));
+        setSaid(`Saved voice sample (${assetId}) on @${m.id}.`);
+        setRecOpen(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const generatePreviews = async () => {
+    setError("");
+    setSaid("");
+    setDesignBusy(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/voice-design`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "preview", description: voiceDesc.trim() }),
+      });
+      const j = (await res.json()) as { previews?: VoicePreviewItem[]; error?: string };
+      if (!res.ok || !j.previews) throw new Error(j.error ?? `${res.status}`);
+      setPreviews(j.previews);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDesignBusy(false);
+    }
+  };
+
+  const saveVoice = async (generatedVoiceId: string, idx: number) => {
+    setError("");
+    setSaid("");
+    setSavingVoice(generatedVoiceId);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/voice-design`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "save",
+          generatedVoiceId,
+          name: `${m.name || m.id} (${p.id})`,
+          description: voiceDesc.trim(),
+          cast: m.id,
+        }),
+      });
+      const j = (await res.json()) as { voiceId?: string; name?: string; error?: string };
+      if (!res.ok) throw new Error(j.error ?? `${res.status}`);
+      await actions.reload();
+      setSaid(`Saved option ${idx + 1} as "${j.name}" (${j.voiceId}) and assigned to @${m.id}.`);
+      setDesignOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingVoice("");
+    }
+  };
+
+  const makeVoiceSheet = async () => {
+    setError("");
+    setSaid("");
+    setSheetBusy(true);
+    try {
+      await actions.flushSave();
+      const res = await fetch(`/api/projects/${projectId}/voice-sheet`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cast: castKey, language: lang, personality }),
+      });
+      const j = (await res.json()) as { jobs?: { id: string }[]; duration?: number; error?: string };
+      if (!res.ok) throw new Error(j.error ?? `${res.status}`);
+      await actions.reload();
+      setSaid(`Speaking reference started (${j.jobs?.map((x) => x.id).join(", ")}, ${j.duration ?? "?"}s). Watch Make → Queue.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSheetBusy(false);
+    }
+  };
+
+  return (
+    <Step n={5} done={!!voiceSheet} title="Voice & speaking reference" note="· face + voice lock for dialogue shots">
+      <div className="make-row small">
+        <label style={{ flex: 1 }}>
+          <span>Voice sample</span>
+          <select
+            value={m.voiceSample ?? ""}
+            onChange={(e) => {
+              const v = e.target.value;
+              edit((x) => {
+                if (v) x.voiceSample = v;
+                else delete x.voiceSample;
+              });
+            }}
+          >
+            <option value="">None yet (record 8s pangram or pick audio)</option>
+            {voiceAssets.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.label ?? a.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="link small" onClick={() => setRecOpen((v) => !v)}>
+          {recOpen ? "Hide recorder" : "Record 8s pangram…"}
+        </button>
+        <button type="button" className="link small" onClick={() => setDesignOpen((v) => !v)}>
+          {designOpen ? "Hide designer" : "Design voice…"}
+        </button>
+      </div>
+      {m.voice && <p className="dim small">Assigned voice: <span className="mono">{m.voice}</span></p>}
+
+      {recOpen && (
+        <div className="restore-form">
+          <div className="make-row small">
+            <strong>Guided 8s phonetic pangram</strong>
+            <span className="spacer" />
+            <div className="segmented small">
+              <button type="button" className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>
+                EN
+              </button>
+              <button type="button" className={lang === "ko" ? "on" : ""} onClick={() => setLang("ko")}>
+                KO
+              </button>
+            </div>
+          </div>
+          <p className="small" style={{ padding: "8px 10px", background: "var(--surface-2, rgba(255,255,255,0.04))", borderRadius: 6, lineHeight: 1.5 }}>
+            “{PANGRAMS[lang]}”
+          </p>
+          <div className="make-row small">
+            {!recording ? (
+              <button type="button" className="primary" onClick={() => void startRec()}>
+                Start mic recording
+              </button>
+            ) : (
+              <button type="button" className="danger" onClick={stopRec}>
+                Stop &amp; save ({recSec}s)
+              </button>
+            )}
+            <span className="dim">Read clearly in a quiet room (~8–10s).</span>
+          </div>
+        </div>
+      )}
+
+      {designOpen && (
+        <div className="restore-form">
+          <label className="small">
+            Describe the voice (register, texture, pace, accent, room tone — 20+ chars)
+            <input
+              type="text"
+              value={voiceDesc}
+              onChange={(e) => setVoiceDesc(e.target.value)}
+              placeholder="Warm gravelly 35-year-old woman, calm dry cadence, slight Pacific Northwest accent, recorded close in a quiet room"
+            />
+          </label>
+          <div className="make-row small">
+            <button type="button" className="primary" disabled={designBusy || voiceDesc.trim().length < 20} onClick={() => void generatePreviews()}>
+              {designBusy ? "Designing 3 voices…" : "Preview 3 voices (ElevenLabs)"}
+            </button>
+          </div>
+          {previews.length > 0 && (
+            <ul className="plain small">
+              {previews.map((pr, idx) => (
+                <li key={pr.generatedVoiceId} className="make-row" style={{ gap: 8, marginTop: 6 }}>
+                  <audio controls src={`data:${pr.mediaType};base64,${pr.audioBase64}`} style={{ height: 28, flex: 1 }} />
+                  <button
+                    type="button"
+                    className="primary small"
+                    disabled={!!savingVoice}
+                    onClick={() => void saveVoice(pr.generatedVoiceId, idx)}
+                  >
+                    {savingVoice === pr.generatedVoiceId ? "Saving…" : `Save & assign #${idx + 1}`}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {voiceSheet && (
+        <div style={{ margin: "6px 0" }}>
+          <video controls src={proxyUrl(projectId, voiceSheet)} style={{ width: "100%", maxHeight: 160, borderRadius: 6, background: "#000" }} />
+          <p className="dim small">Chosen speaking ref: <span className="mono">{voiceSheet}</span></p>
+        </div>
+      )}
+
+      <div className="make-row small">
+        <select value={personality} onChange={(e) => setPersonality(e.target.value as typeof personality)} aria-label="Speaking personality">
+          <option value="neutral">Neutral delivery</option>
+          <option value="cool">Cool / dry</option>
+          <option value="warm">Warm / smiling</option>
+          <option value="bratty">Playful / sharp</option>
+          <option value="timid">Soft / hesitant</option>
+          <option value="aggressive">Intense / sharp</option>
+        </select>
+        <button
+          type="button"
+          className={!voiceSheet && (m.voiceSample || m.voice) ? "primary" : ""}
+          disabled={sheetBusy || (!m.voiceSample && !m.voice)}
+          onClick={() => void makeVoiceSheet()}
+          title="Generates a two-panel 5–15s speaking reference video locking both face-in-motion and voice timbre"
+        >
+          {sheetBusy ? "Starting…" : voiceSheet ? "Make another speaking ref" : "Make speaking video ref"}
+        </button>
+      </div>
+      {said && <p className="small good">{said}</p>}
+      {error && <p className="warn small">{error}</p>}
+    </Step>
+  );
+}
+
+/** Prop scale metadata (`realSize`) and 1-click silent two-panel scale reference video (`scaleVideo`). */
+export function PropScalePanel({
+  projectId,
+  member: m,
+  edit,
+}: {
+  projectId: string;
+  member: CastMember;
+  edit: (fn: (m: CastMember) => void) => void;
+}) {
+  const p = useProject();
+  const carriers = (p.cast ?? []).filter((x) => x.kind === "character" && !x.nonHuman);
+  const [carrier, setCarrier] = useState(carriers[0]?.id ?? "");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState("");
+  const [error, setError] = useState("");
+
+  const go = async () => {
+    setError("");
+    setSaid("");
+    setBusy(true);
+    try {
+      await actions.flushSave();
+      const res = await fetch(`/api/projects/${projectId}/prop-scale`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prop: m.id, ...(carrier ? { carrier } : {}), ...(m.realSize ? { realSize: m.realSize } : {}) }),
+      });
+      const j = (await res.json()) as { jobs?: { id: string }[]; error?: string };
+      if (!res.ok) throw new Error(j.error ?? `${res.status}`);
+      await actions.reload();
+      setSaid(`Prop scale video started (${j.jobs?.map((x) => x.id).join(", ")}). Watch Make → Queue.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="change-clip" style={{ marginTop: 10 }}>
+      <h4>
+        Real-world scale <span className="dim small">keeps prop size locked in motion</span>
+      </h4>
+      <label className="small">
+        Dimensions &amp; body-part ratio
+        <TextField
+          value={m.realSize ?? ""}
+          placeholder="60cm long, fits from wrist to elbow, 1.2kg"
+          onCommit={(v) => edit((x) => void (v.trim() ? (x.realSize = v.trim()) : delete x.realSize))}
+        />
+      </label>
+      {m.scaleVideo && (
+        <div style={{ margin: "6px 0" }}>
+          <video controls src={proxyUrl(projectId, m.scaleVideo)} style={{ width: "100%", maxHeight: 150, borderRadius: 6, background: "#000" }} />
+        </div>
+      )}
+      <div className="make-row small">
+        {carriers.length > 0 && (
+          <select value={carrier} onChange={(e) => setCarrier(e.target.value)} aria-label="Held by character">
+            {carriers.map((c) => (
+              <option key={c.id} value={c.id}>
+                Held by {c.name || c.id}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="button" disabled={busy} onClick={() => void go()}>
+          {busy ? "Starting…" : m.scaleVideo ? "Remake prop scale video" : "Make prop scale video"}
+        </button>
+      </div>
+      {said && <p className="small good">{said}</p>}
+      {error && <p className="warn small">{error}</p>}
+    </div>
   );
 }

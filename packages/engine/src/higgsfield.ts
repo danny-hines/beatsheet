@@ -22,7 +22,7 @@
  */
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
-import { audioLine, cameraLine, FalError, whole, type FalAsk, type FalRequest } from "./fal.ts";
+import { allVideoUrls, audioLine, cameraLine, FalError, videoRefLines, whole, type FalAsk, type FalRequest } from "./fal.ts";
 
 const API = process.env.BEATSHEET_HIGGSFIELD ?? "https://api.higgsfield.ai";
 
@@ -127,7 +127,7 @@ export async function higgsfieldSubmit(key: string, ask: HiggsfieldAsk, once: st
   return { id: r.request_id, status, response: status, cancel };
 }
 
-export type HiggsfieldStatus = { state: "queued" } | { state: "running" } | { state: "done"; error?: string; url?: string };
+export type HiggsfieldStatus = { state: "queued" } | { state: "running" } | { state: "done"; error?: string; url?: string; expiresAt?: string };
 
 /** Where a job is, and once it's done what it made. One that failed, was turned down or was cancelled cost nothing. */
 export async function higgsfieldStatus(key: string, req: FalRequest): Promise<HiggsfieldStatus> {
@@ -136,7 +136,8 @@ export async function higgsfieldStatus(key: string, req: FalRequest): Promise<Hi
   if (r.status === "in_progress") return { state: "running" };
   if (r.status === "completed") {
     const url = (r.video as { url?: unknown } | undefined)?.url ?? (r.images as { url?: unknown }[] | undefined)?.[0]?.url;
-    return { state: "done", url: typeof url === "string" ? url : undefined };
+    const expiresAt = typeof r.expires_at === "string" && r.expires_at ? r.expires_at : undefined;
+    return { state: "done", url: typeof url === "string" ? url : undefined, ...(expiresAt ? { expiresAt } : {}) };
   }
   if (r.status === "nsfw") return { state: "done", error: "Higgsfield's moderation turned this down (what it was asked or given, or what it made). Nothing is charged for it." };
   if (r.status === "failed") return { state: "done", error: typeof r.error === "string" && r.error ? `Higgsfield says it failed: ${r.error}` : "Higgsfield says it failed" };
@@ -199,28 +200,37 @@ export function higgsfieldInput(shape: string, model: string, ask: FalAsk): Higg
         };
         if (fromPicture) return { prompt: ask.prompt, image_url: ask.start, ...(ask.end ? { end_image_url: ask.end } : {}), ...base };
         if (!fromReferences) return { prompt: ask.prompt, ...base };
+        const vids = allVideoUrls(ask);
+        const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
         return {
-          prompt: `${ask.prompt}${shown}${cameraLine(ask.camera, "The reference video")}${audio}`,
+          prompt: `${ask.prompt}${shown}${cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video")}${vidNotes}${audio}`,
           ...base,
           ...(ask.muteAudio ? { generate_audio: false } : {}),
           ...(pictures.length ? { image_urls: pictures } : {}),
-          ...(ask.camera ? { video_urls: [ask.camera.url] } : {}),
+          ...(vids.length ? { video_urls: vids } : {}),
           ...audioUrls,
         };
       }
       case "seedance-2.5": {
-        // Seedance 2.5: roughs at 480p, finals at 1080p, 4 to 30 seconds, with its own sound (on unless turned off). A
-        // clip whose camera it keeps goes as a reference video beside the pictures, at the dearer rate; the clip's own
-        // seconds aren't billed.
-        const size = { duration: whole(ask.seconds), resolution: final ? "1080p" : "480p" };
+        // Finalizing a draft hits `bytedance/seedance-2.5/finalize-draft` (additionalProperties: false): only `draft_id`
+        // (the completed draft's `request_id`, valid for 7 days) and `resolution: "1080p"`.
+        if (ask.draftId) {
+          return { draft_id: ask.draftId, resolution: "1080p" };
+        }
+        // Seedance 2.5: roughs run in draft mode (`draft: true`, 480p MP4, finalizable within 7 days by `request_id`),
+        // finals at 1080p, 4 to 30 seconds, with its own sound (on unless turned off). A clip whose camera it keeps goes
+        // as a reference video beside the pictures, at the dearer rate; the clip's own seconds aren't billed.
+        const size = { duration: whole(ask.seconds), resolution: final ? "1080p" : "480p", ...(!final ? { draft: true } : {}) };
         if (fromPicture) return { prompt: ask.prompt, image_url: ask.start, ...(ask.end ? { end_image_url: ask.end } : {}), ...size };
         if (!fromReferences) return { prompt: ask.prompt, ...size, ...shaped };
+        const vids = allVideoUrls(ask);
+        const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
         return {
-          prompt: `${ask.prompt}${shown}${cameraLine(ask.camera, "The reference video")}${audio}`,
+          prompt: `${ask.prompt}${shown}${cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video")}${vidNotes}${audio}`,
           ...size,
           ...shaped,
           ...(pictures.length ? { image_urls: pictures } : {}),
-          ...(ask.camera ? { video_urls: [ask.camera.url] } : {}),
+          ...(vids.length ? { video_urls: vids } : {}),
           ...audioUrls,
         };
       }
@@ -231,13 +241,15 @@ export function higgsfieldInput(shape: string, model: string, ask: FalAsk): Higg
         if (fromReferences) {
           const refPics = ask.refs ?? [];
           const refShown = refPics.length && !hasExplicitRoles ? ` ${refPics.length === 1 ? "The reference picture shows" : `The ${refPics.length} reference pictures show`} who and what is in it.` : "";
+          const vids = allVideoUrls(ask);
+          const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
           return {
-            prompt: `${ask.prompt}${refShown}${cameraLine(ask.camera, "The reference video")}`,
+            prompt: `${ask.prompt}${refShown}${cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video")}${vidNotes}`,
             ...base,
             ...(ask.start ? { image_url: ask.start } : shaped),
             ...(ask.end ? { end_image_url: ask.end } : {}),
             ...(refPics.length ? { image_urls: refPics } : {}),
-            ...(ask.camera ? { video_urls: [ask.camera.url] } : {}),
+            ...(vids.length ? { video_urls: vids } : {}),
           };
         }
         return {

@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
-import { cameraLine, FalError, type FalAsk, type FalRequest } from "./fal.ts";
+import { allVideoUrls, cameraLine, FalError, videoRefLines, type FalAsk, type FalRequest } from "./fal.ts";
 
 const API = process.env.BEATSHEET_TEIN ?? "https://api.tein.ai/v1";
 
@@ -75,20 +75,30 @@ const whole = (seconds: number | undefined) => Math.ceil((seconds ?? 5) - 1e-6);
 export function teinInput(shape: string, model: string, ask: FalAsk): Record<string, unknown> {
   switch (shape) {
     case "seedance-2.5": {
-      // Seedance 2.5: roughs at 480p, finals at 1080p, whole seconds, with its own sound. A start frame (and an end
-      // frame) can't be mixed with references there, and the board a take starts from already shows who's in it, so
-      // references go only when there's no start frame. From a picture the clip keeps the picture's shape, and Tein
-      // takes no other ratio then. Faces are kept (pass_faces) and Creative mode is off, both by leaving them unsaid.
+      // Finalizing a draft reuses the draft's prompt, references, duration, ratio, audio and task; re-sending any of
+      // those returns HTTP 422 ("finalize reuses the draft's settings"). Only `model`, `finalize` and `resolution` go.
+      if (ask.draftId) {
+        return { model, finalize: ask.draftId, resolution: "1080p" };
+      }
+      // Seedance 2.5: roughs run in draft mode (480p, `draft: true`, finalizable within 7 days by job id at 3% off),
+      // finals at 1080p, whole seconds, with its own sound. A start frame (and an end frame) can't be mixed with
+      // references there, and the board a take starts from already shows who's in it, so references go only when
+      // there's no start frame. From a picture the clip keeps the picture's shape, and Tein takes no other ratio then.
+      // Faces are kept (pass_faces) and Creative mode is off, both by leaving them unsaid.
+      const draft = ask.quality !== "final";
       const refs = ask.start ? undefined : ask.refs;
       const hasExplicitRoles = /Reference pictures, in order:\s*Image \d+ is\b/.test(ask.prompt);
       const shown = refs?.length && !hasExplicitRoles ? ` ${refs.length === 1 ? "The reference picture shows" : `The ${refs.length} reference pictures show`} who and what is in it.` : "";
-      const followed = cameraLine(ask.camera, "The reference video");
+      const followed = cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video");
+      const vids = allVideoUrls(ask);
+      const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
       return {
         model,
-        prompt: `${ask.prompt}${shown}${followed}`,
-        ...(ask.camera ? { reference_video: [ask.camera.url] } : {}),
+        prompt: `${ask.prompt}${shown}${followed}${vidNotes}`,
+        ...(vids.length ? { reference_video: vids } : {}),
         duration: whole(ask.seconds),
-        resolution: ask.quality === "final" ? "1080p" : "480p",
+        resolution: draft ? "480p" : "1080p",
+        ...(draft ? { draft: true } : {}),
         ratio: ask.start ? "adaptive" : (ask.aspect ?? "adaptive"),
         ...(ask.start ? { first_frame: ask.start } : {}),
         ...(ask.start && ask.end ? { last_frame: ask.end } : {}),

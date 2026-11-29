@@ -26,3 +26,21 @@ export { rubberbandStatus, type RubberbandStatus } from "./audio.ts";
 export { visionPrepReady, visionPrepStatus, type VisionPrepStatus } from "./visiontools.ts";
 export type { SwapMode, SwapOpts } from "./swap.ts";
 export type { PerformOpts, TrackFaceOpts } from "./perform.ts";
+export { reangleClip, reanglePlan, type ReangleOpts } from "./reangle.ts";
+export {
+  buildTaggedPangram,
+  makePropScaleVideo,
+  makeVoiceSheet,
+  PERSONALITY_CUES,
+  PHONETIC_PANGRAMS,
+  voiceSheetPrompt,
+  type MakePropScaleOpts,
+  type MakeVoiceSheetOpts,
+  type VoicePersonality,
+  type VoiceSheetLang,
+} from "./voicesheet.ts";
+export { extractLook, type ExtractLookOpts, type ExtractLookResult } from "./look.ts";
+export { designVoicePreviews, saveDesignedVoice, stripAudioTags, type DesignedVoicePreview } from "./voices.ts";
+export { computeAudioMarkers, wrapAudioAsBlackVideo } from "./audio.ts";
+export { sceneEventsForProject } from "./scenes.ts";
+export { timelineMusicBrief } from "./generate.ts";

@@ -20,7 +20,7 @@
  */
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
-import { audioLine, cameraLine, FalError, whole, type FalAsk, type FalRequest } from "./fal.ts";
+import { allVideoUrls, audioLine, cameraLine, FalError, videoRefLines, whole, type FalAsk, type FalRequest } from "./fal.ts";
 
 const API = process.env.BEATSHEET_RUNWAY ?? "https://api.dev.runwayml.com/v1";
 /** The version of the API every request names; Runway has had the one since it opened. */
@@ -149,27 +149,40 @@ export function runwayInput(shape: string, model: string, ask: FalAsk): RunwayAs
     body: { model, promptText: ask.prompt, ratio: sized(shape, ask), ...(ask.refs?.length ? { referenceImages: ask.refs.map((uri) => ({ uri })) } : {}), ...body },
   });
   switch (shape) {
-    case "seedance2_5":
-      // Seedance 2.5: roughs at 480p, finals at 1080p, whole seconds, with its own sound (on unless turned off). A
-      // clip whose camera it keeps goes as a reference video, beside the reference pictures and reference audio.
+    case "seedance2_5": {
+      // Enhancing a completed draft to 1080p always hits `POST /v1/text_to_video` with ONLY `model` and `draftTaskId`;
+      // Runway rejects any other generation field alongside `draftTaskId` (valid for 7 days).
+      if (ask.draftId) {
+        return { path: "text_to_video", body: { model, draftTaskId: ask.draftId } };
+      }
+      // Seedance 2.5: roughs run in draft mode (`draft: true`, 480p MP4, enhanceable to 1080p within 7 days by task id),
+      // finals at 1080p, whole seconds, with its own sound (on unless turned off). A clip whose camera it keeps goes as
+      // a reference video, beside the reference pictures and reference audio.
+      const vids = allVideoUrls(ask);
+      const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
       return video({
-        promptText: `${ask.prompt}${shown}${cameraLine(ask.camera, "The reference video")}${audio}`,
+        promptText: `${ask.prompt}${shown}${cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video")}${vidNotes}${audio}`,
         ratio: sized(shape, ask),
         duration: whole(ask.seconds),
+        ...(!final ? { draft: true } : {}),
         ...references,
-        ...(ask.camera ? { referenceVideos: [{ type: "video", uri: ask.camera.url }] } : {}),
+        ...(vids.length ? { referenceVideos: vids.map((uri) => ({ type: "video", uri })) } : {}),
         ...referenceAudio,
       });
-    case "kling_4":
+    }
+    case "kling_4": {
       // Kling 4.0: roughs at 720p, finals at 1080p, whole seconds, always with its own sound. Accepts references (up to
       // 10 images total including start/end frames) and referenceVideos on both text_to_video and image_to_video.
+      const vids = allVideoUrls(ask);
+      const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
       return video({
-        promptText: `${ask.prompt}${shown}${cameraLine(ask.camera, "The reference video")}`,
+        promptText: `${ask.prompt}${shown}${cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video")}${vidNotes}`,
         ratio: ask.start ? (final ? "auto_1080p" : "auto_720p") : sized(shape, ask),
         duration: whole(ask.seconds),
         ...references,
-        ...(ask.camera ? { referenceVideos: [{ type: "video", uri: ask.camera.url }] } : {}),
+        ...(vids.length ? { referenceVideos: vids.map((uri) => ({ type: "video", uri })) } : {}),
       });
+    }
     case "kling2.5_turbo_pro":
       // Kling 2.5 Turbo Pro: 5 or 10 seconds. From a picture it keeps the picture's shape and takes no size.
       return video({ promptText: ask.prompt, duration: whole(ask.seconds), ...(ask.start ? {} : { ratio: sized(shape, ask) }) });

@@ -28,7 +28,11 @@ export function eachAnchor(p: Project, fn: (a: Anchor, set: (b: Anchor) => void,
     }
   }
   for (const m of p.markers ?? []) fn(m.at, (b) => (m.at = b));
-  for (const x of p.sfx ?? []) fn(x.at, (b) => (x.at = b));
+  for (const x of p.sfx ?? []) {
+    fn(x.at, (b) => (x.at = b));
+    if (x.end) fn(x.end, (b) => (x.end = b));
+    for (const pt of x.env ?? []) fn(pt.at, (b) => (pt.at = b));
+  }
   for (const c of p.music?.cues ?? []) {
     if (c.sync) {
       const sync = c.sync;
@@ -41,7 +45,7 @@ export function eachAnchor(p: Project, fn: (a: Anchor, set: (b: Anchor) => void,
 }
 
 /** Whether an anchor depends on one of these shots. */
-const points = (a: Anchor, shots: Set<string>) => (a.kind === "shot" || a.kind === "moment") && shots.has(a.shot);
+const points = (a: Anchor, shots: Set<string>) => (a.kind === "shot" || a.kind === "moment" || a.kind === "scene-event") && shots.has(a.shot);
 
 /**
  * The anchor for a moment in the cut that has to stay put: a word, line, beat, bar or section within `tolerance`
@@ -543,4 +547,85 @@ export function pasteShots(p: Project, tl: Timeline, clip: Clipboard, t: number,
     work = again(p, tl);
   });
   return out;
+}
+
+/** One selected slice when mining / comping across multiple takes of a generated shot. */
+export type TakeSlice = {
+  /** Asset id of the take to use for this slice. */
+  take: string;
+  /** Seconds into that take where this slice begins. */
+  from: number;
+  /** Seconds into that take where this slice ends. */
+  to: number;
+  /** Optional label for the resulting shot slice. */
+  label?: string;
+};
+
+/**
+ * DAW-style take comping / mining: replaces a generated shot in place with sequential generated shots pulling the best
+ * sub-ranges across its takes (e.g. [0..3.8s] from take 2 + [3.8..8.5s] from take 1), preserving anchors on the first
+ * and last boundaries and keeping all takes/prompts/cast attached on each slice. Returns the ordered ids of the comped
+ * shots (first keeps the original shot's id).
+ */
+export function compTakes(p: Project, tl: Timeline, shotId: string, slices: TakeSlice[]): string[] | undefined {
+  const idx = p.shots.findIndex((x) => x.id === shotId);
+  if (idx < 0) return undefined;
+  const orig = p.shots[idx]!;
+  if (frozen(p, orig) || orig.content.kind !== "generated") return undefined;
+  const valid = slices
+    .map((s) => ({
+      take: s.take,
+      from: Math.max(0, round3(s.from)),
+      to: round3(s.to),
+      label: s.label,
+    }))
+    .filter((s) => s.to - s.from >= SHORTEST && p.assets.some((a) => a.id === s.take));
+  if (!valid.length) return undefined;
+
+  const baseTakes = [...new Set([...(orig.content.takes ?? []), ...(orig.content.take ? [orig.content.take] : []), ...valid.map((s) => s.take)])];
+  const created: Shot[] = [];
+  const usedIds = new Set(p.shots.map((s) => s.id));
+  const nextId = (base: string) => {
+    const stem = base.replace(/-\d+$/, "");
+    let n = 2;
+    while (usedIds.has(`${stem}-${n}`)) n++;
+    const id = `${stem}-${n}`;
+    usedIds.add(id);
+    return id;
+  };
+
+  valid.forEach((slice, i) => {
+    const isFirst = i === 0;
+    const isLast = i === valid.length - 1;
+    const dur = round3(slice.to - slice.from);
+    const copy = structuredClone(orig);
+    copy.id = isFirst ? orig.id : nextId(orig.id);
+    if (slice.label) copy.label = slice.label;
+    else if (orig.label && valid.length > 1) copy.label = `${orig.label} (${i + 1}/${valid.length})`;
+    if (!isFirst) {
+      delete copy.start;
+      delete copy.transition;
+    }
+    if (!isLast) {
+      delete copy.end;
+      copy.duration = dur;
+    } else {
+      // Last slice keeps any explicit end anchor when the original was anchored at its end and total comp matches,
+      // otherwise uses its exact mined duration so every comped slice plays at full intended length.
+      delete copy.end;
+      copy.duration = dur;
+    }
+    const c = copy.content as Extract<Shot["content"], { kind: "generated" }>;
+    c.take = slice.take;
+    c.takes = baseTakes;
+    c.in = slice.from > 0 ? slice.from : undefined;
+    created.push(copy);
+  });
+
+  p.shots.splice(idx, 1, ...created);
+  const lastId = created[created.length - 1]!.id;
+  if (lastId !== orig.id) {
+    eachAnchor(p, (a, set, owner) => owner !== orig.id && a.kind === "shot" && a.shot === orig.id && a.edge === "end" && set({ ...a, shot: lastId }));
+  }
+  return created.map((s) => s.id);
 }

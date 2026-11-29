@@ -38,11 +38,14 @@ The kit (`kit:…`) is for quick utility shots (a simple stat, a quote, a phone 
 
 ## Designing one scene
 
-1. **The one idea,** in a sentence: what should someone understand or feel here?
-2. **Three ways to show it,** in words. Pick the most specific to this project: the one that couldn't be in anyone else's video.
-3. **Build it** in the design system: background, picture, a few words of type, then the details.
-4. **Look at it** with `frame` at four moments: before anything lands, mid-move, just settled, and the last frame.
-5. **Critique it** against the checklist below, as a design lead would before a client sees it, and fix the weakest thing. Do this at least once for every hero scene: the first version is never the best one.
+Read [pitfalls.md](pitfalls.md) before coding a SaaS/product/brand motion sequence: it covers **Shape-Morph transitions** over cross-dissolves, monotonic camera curves, "fast then slow for longer", zero end-card drift + visible-bbox logo centering, restrained SaaS typography, envelope-aligned SFX, and common rendering pitfalls.
+
+1. **Design backwards from the ending:** lock the final brand/CTA end card first (completely still for the last 1.0–1.5s, centered by visible ink bbox), then design the hook and middle beats so everything builds inevitably toward it.
+2. **Numbered storyboard gate (in `BEATS.md`):** before writing complex TSX, sketch a compact table (`# | Anchor | VO / Text | Visual & Motion | → Transition into Next`) so transitions are planned rather than patched with cross-dissolves.
+3. **The one idea,** in a sentence: what should someone understand or feel here? Think of three ways to show it and pick the one that could belong *only* to this project.
+4. **Build it** in the design system: background, picture, a few words of type, then details. Export pure **`events(props, duration, ctx)`** returning `{ name, t }[]` derived from your scene's exact timing constants so `/sfx` cues can bind via `{ "kind": "scene-event", "shot": "<id>", "event": "<name>" }` (never break sync when re-timing!).
+5. **Look at it** with `frame` at four moments: before anything lands, mid-move, just settled, and the last frame.
+6. **Critique it** against the checklist below and the Above-Board check in [pitfalls.md](pitfalls.md), and fix the weakest thing at least once for every hero scene.
 
 ## What good looks like
 
@@ -103,7 +106,8 @@ import { useScene, useLook, prog, springAt, shakeAt, ease, rand, /* pieces: */ P
 - **One idea per scene,** with a few words of type, big. The narration says the rest.
 - **Layer it:** a background, then the picture, then type, then labels and details, each in the design system. Overlays on a track above footage (the motif, a frame, a label) tie footage and scenes together.
 - **Mark chapters** with a change the design system defines (the background shifts, the highlight changes), the same way every time.
-- **When a moment earns a hit,** give it weight once: the movement, a sound cue (`/sfx`) on the same frame, and maybe a flash. Then let the next shots breathe.
+- **When a moment earns a hit,** give it weight once: the movement, an envelope-aligned sound cue (`/sfx` with `align: "peak"` on whooshes, `align: "end"` on `riser`/`suction`, `pitch` variation across staggered clicks, bound to `scene-event` anchors exported from `events()`), and maybe a flash. Then let the next shots breathe.
+- **Shape-morph transitions & monotonic motion:** prefer carrying a hero shape across a cut (8% anticipation squash → expand into incoming background → 93%→100% settle) over generic cross-dissolves; keep camera curves monotonic (no unintended overshoot/reversals) and cover ~80% of hero travel fast, then drift slowly for the rest of the beat. See [pitfalls.md](pitfalls.md) for canvas shadow scaling, ≥2.5u grid lines, 24fps posterisation, and vector-overlay cursors.
 - **Use what's real.**
   - `import_file` the product's CAD (STL, GLB) for an exploded view;
   - `capture_page` the site for a phone, scrolling with `fullPage`;

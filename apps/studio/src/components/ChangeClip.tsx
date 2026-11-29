@@ -3,7 +3,7 @@
  * extracted from any reference film still). Results land as clip versions keeping the original sound, subjects and
  * timing.
  */
-import { formatTime, RELIGHT_CATEGORIES, RELIGHT_PRESETS, type Asset, type Choices, type RelightCategory } from "@beatsheet/schema";
+import { formatTime, RELIGHT_CATEGORIES, RELIGHT_PRESETS, type Asset, type Choices, type ReangleBeat, type RelightCategory } from "@beatsheet/schema";
 import { useEffect, useState } from "react";
 import { runJob } from "../lib";
 import { actions, useProject, useStore } from "../store";
@@ -663,6 +663,310 @@ export function PerformClip({ a, t }: { a: Asset; t: number }) {
           <div className="make-row">
             <button className="primary" disabled={busy || !auto || (plan && !plan.visionReady)} onClick={() => void go()}>
               {busy ? "Rendering clay mask…" : auto ? `Transfer · ${auto.label}${auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}` : "Transfer (connect Tein or fal)"}
+            </button>
+            <button className="link small" onClick={() => setOpen(false)}>
+              Close
+            </button>
+          </div>
+          {said && <p className="small good">{said}</p>}
+          {error && <p className="warn small">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Infinite Camera Angles: generate new camera coverage of a clip and auto-register it as a synced multicam angle. */
+export function ReangleClip({ a, t }: { a: Asset; t: number }) {
+  const projectId = useStore((s) => s.projectId)!;
+  const cutId = useStore((s) => s.cutId);
+  const p = useProject();
+  const duration = a.duration ?? 0;
+  const [open, setOpen] = useState(false);
+  const [range, setRange] = useState<[number, number]>([0, Math.min(duration, 10)]);
+  const [angles, setAngles] = useState<ReangleBeat[]>([
+    { at: 0, to: Math.min(duration, 5), shot: "Low-angle 24mm tracking close beside the subject" },
+  ]);
+  const [prompt, setPrompt] = useState("");
+  const [quality, setQuality] = useState<"rough" | "final">("rough");
+  const [pad, setPad] = useState(true);
+  const [registerAsAngle, setRegisterAsAngle] = useState(true);
+  const [plan, setPlan] = useState<{ choices: Choices; seconds: number }>();
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const end = Math.min(duration, 10);
+    setRange([0, end]);
+    setAngles([{ at: 0, to: Math.max(1, Math.round(end * 10) / 10), shot: "Low-angle 24mm tracking close beside the subject" }]);
+  }, [a.id, duration]);
+
+  const siblingAngles = a.angle
+    ? p.assets.filter((x) => x.id !== a.id && x.angle?.group === a.angle?.group)
+    : [];
+
+  useEffect(() => {
+    if (!open) return;
+    const valid = angles.filter((b) => b.shot.trim() && (b.to === undefined || b.to > b.at));
+    if (!valid.length) return;
+    let live = true;
+    void fetch(`/api/projects/${projectId}/reangle`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        asset: a.id,
+        cut: cutId,
+        from: range[0],
+        to: range[1],
+        angles: valid,
+        prompt: prompt.trim() || undefined,
+        quality,
+        paddingSeconds: pad ? 1 : 0,
+        estimate: true,
+      }),
+    })
+      .then((r) => (r.ok ? (r.json() as Promise<{ choices: Choices; seconds: number }>) : undefined))
+      .then((x) => live && setPlan(x))
+      .catch(() => {});
+    return () => void (live = false);
+  }, [open, projectId, cutId, a.id, range, angles, prompt, quality, pad]);
+
+  const auto = plan?.choices.auto;
+
+  const updateBeat = (i: number, patch: Partial<ReangleBeat>) =>
+    setAngles((prev) => prev.map((b, idx) => (idx === i ? { ...b, ...patch } : b)));
+
+  const addBeat = () => {
+    const lastEnd = angles.at(-1)?.to ?? 0;
+    const span = Math.max(1, Math.round((range[1] - range[0]) * 10) / 10);
+    const nextStart = Math.min(span, lastEnd);
+    const nextEnd = Math.min(span, Math.max(nextStart + 2, span));
+    setAngles((prev) => [...prev, { at: nextStart, to: nextEnd, shot: "Tight 85mm over-shoulder reverse close-up" }]);
+  };
+
+  const go = async () => {
+    setError("");
+    setSaid("");
+    const valid = angles.filter((b) => b.shot.trim() && (b.to === undefined || b.to > b.at));
+    if (!valid.length) return setError("Add at least one angle beat with a shot description.");
+    setBusy(true);
+    try {
+      await actions.flushSave();
+      const res = await fetch(`/api/projects/${projectId}/reangle`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          asset: a.id,
+          cut: cutId,
+          from: range[0],
+          to: range[1],
+          angles: valid,
+          prompt: prompt.trim() || undefined,
+          quality,
+          paddingSeconds: pad ? 1 : 0,
+          registerAsAngle,
+        }),
+      });
+      const j = (await res.json()) as { jobs?: { id: string }[]; angleGroup?: string; seconds?: number; error?: string };
+      if (!res.ok) throw new Error(j.error ?? `${res.status}`);
+      await actions.reload();
+      setSaid(
+        `New angle coverage started (${j.jobs?.map((x) => x.id).join(", ")}, ${j.seconds ?? "?"}s)${j.angleGroup ? ` · auto-synced to multicam group "${j.angleGroup}"` : ""}. Watch Make → Queue.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="change-clip">
+      <h4>
+        New angles <span className="dim small">infinite camera coverage · multicam</span>
+      </h4>
+      {siblingAngles.length > 0 && (
+        <ul className="plain small">
+          {siblingAngles.map((v) => (
+            <li key={v.id} className="make-row">
+              <button className="link small" onClick={() => actions.select({ kind: "asset", id: v.id })}>
+                {v.label ?? v.id}
+              </button>
+              <span className="dim">angle · {v.angle?.group}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!open ? (
+        <button className="link small" onClick={() => setOpen(true)}>
+          {siblingAngles.length ? "Generate another camera angle…" : "Shoot new camera angles from this clip…"}
+        </button>
+      ) : (
+        <div className="restore-form">
+          <div className="make-row small">
+            <span>
+              From <span className="mono">{formatTime(range[0])}</span> to <span className="mono">{formatTime(range[1])}</span>
+            </span>
+            <button className="link small" onClick={() => setRange([Math.min(t, Math.max(0, range[1] - 2)), range[1]])}>
+              From here
+            </button>
+            <button className="link small" onClick={() => setRange([range[0], Math.min(duration, Math.max(t, range[0] + 2))])}>
+              To here
+            </button>
+          </div>
+          {angles.map((b, i) => (
+            <div key={i} className="make-row small">
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                style={{ width: 52 }}
+                value={b.at}
+                onChange={(e) => updateBeat(i, { at: Number(e.target.value) })}
+                aria-label={`Beat ${i + 1} start`}
+              />
+              <span>–</span>
+              <input
+                type="number"
+                step="0.5"
+                min="0.5"
+                style={{ width: 52 }}
+                value={b.to}
+                onChange={(e) => updateBeat(i, { to: Number(e.target.value) })}
+                aria-label={`Beat ${i + 1} end`}
+              />
+              <input
+                type="text"
+                style={{ flex: 1 }}
+                value={b.shot}
+                onChange={(e) => updateBeat(i, { shot: e.target.value })}
+                placeholder="Lens, height, angle & move (e.g. 85mm close-up reverse)"
+              />
+              {angles.length > 1 && (
+                <button className="link danger small" onClick={() => setAngles((prev) => prev.filter((_, idx) => idx !== i))}>
+                  ×
+                </button>
+              )}
+            </div>
+          ))}
+          <div className="make-row small">
+            <button className="link small" onClick={addBeat}>
+              + Add angle beat
+            </button>
+          </div>
+          <input type="text" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Optional look or lens continuity note" />
+          <div className="make-row small">
+            <select value={quality} onChange={(e) => setQuality(e.target.value as "rough" | "final")} aria-label="Quality">
+              <option value="rough">Rough (480p)</option>
+              <option value="final">Final (1080p)</option>
+            </select>
+            <label className="check small" title="Adds +1s tail padding so Seedance 2.5 doesn't cut off the final beat">
+              <input type="checkbox" checked={pad} onChange={(e) => setPad(e.target.checked)} /> +1s pad
+            </label>
+            <label className="check small" title="Places both clips into the same multicam group for instant angle switching">
+              <input type="checkbox" checked={registerAsAngle} onChange={(e) => setRegisterAsAngle(e.target.checked)} /> Multicam group
+            </label>
+          </div>
+          <div className="make-row">
+            <button className="primary" disabled={busy || !auto} onClick={() => void go()}>
+              {busy
+                ? "Starting…"
+                : auto
+                  ? `Shoot angles · ${auto.label}${plan?.seconds ? ` (${plan.seconds}s)` : ""}${auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}`
+                  : "Shoot angles (connect Tein, fal, Runway or OpenRouter)"}
+            </button>
+            <button className="link small" onClick={() => setOpen(false)}>
+              Close
+            </button>
+          </div>
+          {said && <p className="small good">{said}</p>}
+          {error && <p className="warn small">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Copyright-Safe Look Extractor: pulls cinematography lock, palette, optional sphere & own-photo restyle from any still. */
+export function ExtractLook({ a }: { a: Asset }) {
+  const projectId = useStore((s) => s.projectId)!;
+  const p = useProject();
+  const [open, setOpen] = useState(false);
+  const [saveToLook, setSaveToLook] = useState(true);
+  const [extractSphere, setExtractSphere] = useState(false);
+  const [restyleAsset, setRestyleAsset] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState("");
+  const [error, setError] = useState("");
+
+  const ownPhotos = p.assets.filter((x) => x.id !== a.id && x.kind === "image" && !x.cutout && x.provenance?.source !== "generated");
+
+  const go = async () => {
+    setError("");
+    setSaid("");
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/extract-look`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          asset: a.id,
+          saveToLook,
+          extractSphere,
+          ...(restyleAsset ? { restyleAsset } : {}),
+        }),
+      });
+      const j = (await res.json()) as { prefix?: string; analyzedByVision?: boolean; sphereJobs?: { id: string }[]; restyleJobs?: { id: string }[]; error?: string };
+      if (!res.ok) throw new Error(j.error ?? `${res.status}`);
+      await actions.reload();
+      const jobs = [...(j.sphereJobs ?? []), ...(j.restyleJobs ?? [])];
+      setSaid(
+        `Extracted ${j.analyzedByVision ? "cinematography + palette" : "palette"}${saveToLook ? " → saved to Look" : ""}: ${j.prefix ?? ""}${jobs.length ? ` · started jobs ${jobs.map((x) => x.id).join(", ")}` : ""}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="change-clip">
+      <h4>
+        Cinematography lock <span className="dim small">copyright-safe look transfer</span>
+      </h4>
+      {!open ? (
+        <button className="link small" onClick={() => setOpen(true)}>
+          Extract Look &amp; cinematography from this still…
+        </button>
+      ) : (
+        <div className="restore-form">
+          <p className="dim small">Turns this reference frame into a text cinematography lock + color palette (never sends copyrighted frames to video models).</p>
+          <div className="make-row small">
+            <label className="check small">
+              <input type="checkbox" checked={saveToLook} onChange={(e) => setSaveToLook(e.target.checked)} /> Save to /look
+            </label>
+            <label className="check small">
+              <input type="checkbox" checked={extractSphere} onChange={(e) => setExtractSphere(e.target.checked)} /> Also extract light sphere
+            </label>
+          </div>
+          {ownPhotos.length > 0 && (
+            <label className="small">
+              Optionally re-grade one of your own photos into this look
+              <select value={restyleAsset} onChange={(e) => setRestyleAsset(e.target.value)}>
+                <option value="">None (text look lock only)</option>
+                {ownPhotos.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.label ?? x.id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div className="make-row">
+            <button className="primary" disabled={busy} onClick={() => void go()}>
+              {busy ? "Analyzing…" : "Extract Look"}
             </button>
             <button className="link small" onClick={() => setOpen(false)}>
               Close

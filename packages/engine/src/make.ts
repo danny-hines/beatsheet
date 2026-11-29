@@ -27,7 +27,9 @@ import {
   castPrompt,
   fewestStillRefs,
   chooseModels,
+  draftOf,
   driveWindow,
+  extendPromptFor,
   FIDELITY,
   fitModel,
   hasTimelineAudioRef,
@@ -35,6 +37,7 @@ import {
   HTTPS_VIDEO_HOSTS,
   isCameraBlockout,
   isCameraSheet,
+  lintPrompt,
   missingFromFrames,
   OWN_HARDWARE,
   packCastPictures,
@@ -56,14 +59,18 @@ import {
   type CastPackStrategy,
   type Choices,
   type CutStretch,
+  type DraftAsk,
   type Drive,
+  type ExtendMode,
   type FitOk,
+  type HeadlessCutMode,
   type HeadwearMode,
   type MakeOp,
   type MakeRequest,
   type PackedRef,
   type PlannedTake,
   type Project,
+  type PromptLint,
   type Quality,
   type ServiceState,
   type Shot,
@@ -71,6 +78,7 @@ import {
   type Speech,
   type Stretch,
   type Transcript,
+  type VideoRef,
 } from "@beatsheet/schema";
 import {
   chunksFor,
@@ -107,9 +115,10 @@ import {
   WORKFLOWS,
   type ComfyPrompt,
 } from "./comfy.ts";
+import { wrapAudioAsBlackVideo } from "./audio.ts";
 import { DIRECT, directImage } from "./direct.ts";
 import { PLAN_ROUTES, planImage, planStates } from "./plans.ts";
-import { falCancel, FalError, falInput, falOutput, falResult, falStatus, falSubmit, falUpload, SHEET_LINE, takesSeed, type CameraKind, type FalAudioRef, type FalRequest } from "./fal.ts";
+import { falCancel, FalError, falInput, falOutput, falResult, falStatus, falSubmit, falUpload, SHEET_LINE, takesSeed, type CameraKind, type FalAudioRef, type FalRequest, type FalVideoRef } from "./fal.ts";
 import { teinCancel, teinInput, teinStatus, teinSubmit, teinUpload } from "./tein.ts";
 import { runwayCancel, runwayInput, runwayStatus, runwaySubmit, runwayUpload } from "./runway.ts";
 import { higgsfieldCancel, higgsfieldEstimate, higgsfieldInput, higgsfieldStatus, higgsfieldSubmit, higgsfieldUpload } from "./higgsfield.ts";
@@ -125,8 +134,8 @@ import { packedRefAssets, resolvePackedRef } from "./castpack.ts";
 import { getSecret, readSettings, updateSettings } from "./settings.ts";
 import { listProjects, loadFile, loadProject, updateFile, updateProject } from "./store.ts";
 
-/** Which kind of cast reference still a sheet job makes. */
-export type SheetKind = "portrait" | "face-sheet" | "outfit-sheet" | "sheet";
+/** Which kind of cast reference still or video a sheet job makes. */
+export type SheetKind = "portrait" | "face-sheet" | "outfit-sheet" | "sheet" | "voice-sheet" | "prop-scale";
 
 export type MakeJob = {
   id: string;
@@ -173,12 +182,23 @@ export type MakeJob = {
     cameraFile?: string;
     /** Multimodal reference audio clips sent on reference-to-video (music beat, voiced lines, character voice timbre, or an audio clip). */
     audioRefs?: AudioRef[];
+    /** Additional multimodal reference videos (speaking character voiceSheets, prop scale clips, black-screen voice MP4s). */
+    videoRefs?: VideoRef[];
+    /** Seamless extension source metadata when extending a prior clip. */
+    extend?: { asset: string; from?: number; to?: number; mode?: ExtendMode };
+    multiShot?: boolean;
+    rawPrompt?: boolean;
+    /** Sequential AI still edit depth (>0 when editing a generated still) and original root asset id. */
+    editDepth?: number;
+    rootAsset?: string;
+    /** Finalize a completed 480p draft at 1080p on the same model and provider without re-rolling. */
+    draft?: DraftAsk;
     seconds?: number;
     aspect?: string;
     seed?: number;
     shotSeconds?: number;
   };
-  /** When set, the finished video is saved as a version of this clip stretch (with original or supplied sound muxed back). */
+  /** When set, the finished video is saved as a version of this clip stretch (or as a synced multicam angle). */
   versionOf?: {
     asset: string;
     from: number;
@@ -190,6 +210,10 @@ export type MakeJob = {
     label?: string;
     op?: string;
     params?: Record<string, unknown>;
+    /** Register the generated clip in the source clip's `asset.angle` multicam group instead of (or in addition to) `version`. */
+    registerAngle?: { group: string; offset: number };
+    /** When true with `registerAngle`, saves as a standalone multicam angle asset rather than a clip `version`. */
+    skipVersion?: boolean;
   };
   /** Estimated cost of this take, in US dollars. */
   usd?: number;
@@ -364,9 +388,14 @@ export type AudioRefAsk =
   | { kind: "asset"; asset: string; from?: number; to?: number; role?: AudioRefRole; label?: string };
 
 /** Something to make, as the agent's tools and the studio ask for it. */
-export type MakeAsk = Partial<Omit<MakeRequest, "op" | "start" | "end" | "drive" | "speech" | "clip" | "camera" | "audioRefs">> & {
+export type MakeAsk = Partial<Omit<MakeRequest, "op" | "draft" | "start" | "end" | "drive" | "speech" | "clip" | "camera" | "audioRefs" | "videoRefs" | "extend">> & {
   op: MakeOp;
   cut?: string;
+  /**
+   * For video: finalize a completed 480p draft at 1080p on the same model and provider without re-rolling.
+   * Pass `"take"` to finalize the shot's currently showing take, or a draft asset id.
+   */
+  fromDraft?: string;
   /** A placeholder or generated shot it's for: its length, the cut's shape and its description fill in what's missing, and the takes land on it. */
   shot?: string;
   /** A cast member (or variant: cat/heist) it's a sheet for: the stills join its pictures. */
@@ -435,7 +464,15 @@ export type MakeAsk = Partial<Omit<MakeRequest, "op" | "start" | "end" | "drive"
    * Without it, a generated shot whose takes used audioRefs keeps them unless this take copies movement or lip-syncs; null for none.
    */
   audioRefs?: AudioRefAsk[] | null;
-  /** Save the finished clip as a version of an existing clip stretch (relight, swap, etc.). */
+  /** Additional multimodal reference videos (speaking character voiceSheets, prop scale clips, voice MP4s). Pass null to clear inherited videoRefs. */
+  videoRefs?: (VideoRef | { kind: "cast-video"; cast: string; asset?: string } | { kind: "prop-scale"; cast: string; asset?: string })[] | null;
+  /** Seamlessly extend an existing video clip from its final frame and trailing momentum (`"take"` uses the shot's current clip). */
+  extend?: { asset: string; from?: number; to?: number; mode?: ExtendMode } | null;
+  /** True when intentionally generating a multi-shot 12–30s sequence (skips single-continuous-shot advice). */
+  multiShot?: boolean;
+  /** True when supplying a complete structured prompt (Shotcaller/Magicut) without inline @cast prose expansion. */
+  rawPrompt?: boolean;
+  /** Save the finished clip as a version of an existing clip stretch (relight, swap, reangle, etc.). */
   versionOf?: MakeJob["versionOf"];
   model?: string;
 };
@@ -446,6 +483,11 @@ export type FullRequest = MakeRequest & {
   cast: string[];
   /** For a clip: the characters it's about that its pictures aren't known to show, by name (missingFromFrames). */
   absent?: string[];
+  /** For a still editing a prior generated still: how many sequential edits deep it is and its original root asset id. */
+  editDepth?: number;
+  rootAsset?: string;
+  /** Resolved conditioning kind for `camera` (e.g. "extend", "reangle", "relight"). */
+  cameraKind?: CameraKind;
 };
 
 /** Resolves which kind of cast reference still a `sheet` request asks for. */
@@ -468,6 +510,17 @@ function effectiveSheetKind(member: CastMember, ask: Pick<MakeAsk, "sheetKind" |
  *   neutral mid-gray, with zero real-person face in frame.
  * - `"sheet"`: legacy 3-panel combined character sheet (close-up face, front body cropped at neck, back view).
  */
+const FLAT_BG =
+  "a solid, uniformly flat 18% neutral mid-gray color field (zero gradient, zero studio cyclorama falloff, zero corner vignette, zero horizon line, zero floor plane, and zero cast shadow of any kind)";
+const FLAT_LIGHT =
+  "Relit completely from scratch with flat, shadowless, directionless neutral 5500K daylight illumination — zero ambient environment bounce, zero color bleed from any reference photo, zero dramatic key or rim shadows, and true natural colors";
+const ORTHO_CAM = "camera dead-on at 0-degree elevation with zero tilt, zero lens perspective distortion, and true orthographic alignment";
+
+function styleSheetGuard(style: string, extra = ""): string {
+  const detail = extra ? ` ${extra}` : "";
+  return `in the style of @${style} (apply only the rendering medium and surface craft of @${style}; keep ${FLAT_BG}, flat shadowless lighting, zero background scenery, and zero color bleed from @${style}${detail})`;
+}
+
 function sheetPrompt(
   member: CastMember,
   id: string,
@@ -481,41 +534,46 @@ function sheetPrompt(
     return style
       ? `A wide establishing view of @${id}, empty of people, nothing else in the picture and no text or labels, in the style of @${style}.`
       : `A wide establishing photograph of @${id} in even daylight, empty of people, nothing else in the picture and no text or labels.`;
-  if (member.kind === "prop")
+  if (member.kind === "prop") {
+    const scaleNote = member.realSize ? ` Real-world scale: ${member.realSize}.` : "";
+    const views = `front, three-quarter, side, and back orthographic views arranged cleanly side by side on ${FLAT_BG}, ${ORTHO_CAM}, consistent scale and surface wear across every view.${scaleNote}`;
     return style
-      ? `A reference sheet of @${id}: front, three-quarter and side views and a full-length view, side by side on a plain light gray background, nothing else in the picture and no text or labels, in the style of @${style}.`
-      : `A photographic reference sheet of @${id}: front, three-quarter and side views and a full-length view, side by side on a plain light gray background, soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+      ? `A reference sheet of @${id}: ${views} Nothing else in the picture and no text or labels, ${styleSheetGuard(style)}.`
+      : `A photographic reference sheet of @${id}: ${views} ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+  }
 
   if (member.kind === "character" && (member.nonHuman || member.masked)) {
     if (member.masked) {
       if (kind === "portrait") {
         return style
-          ? `A clean full-figure hero study of @${id} from a three-quarter front angle on a seamless neutral mid-gray studio background, showing the complete masked and hooded figure, costume, garments, proportions, colors and textures clearly with the face fully concealed behind the mask or headwear (no unmasked human face), nothing else in the picture and no text or labels, in the style of @${style}.`
-          : `A photographic full-figure hero study of @${id} from a three-quarter front angle on a seamless neutral mid-gray studio background, showing the complete masked and hooded figure, costume, garments, proportions, colors and textures clearly with the face fully concealed behind the mask or headwear (no unmasked human face), soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+          ? `A clean full-figure hero study of @${id} from a three-quarter front angle on ${FLAT_BG}, ${ORTHO_CAM}, full headroom and footroom, showing the complete masked and hooded figure, costume, garments, proportions, colors and textures clearly with the face fully concealed behind the mask or headwear (no unmasked human face), nothing else in the picture and no text or labels, ${styleSheetGuard(style)}.`
+          : `A photographic full-figure hero study of @${id} from a three-quarter front angle on ${FLAT_BG}, ${ORTHO_CAM}, full headroom and footroom, showing the complete masked and hooded figure, costume, garments, proportions, colors and textures clearly with the face fully concealed behind the mask or headwear (no unmasked human face). ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
       }
       const views =
-        "arranged cleanly side by side on a seamless neutral mid-gray studio background: front view, three-quarter view, side profile, and back view, keeping identical masked headwear, costume, garments, proportions, silhouette, colors and textures across every view with the face completely concealed (no unmasked human face)";
+        `arranged cleanly side by side on ${FLAT_BG}, ${ORTHO_CAM}, full headroom and footroom: front view, three-quarter view, side profile, and back view at identical scale, keeping identical masked headwear, costume, garments, proportions, silhouette, colors and textures across every view with the face completely concealed (no unmasked human face)`;
       return style
-        ? `A multi-angle full-body character turnaround sheet of @${id}, ${views}. Nothing else in the picture and no text or labels, in the style of @${style}.`
-        : `A photographic multi-angle full-body character turnaround sheet of @${id}, ${views}. Soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+        ? `A multi-angle full-body character turnaround sheet of @${id}, ${views}. Nothing else in the picture and no text or labels, ${styleSheetGuard(style)}.`
+        : `A photographic multi-angle full-body character turnaround sheet of @${id}, ${views}. ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
     }
     if (kind === "portrait") {
       return style
-        ? `A clean full-figure hero study of @${id} from a three-quarter front angle on a seamless neutral mid-gray studio background, showing full proportions, markings, colors and details clearly, nothing else in the picture and no text or labels, in the style of @${style}.`
-        : `A photographic full-figure hero study of @${id} from a three-quarter front angle on a seamless neutral mid-gray studio background, showing full proportions, markings, colors and details clearly, soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+        ? `A clean full-figure hero study of @${id} from a three-quarter front angle on ${FLAT_BG}, ${ORTHO_CAM}, full headroom and footroom, showing full proportions, markings, colors and details clearly, nothing else in the picture and no text or labels, ${styleSheetGuard(style)}.`
+        : `A photographic full-figure hero study of @${id} from a three-quarter front angle on ${FLAT_BG}, ${ORTHO_CAM}, full headroom and footroom, showing full proportions, markings, colors and details clearly. ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
     }
     const views =
-      "arranged cleanly side by side on a seamless neutral mid-gray studio background: front view, three-quarter view, side profile, and back view, keeping identical proportions, silhouette, markings, colors and details across every view";
+      `arranged cleanly side by side on ${FLAT_BG}, ${ORTHO_CAM}, full headroom and footroom: front view, three-quarter view, side profile, and back view at identical scale, keeping identical proportions, silhouette, markings, colors and details across every view`;
     return style
-      ? `A multi-angle full-body character turnaround sheet of @${id}, ${views}. Nothing else in the picture and no text or labels, in the style of @${style}.`
-      : `A photographic multi-angle full-body character turnaround sheet of @${id}, ${views}. Soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+      ? `A multi-angle full-body character turnaround sheet of @${id}, ${views}. Nothing else in the picture and no text or labels, ${styleSheetGuard(style)}.`
+      : `A photographic multi-angle full-body character turnaround sheet of @${id}, ${views}. ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
   }
 
-  const headwear: HeadwearMode | undefined =
-    variant?.headwear ?? member.headwear ?? (member.kind === "character" ? resolveWardrobe(variant?.outfit ?? member.outfit, allCast)?.headwear : undefined);
+  const linkedWardrobe = member.kind === "character" ? resolveWardrobe(variant?.outfit ?? member.outfit, allCast) : undefined;
+  const headwear: HeadwearMode | undefined = variant?.headwear ?? member.headwear ?? linkedWardrobe?.headwear;
+  const headlessCut: HeadlessCutMode =
+    variant?.headlessCut ?? member.headlessCut ?? linkedWardrobe?.variant?.headlessCut ?? linkedWardrobe?.member.headlessCut ?? "hollow-collar";
 
   if (kind === "outfit-sheet" || member.kind === "wardrobe") {
-    const linkedAbout = member.kind === "character" ? resolveWardrobe(variant?.outfit ?? member.outfit, allCast)?.about : undefined;
+    const linkedAbout = linkedWardrobe?.about;
     const outfitDesc =
       member.kind === "wardrobe"
         ? [member.about, member.wears, variant?.about].filter(Boolean).join("; ")
@@ -523,43 +581,47 @@ function sheetPrompt(
     const subject = outfitDesc ? `the outfit (${outfitDesc})` : `the outfit for ${member.name || member.id}`;
     const headClause =
       headwear === "ghost"
-        ? "The costume includes its headwear (hat, hood, veil, helmet or mask) floating in position above the collar over an empty neutral-gray void — completely faceless with no head, no neck, no mannequin and no skin inside."
-        : "Completely headless: the collar ends cleanly at an empty hollow neckline with only seamless neutral mid-gray background above it — no head, no neck, no face, no mannequin head stub and no skin.";
+        ? "The costume includes its headwear (hat, hood, veil, helmet or mask) floating in position above the collar over an empty neutral-gray void — completely faceless with no head, no neck, no hair, no mannequin and no skin inside."
+        : headlessCut === "neck-cut"
+          ? "Completely headless: cleanly cropped horizontally across the bare neck below the jawline against the solid 18% neutral mid-gray background so open necklines, collarbones, and straps drape naturally — zero chin, zero jaw, zero head, zero face, zero hair draping over the collar or shoulders (hair belongs on the face sheet, never the outfit), and zero mannequin head stub."
+          : "Completely headless: the collar ends cleanly at an empty hollow neckline with only the solid 18% neutral mid-gray background above it — no head, no neck, no face, no hair draping over the collar or shoulders (hair belongs on the face sheet, never the outfit), no mannequin head stub and no skin.";
     const noBodyParts =
-      "Hollow garments holding their natural 3D volume with empty air inside — NO visible mannequin, NO dummy, NO gray plastic or clay body form, NO hands, NO wrists, NO fingers, NO skin, and NO body parts of any kind (the sleeves end cleanly at empty hollow open cuffs against the neutral mid-gray background, with no hands or gloves unless gloves are explicitly described).";
-    const layout = `a two-panel turnaround sheet arranged side by side against a seamless neutral mid-gray studio background: left panel shows a full-body frontal view in a neutral standing pose; right panel shows a full-body rear view (back profile) in the identical neutral standing pose. ${headClause} ${noBodyParts}`;
+      headlessCut === "neck-cut"
+        ? "Garments holding their natural 3D volume with full headroom and footroom — NO visible mannequin, NO dummy, NO gray plastic or clay body form, NO hands, NO wrists, NO fingers, and NO body parts beyond the cropped bare neckline and collarbone area (the sleeves end cleanly at empty hollow open cuffs against the neutral mid-gray background, with no hands or gloves unless gloves are explicitly described)."
+        : "Hollow garments holding their natural 3D volume with empty air inside and full headroom and footroom — NO visible mannequin, NO dummy, NO gray plastic or clay body form, NO hands, NO wrists, NO fingers, NO skin, and NO body parts of any kind (the sleeves end cleanly at empty hollow open cuffs against the neutral mid-gray background, with no hands or gloves unless gloves are explicitly described).";
+    const layout = `a two-panel turnaround sheet arranged side by side against ${FLAT_BG}, ${ORTHO_CAM}: left panel shows a full-body frontal view in a neutral standing pose; right panel shows a full-body rear view (back profile) at identical scale in the identical neutral standing pose. ${headClause} ${noBodyParts}`;
     return style
-      ? `An outfit turnaround sheet of ${subject}: ${layout} Nothing else in the picture and no text or labels, in the style of @${style} (keep the seamless neutral mid-gray studio background — apply only the rendering medium and camera/color feel of @${style}, never scenery or a person from it).`
-      : `A photographic outfit turnaround sheet of ${subject}: ${layout} Soft even studio light, realistic fabric and textures, photographed rather than drawn, nothing else in the picture and no text or labels.`;
+      ? `An outfit turnaround sheet of ${subject}: ${layout} Nothing else in the picture and no text or labels, ${styleSheetGuard(style, "and never a person or face from it")}.`
+      : `A photographic outfit turnaround sheet of ${subject}: ${layout} ${FLAT_LIGHT}, realistic fabric weight and textures, photographed rather than drawn, nothing else in the picture and no text or labels.`;
   }
 
   if (kind === "face-sheet") {
     const faceWear =
       headwear === "face"
         ? ", keeping anything worn directly on the head or face consistently across every angle"
-        : ", bare neck and shoulders with no clothes or headwear — preserve their exact natural hair and any natural facial hair (keep any beard, goatee, mustache or stubble exactly as shown in the reference photos, without shaving or adding facial hair)";
-    const grid = `presented as a single, perfectly symmetrical 3x2 grid (three columns, two rows) of six identical-sized head-and-shoulders panels separated by thin clean dark gutter lines against a seamless neutral mid-gray studio background, neutral relaxed expression${faceWear}. Top row left: full left side profile; top row middle: direct frontal view facing the camera; top row right: full right side profile; bottom row left: left three-quarter view; bottom row middle: direct back of head view; bottom row right: right three-quarter view. Identical facial likeness, natural hair, natural facial hair, skin texture, features and proportions across all six panels`;
+        : ", bare neck and shoulders with no clothes or headwear — preserve their exact natural hair (full headroom above the crown with no top-of-head cropping) and any natural facial hair (keep any beard, goatee, mustache or stubble exactly as shown in the reference photos, without shaving or adding facial hair)";
+    const grid = `presented as a single, perfectly symmetrical 3x2 grid (three columns, two rows) of six identical-sized head-and-shoulders panels separated by thin clean dark gutter lines against ${FLAT_BG}, ${ORTHO_CAM}, neutral relaxed expression, generous headroom above the hair, exact consistent skin tone across face, neck, and shoulders${faceWear}. Top row left: full left side profile; top row middle: direct frontal view facing the camera; top row right: full right side profile; bottom row left: left three-quarter view; bottom row middle: direct back of head view; bottom row right: right three-quarter view. Identical facial likeness, natural hair, natural facial hair, skin texture, features and proportions across all six panels`;
     return style
-      ? `A 360-degree multi-panel character face study of @${id}, ${grid}. Nothing else in the picture and no text or labels, in the style of @${style} (keep the seamless neutral mid-gray studio background and bare neck/shoulders — apply only the rendering medium and camera/color feel of @${style}, never scenery or clothing from it).`
-      : `A hyper-realistic multi-panel photographic character face study of @${id}, ${grid}. Soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+      ? `A 360-degree multi-panel character face study of @${id}, ${grid}. Nothing else in the picture and no text or labels, ${styleSheetGuard(style, "and keep bare neck/shoulders with zero clothing from it")}.`
+      : `A hyper-realistic multi-panel photographic character face study of @${id}, ${grid}. ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
   }
 
   if (kind === "portrait") {
     if (headwear === "none" || headwear === "ghost") {
       return style
-        ? `A head-and-shoulders portrait of @${id} facing the camera with a neutral relaxed expression, bare neck and shoulders, no hat or costume on the head, preserving their exact natural hair and any natural facial hair shown in the reference photos, on a plain neutral mid-gray background, nothing else in the picture and no text or labels, in the style of @${style} (keep the neutral mid-gray studio background and bare shoulders — apply only the rendering medium and camera/color feel of @${style}, never scenery or clothing from it).`
-        : `A photographic head-and-shoulders portrait of @${id} facing the camera with a neutral relaxed expression, bare neck and shoulders, no hat or costume on the head, preserving their exact natural hair and any natural facial hair shown in the reference photos, on a plain neutral mid-gray background, soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+        ? `A head-and-shoulders portrait of @${id} facing the camera with a neutral relaxed expression, ${ORTHO_CAM}, full headroom above the hair, exact consistent skin tone across face, neck, and shoulders, bare neck and shoulders, no hat or costume on the head, preserving their exact natural hair and any natural facial hair shown in the reference photos, on ${FLAT_BG}, nothing else in the picture and no text or labels, ${styleSheetGuard(style, "and keep bare shoulders with zero clothing from it")}.`
+        : `A photographic head-and-shoulders portrait of @${id} facing the camera with a neutral relaxed expression, ${ORTHO_CAM}, full headroom above the hair, exact consistent skin tone across face, neck, and shoulders, bare neck and shoulders, no hat or costume on the head, preserving their exact natural hair and any natural facial hair shown in the reference photos, on ${FLAT_BG}. ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
     }
     return style
-      ? `A head-and-shoulders portrait of @${id} facing the camera, with anything worn on the head or face, on a plain light gray background, nothing else in the picture and no text or labels, in the style of @${style}.`
-      : `A photographic head-and-shoulders portrait of @${id} facing the camera, with anything worn on the head or face, on a plain light gray background, soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+      ? `A head-and-shoulders portrait of @${id} facing the camera, with anything worn on the head or face, ${ORTHO_CAM}, full headroom above the hair, on ${FLAT_BG}, nothing else in the picture and no text or labels, ${styleSheetGuard(style)}.`
+      : `A photographic head-and-shoulders portrait of @${id} facing the camera, with anything worn on the head or face, ${ORTHO_CAM}, full headroom above the hair, on ${FLAT_BG}. ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
   }
 
   const panels =
-    "in three panels side by side on a plain light gray background: a close-up of the head and face, with anything worn on them; a full-length front view cropped at the neck, so the face shows only once; and a full-length back view";
+    `in three panels side by side on ${FLAT_BG}, ${ORTHO_CAM}: a close-up of the head and face with full headroom and anything worn on them; a full-length front view cropped at the neck so the face shows only once; and a full-length back view at identical scale`;
   return style
-    ? `A reference sheet of @${id} ${panels}. Nothing else in the picture and no text or labels, in the style of @${style}.`
-    : `A photographic reference sheet of @${id} ${panels}. Soft even studio light, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
+    ? `A reference sheet of @${id} ${panels}. Nothing else in the picture and no text or labels, ${styleSheetGuard(style)}.`
+    : `A photographic reference sheet of @${id} ${panels}. ${FLAT_LIGHT}, realistic and photographed rather than drawn, nothing else in the picture and no text or labels.`;
 }
 
 /** A character's or prop's own photos (brought in, recorded, or a still from their footage), not anything made of them. */
@@ -754,11 +816,17 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   const member = ask.sheet ? project.cast?.find((m) => m.id === castId) : undefined;
   if (ask.sheet && (!member || (variantId && !member.variants?.some((v) => v.id === variantId)))) throw new Error(`No cast member "${ask.sheet}"`);
   const sheetKind = member ? effectiveSheetKind(member, ask) : undefined;
-  if (member && (sheetKind === "portrait" || sheetKind === "face-sheet") && member.kind !== "character") {
-    throw new Error(`A ${sheetKind === "portrait" ? "portrait" : "face sheet"} is of a character; @${castId} is a ${member.kind}`);
+  if (member && (sheetKind === "portrait" || sheetKind === "face-sheet" || sheetKind === "voice-sheet") && member.kind !== "character") {
+    throw new Error(`A ${sheetKind === "portrait" ? "portrait" : sheetKind === "face-sheet" ? "face sheet" : "voice sheet"} is of a character; @${castId} is a ${member.kind}`);
   }
   if (member && sheetKind === "outfit-sheet" && member.kind !== "character" && member.kind !== "wardrobe") {
     throw new Error(`An outfit sheet is of a character or wardrobe; @${castId} is a ${member.kind}`);
+  }
+  if (member && sheetKind === "prop-scale" && member.kind !== "prop") {
+    throw new Error(`A prop scale video is of a prop; @${castId} is a ${member.kind}`);
+  }
+  if (member && (sheetKind === "voice-sheet" || sheetKind === "prop-scale") && ask.op !== "video") {
+    throw new Error(`A ${sheetKind === "voice-sheet" ? "voice sheet" : "prop scale reference"} is a video clip (use op: "video")`);
   }
   if (member?.kind === "character" && (member.nonHuman || member.masked) && (sheetKind === "face-sheet" || sheetKind === "outfit-sheet")) {
     throw new Error(
@@ -768,6 +836,62 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   const variant = member && variantId ? member.variants?.find((v) => v.id === variantId) : undefined;
   const needs = shot ? shotNeeds(project, shot.id, ask.op) : undefined;
   const format = project.formats[0]!;
+  if (ask.fromDraft) {
+    if (ask.op !== "video") throw new Error("Only video roughs can be finalized as drafts");
+    let draftAsset: Asset | undefined;
+    if (ask.fromDraft === "take") {
+      const c = shot?.content;
+      if (!shot || c?.kind !== "generated" || !c.take) {
+        throw new Error(shot ? `Shot "${shot.id}" has no clip showing to finalize` : 'Say which shot\'s draft to finalize (fromDraft "take" uses the take a shot shows)');
+      }
+      draftAsset = project.assets.find((a) => a.id === c.take);
+    } else {
+      draftAsset = project.assets.find((a) => a.id === ask.fromDraft);
+    }
+    if (!draftAsset) throw new Error(`No clip "${ask.fromDraft}" to finalize`);
+    if (draftAsset.kind !== "video") {
+      const a = /^[aeiou]/i.test(draftAsset.kind) ? "an" : "a";
+      throw new Error(`"${draftAsset.id}" is ${a} ${draftAsset.kind}; only a video rough can be finalized`);
+    }
+    const state = draftOf(draftAsset, CATALOG);
+    if (!state) {
+      throw new Error(`"${draftAsset.id}" wasn't made in draft mode, so it can't be finalized by draft id — generate a new 1080p final instead`);
+    }
+    if (!state.ok) throw new Error(state.reason);
+    const dParams = (draftAsset.provenance?.params ?? {}) as { prompt?: string; aspect?: string };
+    const draftPrompt =
+      (typeof dParams.prompt === "string" && dParams.prompt.trim()) ||
+      draftAsset.provenance?.prompt?.trim() ||
+      (ask.prompt ?? needs?.prompt ?? "").trim() ||
+      draftAsset.label ||
+      draftAsset.id;
+    const draftAspect =
+      typeof dParams.aspect === "string"
+        ? dParams.aspect
+        : draftAsset.width && draftAsset.height
+          ? aspectOf(draftAsset.width, draftAsset.height)
+          : aspectOf(format.width, format.height);
+    const draftSeconds = state.seconds ?? (draftAsset.duration !== undefined ? Math.max(1, Math.round(draftAsset.duration)) : needs?.seconds);
+    return {
+      op: "video",
+      prompt: draftPrompt,
+      sent: draftPrompt,
+      cast: draftAsset.provenance?.cast ?? [],
+      quality: "final",
+      draft: {
+        asset: draftAsset.id,
+        id: state.draftId,
+        model: state.model,
+        route: state.route,
+        ...(state.cameraSeconds !== undefined ? { cameraSeconds: state.cameraSeconds } : {}),
+        ...(state.expiresAt ? { expiresAt: state.expiresAt } : {}),
+      },
+      seconds: draftSeconds,
+      aspect: draftAspect,
+      count: ask.count,
+      ...(ask.via ? { via: ask.via } : {}),
+    };
+  }
   // The style made shots are drawn in; a sheet takes its member's own when it has one, and names it in its prompt.
   const style = (id: string | undefined) => (id && project.cast?.some((m) => m.id === id && m.kind === "style") ? id : undefined);
   const lookStyle = style(project.look?.style);
@@ -782,9 +906,24 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   // The camera the shot's takes kept is kept again, unless this one is asked to follow or say something instead.
   // A shot from before shots kept it says nothing, so the take it shows is asked what it kept.
   const shown = shot?.content.kind === "generated" ? shot.content : undefined;
-  const lastCamera = shown && !ask.drive && !ask.speech && !ask.clip ? (shown.camera ?? cameraOfTake(project.assets.find((a) => a.id === shown.take))) : undefined;
-  const keeps = ask.camera === undefined ? lastCamera : ask.camera;
+  let extend: { asset: string; from: number; to: number; mode?: ExtendMode } | undefined;
+  if (ask.op === "video" && ask.extend) {
+    const extId = ask.extend.asset === "take" ? shown?.take : ask.extend.asset;
+    if (!extId) throw new Error(shot ? `Shot "${shot.id}" has no clip showing to extend` : 'Say which clip to extend (extend.asset "take" uses the shot\'s current clip)');
+    const extAsset = project.assets.find((a) => a.id === extId);
+    if (!extAsset) throw new Error(`No clip "${extId}" to extend`);
+    if (extAsset.kind !== "video") throw new Error(`"${extId}" is a ${extAsset.kind}; only a video clip can be extended`);
+    const endCap = extAsset.duration ?? Infinity;
+    const to = Math.min(endCap, ask.extend.to ?? endCap);
+    if (!Number.isFinite(to)) throw new Error(`Say where to stop in "${extId}" (its length isn't known)`);
+    const from = Math.max(0, ask.extend.from ?? Math.max(0, to - Math.min(3, to)));
+    if (!(to - from >= 0.1)) throw new Error(`Nothing to extend in "${extId}" between ${from}s and ${to}s`);
+    extend = { asset: extAsset.id, from: r3(from), to: r3(to), ...(ask.extend.mode ? { mode: ask.extend.mode } : {}) };
+  }
+  const lastCamera = shown && !ask.drive && !ask.speech && !ask.clip && !extend ? (shown.camera ?? cameraOfTake(project.assets.find((a) => a.id === shown.take))) : undefined;
+  const keeps = extend ? { asset: extend.asset, from: extend.from, to: extend.to } : ask.camera === undefined ? lastCamera : ask.camera;
   const camera = ask.op === "video" && keeps ? cameraFor(projectId, project, shot, keeps, needs?.seconds, ask.aspect) : undefined;
+  const resolvedCameraKind: CameraKind | undefined = extend ? "extend" : ask.cameraKind;
   const said = ask.speech !== undefined ? ask.speech : shot?.content.kind === "generated" && shot.content.speech ? shot.content.speech : clip ? {} : undefined;
   const speech =
     ask.op === "video" && said
@@ -795,6 +934,8 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     ask.op === "video" && keptAudio?.length
       ? audioRefsFor(projectId, project, shot, keptAudio, needs?.seconds, uses.filter((u) => u.member.kind === "character").map((u) => u.member.id))
       : undefined;
+  const keptVideos = ask.videoRefs === undefined ? (shown && !ask.drive && !ask.speech && !ask.clip ? shown.videoRefs : undefined) : ask.videoRefs ?? undefined;
+  const videoRefs = ask.op === "video" && keptVideos?.length ? videoRefsFor(project, keptVideos) : undefined;
 
   const rawRefs = ask.refs?.map((id) => {
     if (id !== "board" || (!ask.shot && project.assets.some((a) => a.id === "board"))) return id;
@@ -804,8 +945,8 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   });
   let refs = rawRefs?.length ? [...new Set(rawRefs)] : undefined;
   let packedRefs: PackedRef[] | undefined;
-  // One that keeps a clip's camera or uses reference audio runs on reference-to-video, so a start frame goes first among its refs.
-  if ((camera || audioRefs?.length) && start) refs = [...new Set([start, ...(refs ?? [])])];
+  // One that keeps a clip's camera or uses reference audio/video runs on reference-to-video, so a start frame goes first among its refs.
+  if ((camera || audioRefs?.length || videoRefs?.length) && start) refs = [...new Set([start, ...(refs ?? [])])];
 
   // For a bare 360° face sheet or bare portrait (headwear !== "face"), scrub body clothing AND variant wardrobe notes
   // (`variant.about`, which lives in Step 3 Wardrobe) from the @mention expansion so wardrobe items like fake beards or
@@ -824,7 +965,12 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
           : u,
       )
     : uses;
-  let sent = castPrompt(prompt, promptUses, [], project.cast);
+  const sceneCinematography = !member ? project.look?.cinematography : undefined;
+  let sent = castPrompt(prompt, promptUses, [], project.cast, {
+    video: ask.op === "video",
+    ...(sceneCinematography ? { cinematography: sceneCinematography } : {}),
+    ...(ask.rawPrompt ? { rawPrompt: true } : {}),
+  });
 
   if (!refs && ask.op === "image" && member && (member.kind === "character" || member.kind === "wardrobe")) {
     // A character's portrait, 360° face sheet, outfit turnaround, or combined sheet comes from its look's steps.
@@ -877,12 +1023,16 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
         sent = castPrompt(prompt, uses, pictured, project.cast, {
           refOffset: isCameraSheet(camera) ? 1 : 0,
           ...(leadingRefs.length ? { leadingRefs } : {}),
+          video: ask.op === "video",
+          ...(sceneCinematography ? { cinematography: sceneCinematography } : {}),
+          ...(ask.rawPrompt ? { rawPrompt: true } : {}),
         });
         // Given a sheet of views, a model can copy its layout and give back a grid of the scene (Muse Image did).
         if (ask.op === "image" && !member) sent += " The picture is one single frame of the scene, not a sheet, a grid or panels.";
       }
     }
   }
+  if (extend) sent = extendPromptFor(extend.mode, sent);
   // A variant's sheet starts from the base one, which models copy view for view; the difference has to be in all of them.
   // Bare face sheets / bare portraits only carry face changes (`variant.faceAbout`), never wardrobe text (`variant.about`);
   // outfit sheets carry only wardrobe changes (`variant.about`).
@@ -902,6 +1052,23 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
         : [variant.faceAbout?.trim(), variant.about?.trim()].filter(Boolean).join("; ");
     if (diff) sent = `${sent.replace(/[.!?]?\s*$/, ".")} ${scope}: ${diff}.`;
   }
+  // Track sequential image-edit depth so edit-washing (editing a generated still 2+ times) is surfaced in preflight lint.
+  let editDepth: number | undefined;
+  let rootAsset: string | undefined;
+  if (ask.op === "image" && refs?.length) {
+    const castPics = new Set((project.cast ?? []).flatMap((m) => [...lookAssets(m), ...(m.variants ?? []).flatMap(lookAssets)]));
+    for (const refId of refs) {
+      if (!member && castPics.has(refId)) continue;
+      const a = project.assets.find((x) => x.id === refId);
+      if (a?.kind === "image" && a.provenance?.source === "generated") {
+        const nextDepth = (a.provenance.editDepth ?? 0) + 1;
+        if (editDepth === undefined || nextDepth > editDepth) {
+          editDepth = nextDepth;
+          rootAsset = a.provenance.rootAsset ?? a.id;
+        }
+      }
+    }
+  }
   const sheetAspect =
     sheetKind === "portrait"
       ? member?.nonHuman || member?.masked
@@ -911,19 +1078,23 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
         ? "3:2"
         : sheetKind === "outfit-sheet"
           ? "1:1"
-          : member && (member.kind === "character" || member.kind === "prop")
+          : sheetKind === "voice-sheet" || sheetKind === "prop-scale"
             ? "16:9"
-            : undefined;
+            : member && (member.kind === "character" || member.kind === "prop")
+              ? "16:9"
+              : undefined;
   // A headless outfit turnaround contains no real person's face, so real-person filters don't apply to it.
   const people = sheetKind === "outfit-sheet" ? [] : realPeople(uses, project.assets);
   const timelineAudio = audioRefs?.find((a) => a.kind === "music" || a.kind === "speech");
-  const along = clip ?? drive ?? speech ?? camera ?? timelineAudio;
-  // A clip that ended on a frame ends on it again; one that copies movement, says a line, keeps a camera or uses audioRefs doesn't take one.
-  const lastEnd = ask.op === "video" && start && !along && !audioRefs?.length && shot?.content.kind === "generated" ? shot.content.end : undefined;
-  const end = camera || audioRefs?.length ? undefined : ask.end === undefined ? lastEnd : (ask.end ?? undefined);
+  const cameraDrivesDuration = resolvedCameraKind !== "extend" && !(resolvedCameraKind === "reangle" && ask.seconds !== undefined);
+  const along = clip ?? drive ?? speech ?? (cameraDrivesDuration ? camera : undefined) ?? timelineAudio;
+  const usesRefToVideo = !!(camera || audioRefs?.length || videoRefs?.length);
+  // A clip that ended on a frame ends on it again; one that copies movement, says a line, keeps a camera or uses audio/video refs doesn't take one.
+  const lastEnd = ask.op === "video" && start && !along && !usesRefToVideo && shot?.content.kind === "generated" ? shot.content.end : undefined;
+  const end = usesRefToVideo ? undefined : ask.end === undefined ? lastEnd : (ask.end ?? undefined);
   const absent =
     ask.op === "video" && !clip
-      ? missingFromFrames(project, [...(start && !camera && !audioRefs?.length ? [start] : []), ...(end ? [end] : []), ...(refs ?? [])], uses, [prompt, shot?.intent ?? ""])
+      ? missingFromFrames(project, [...(start && !usesRefToVideo ? [start] : []), ...(end ? [end] : []), ...(refs ?? [])], uses, [prompt, shot?.intent ?? ""])
       : [];
   return {
     op: ask.op,
@@ -933,8 +1104,8 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     // Some services won't draw real people, so they're ruled out for a shot with one in it.
     ...(people.length ? { realPeople: people } : {}),
     quality: ask.quality ?? (ask.op === "video" ? "rough" : undefined),
-    // A clip whose mouths are changed is the picture; it doesn't start from another. Nor does one made from camera/audio references.
-    start: clip || camera || audioRefs?.length ? undefined : start,
+    // A clip whose mouths are changed is the picture; it doesn't start from another. Nor does one made from camera/audio/video references.
+    start: clip || usesRefToVideo ? undefined : start,
     end,
     refs,
     ...(packedRefs?.length ? { packedRefs } : {}),
@@ -943,13 +1114,81 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     ...(speech ? { speech } : {}),
     ...(clip ? { clip } : {}),
     ...(camera ? { camera } : {}),
+    ...(resolvedCameraKind ? { cameraKind: resolvedCameraKind } : {}),
     ...(audioRefs?.length ? { audioRefs } : {}),
+    ...(videoRefs?.length ? { videoRefs } : {}),
+    ...(extend ? { extend } : {}),
+    ...(ask.multiShot ? { multiShot: true } : {}),
+    ...(ask.rawPrompt ? { rawPrompt: true } : {}),
+    ...(editDepth !== undefined ? { editDepth } : {}),
+    ...(rootAsset ? { rootAsset } : {}),
     // A take that follows a clip is as long as the stretch it follows, and one that lip-syncs or syncs to music/speech as its span.
     seconds: along ? Math.round((along.to - along.from) * 1000) / 1000 : (ask.seconds ?? (ask.op === "video" ? needs?.seconds : undefined)),
     aspect: ask.aspect ?? sheetAspect ?? aspectOf(format.width, format.height),
     count: ask.count,
     ...(ask.via ? { via: ask.via } : {}),
   };
+}
+
+/** Resolves additional multimodal video reference asks (`cast-video`, `prop-scale`, `clip`) into concrete `VideoRef` stretches. */
+function videoRefsFor(
+  project: Project,
+  asks: NonNullable<MakeAsk["videoRefs"]>,
+): VideoRef[] {
+  const out: VideoRef[] = [];
+  for (const item of asks) {
+    let assetId: string | undefined;
+    let label: string | undefined;
+    let keepAudio: boolean | undefined = "keepAudio" in item ? item.keepAudio : undefined;
+    let castRef: string | undefined;
+    if (item.kind === "cast-video") {
+      const [cid, vid] = item.cast.split("/");
+      const m = project.cast?.find((x) => x.id === cid);
+      if (!m) throw new Error(`No cast member "${item.cast}" for speaking video reference`);
+      const v = vid ? m.variants?.find((x) => x.id === vid) : undefined;
+      assetId = item.asset ?? v?.voiceSheet ?? m.voiceSheet;
+      if (!assetId) throw new Error(`@${item.cast} has no speaking video reference (voiceSheet) yet: make one with make_voicesheet or pass an asset`);
+      label = ("label" in item && item.label) || `${m.name}'s speaking reference`;
+      keepAudio = keepAudio ?? true;
+      castRef = item.cast;
+    } else if (item.kind === "prop-scale") {
+      const m = project.cast?.find((x) => x.id === item.cast);
+      if (!m) throw new Error(`No prop "${item.cast}" for scale reference video`);
+      assetId = item.asset ?? m.scaleVideo;
+      if (!assetId) throw new Error(`@${item.cast} has no scale reference video yet: make one with make_prop_scale or pass an asset`);
+      label = ("label" in item && item.label) || `${m.name} scale reference`;
+      keepAudio = keepAudio ?? false;
+      castRef = item.cast;
+    } else {
+      assetId = item.asset;
+      label = item.label;
+      keepAudio = keepAudio ?? true;
+    }
+    const a = project.assets.find((x) => x.id === assetId);
+    if (!a) throw new Error(`No video asset "${assetId}" for reference video`);
+    if (a.kind !== "video") throw new Error(`"${assetId}" is a ${a.kind}; a video reference must be a video clip`);
+    const endCap = a.duration ?? Infinity;
+    const from = Math.max(0, ("from" in item && item.from !== undefined ? item.from : 0));
+    const to = Math.min(endCap, ("to" in item && item.to !== undefined ? item.to : endCap));
+    if (!Number.isFinite(to)) throw new Error(`Say where to stop in "${a.id}" (its length isn't known)`);
+    if (!(to - from >= 0.1)) throw new Error(`Reference video "${a.id}" between ${from}s and ${to}s is empty`);
+    if (item.kind === "cast-video") {
+      out.push({ kind: "cast-video", cast: castRef!, asset: a.id, from: r3(from), to: r3(to), ...(label ? { label } : {}) });
+    } else if (item.kind === "prop-scale") {
+      out.push({ kind: "prop-scale", cast: castRef!, asset: a.id, from: r3(from), to: r3(to), ...(label ? { label } : {}) });
+    } else {
+      out.push({
+        kind: "clip",
+        asset: a.id,
+        from: r3(from),
+        to: r3(to),
+        ...(label ? { label } : {}),
+        ...(item.role ? { role: item.role } : {}),
+        keepAudio,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -1198,10 +1437,12 @@ function audioRefsFor(
 /** Whether a video request should auto-attach @mentioned cast sheets when checking missing characters or model fit. */
 const autoVideoCastRefs = (ask: MakeAsk) =>
   ask.op === "video" &&
+  !ask.sheet &&
+  !ask.fromDraft &&
   !ask.clip &&
   !ask.drive &&
   !ask.speech &&
-  (!!ask.includeCastRefs || (!ask.refs?.length && !ask.start && (!!ask.camera || !!ask.audioRefs?.length)));
+  (!!ask.includeCastRefs || (!ask.refs?.length && !ask.start && (!!ask.camera || !!ask.audioRefs?.length || !!ask.videoRefs?.length || !!ask.extend)));
 
 /** The clips among some requests that would have a model make someone up, and who. One that can't be made says so when it's started. */
 export function absentFrom(projectId: string, asks: MakeAsk[]): { shot?: string; who: string[] }[] {
@@ -1285,7 +1526,7 @@ export function assertSpendable(usd: number, opts: { spendable?: number } = {}) 
 export const turnBudget = () => readSettings().make?.turnBudgetUsd ?? 5;
 
 /** A request checked and ready to start: what it asks, the model it goes to, and where that runs. */
-type Plan = { ask: MakeAsk; req: FullRequest; fit: FitOk; shape: string };
+type Plan = { ask: MakeAsk; req: FullRequest; fit: FitOk; shape: string; lint: PromptLint[] };
 
 /** Checks a request and picks its model (the one asked for, else Auto), without starting anything. */
 function plan(projectId: string, ask: MakeAsk): Plan {
@@ -1354,12 +1595,14 @@ function plan(projectId: string, ask: MakeAsk): Plan {
     }
   } else if (
     full.op === "video" &&
+    !ask.sheet &&
+    !full.draft &&
     !full.clip &&
     !full.drive &&
     !full.speech &&
     routeCap > 0 &&
     (!!pickedRoute?.endpoints.refs || !!pickedRoute?.endpoints.camera) &&
-    (ask.includeCastRefs || (!ask.refs?.length && !full.start && !full.refs?.length && (!!full.camera || !!full.audioRefs?.length || !!ask.model)))
+    (ask.includeCastRefs || (!ask.refs?.length && !full.start && !full.refs?.length && (!!full.camera || !!full.audioRefs?.length || !!full.videoRefs?.length || !!ask.model)))
   ) {
     // Reference-to-video, camera blockouts, and start+refs (Kling 4.0) receive packed cast refs tailored to routeCap.
     const frameImages = full.start && model.takes.startWithRefs ? 1 + (full.end ? 1 : 0) : 0;
@@ -1373,7 +1616,16 @@ function plan(projectId: string, ask: MakeAsk): Plan {
     }
   }
   const route = model.routes.find((r) => r.via === fit!.route && r.endpoints[shapeOf(full)] === fit!.endpoint)!;
-  return { ask, req: full, fit, shape: route.shape };
+  const lint = lintPrompt({
+    model: fit!.model,
+    op: full.op,
+    prompt: full.sent,
+    seconds: fit!.seconds,
+    hasAttachedAudio: !!(full.audioRefs?.length || full.speech || full.videoRefs?.some((v) => v.kind === "cast-video" || (v.kind === "clip" && v.keepAudio !== false))),
+    editDepth: full.editDepth,
+    maxPromptChars: model.maxPromptChars,
+  });
+  return { ask, req: full, fit, shape: route.shape, lint };
 }
 
 /**
@@ -1459,12 +1711,19 @@ export function startMakeAll(projectId: string, asks: MakeAsk[], opts: { spendab
           ...(p.req.speech ? { speech: p.req.speech } : {}),
           ...(p.req.clip ? { clip: p.req.clip } : {}),
           ...(p.req.camera ? { camera: p.req.camera } : {}),
-          ...(p.ask.cameraKind ? { cameraKind: p.ask.cameraKind } : {}),
+          ...((p.req.cameraKind ?? p.ask.cameraKind) ? { cameraKind: p.req.cameraKind ?? p.ask.cameraKind } : {}),
           ...(p.ask.cameraFile ? { cameraFile: p.ask.cameraFile } : {}),
           ...(p.req.audioRefs?.length ? { audioRefs: p.req.audioRefs } : {}),
+          ...(p.req.videoRefs?.length ? { videoRefs: p.req.videoRefs } : {}),
+          ...(p.req.extend ? { extend: p.req.extend } : {}),
+          ...(p.req.multiShot ? { multiShot: true } : {}),
+          ...(p.req.rawPrompt ? { rawPrompt: true } : {}),
+          ...(p.req.editDepth !== undefined ? { editDepth: p.req.editDepth } : {}),
+          ...(p.req.rootAsset ? { rootAsset: p.req.rootAsset } : {}),
+          ...(p.req.draft ? { draft: p.req.draft } : {}),
           seconds: p.fit.seconds,
           aspect: p.fit.aspect,
-          seed: takesSeed(p.shape) ? randomInt(2 ** 31) : undefined,
+          seed: !p.req.draft && takesSeed(p.shape) ? randomInt(2 ** 31) : undefined,
           shotSeconds: p.req.seconds,
         },
         ...(p.ask.versionOf ? { versionOf: p.ask.versionOf } : {}),
@@ -1487,7 +1746,7 @@ export function startMakeAll(projectId: string, asks: MakeAsk[], opts: { spendab
  * the person can look it over before it's paid for; picking it starts the same request (startPlanned).
  */
 export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
-  const { req: r, fit, shape } = plan(projectId, ask);
+  const { req: r, fit, shape, lint } = plan(projectId, ask);
   // The request is built for its service as it would be when sent, with each picture standing in for where it'd be
   // uploaded: the pictures found in it are the ones that go (a start frame and references don't go together on some),
   // and its words are the ones the service reads, with what's added about the pictures and the blockout.
@@ -1495,19 +1754,28 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
   const packedTag = (p: PackedRef) => (p.kind === "composite" ? `beatsheet:composite:${p.face}:${p.outfit}` : tag(p.asset));
   const refTags = r.packedRefs?.length ? r.packedRefs.map(packedTag) : r.refs?.map(tag);
   const sheet = isCameraSheet(r.camera);
+  const camKind = r.cameraKind ?? ask.cameraKind;
   const stand = {
     prompt: `${r.sent ?? r.prompt}${sheet ? SHEET_LINE : ""}`,
     quality: r.quality,
     seconds: fit.seconds,
     aspect: fit.aspect,
-    start: r.start && tag(r.start),
-    end: r.end && tag(r.end),
-    refs: sheet ? ["beatsheet:camera-sheet", ...(refTags ?? [])] : refTags,
-    camera: r.camera && !sheet ? { url: "beatsheet:camera", blockout: isCameraBlockout(r.camera), ...(ask.cameraKind ? { kind: ask.cameraKind } : {}) } : undefined,
-    video: r.drive || r.clip ? "beatsheet:clip" : undefined,
-    audio: r.speech ? "beatsheet:sound" : undefined,
-    audioRefs: r.audioRefs?.map((a, i) => ({ url: `beatsheet:audio-${i}`, role: audioRefRole(a), label: a.label })),
-    muteAudio: hasTimelineAudioRef(r.audioRefs) || undefined,
+    ...(r.draft ? { draftId: r.draft.id } : {}),
+    start: r.draft ? undefined : r.start && tag(r.start),
+    end: r.draft ? undefined : r.end && tag(r.end),
+    refs: r.draft ? undefined : sheet ? ["beatsheet:camera-sheet", ...(refTags ?? [])] : refTags,
+    camera: r.draft ? undefined : r.camera && !sheet ? { url: "beatsheet:camera", blockout: isCameraBlockout(r.camera), ...(camKind ? { kind: camKind } : {}) } : undefined,
+    video: r.draft ? undefined : r.drive || r.clip ? "beatsheet:clip" : undefined,
+    audio: r.draft ? undefined : r.speech ? "beatsheet:sound" : undefined,
+    audioRefs: r.draft ? undefined : r.audioRefs?.map((a, i) => ({ url: `beatsheet:audio-${i}`, role: audioRefRole(a), label: a.label })),
+    videoRefs: r.draft
+      ? undefined
+      : r.videoRefs?.map((v, i) => ({
+          url: `beatsheet:video-${i}`,
+          role: v.kind === "clip" ? (v.role ?? "reference") : v.kind,
+          label: v.label,
+        })),
+    muteAudio: r.draft ? undefined : hasTimelineAudioRef(r.audioRefs) || undefined,
   };
   let built: Record<string, unknown> | undefined;
   try {
@@ -1544,6 +1812,17 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
   ];
   const told = built && [built.prompt, built.promptText, built.text].find((x): x is string => typeof x === "string");
   const free = PLAN_ROUTES.includes(fit.route) || fit.route === "comfy";
+  const finalTold = r.draft ? `Finalize 480p draft ${r.draft.asset} at 1080p: ${r.prompt}` : (told ?? r.sent ?? r.prompt);
+  const fitModelObj = CATALOG.find((m) => m.id === fit.model);
+  const finalLint = lintPrompt({
+    model: fit.model,
+    op: r.op,
+    prompt: finalTold,
+    seconds: fit.seconds,
+    hasAttachedAudio: !!(r.audioRefs?.length || r.speech || r.videoRefs?.some((v) => v.kind === "cast-video" || (v.kind === "clip" && v.keepAudio !== false))),
+    editDepth: r.editDepth,
+    maxPromptChars: fitModelObj?.maxPromptChars,
+  });
   return {
     ask: ask as Record<string, unknown>,
     op: r.op,
@@ -1557,13 +1836,17 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
     count: Math.max(1, r.count ?? 1),
     ...(fit.seconds !== undefined ? { seconds: fit.seconds } : {}),
     ...(fit.aspect ? { aspect: fit.aspect } : {}),
-    pictures: (sent ? parts.filter((p) => sent.includes(JSON.stringify(p._tag))) : parts).map(({ _tag: _drop, ...p }) => p),
+    pictures: r.draft ? [] : (sent ? parts.filter((p) => sent.includes(JSON.stringify(p._tag))) : parts).map(({ _tag: _drop, ...p }) => p),
     ...(r.camera ? { camera: r.camera } : {}),
     ...(r.drive ? { drive: r.drive } : {}),
     ...(r.clip ? { clip: r.clip } : {}),
     ...(r.speech ? { speech: r.speech } : {}),
     ...(r.audioRefs?.length ? { audioRefs: r.audioRefs } : {}),
-    told: told ?? r.sent ?? r.prompt,
+    ...(r.videoRefs?.length ? { videoRefs: r.videoRefs } : {}),
+    ...(r.extend ? { extend: r.extend } : {}),
+    ...(r.draft ? { fromDraft: r.draft.asset } : {}),
+    ...(finalLint.length ? { lint: finalLint } : lint.length ? { lint } : {}),
+    told: finalTold,
   };
 }
 
@@ -1571,13 +1854,14 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
 export function planChanges(was: PlannedTake, now: PlannedTake): string[] {
   const out: string[] = [];
   if (was.model !== now.model || was.where !== now.where) out.push(`it would go to ${now.label} on ${now.where}, not ${was.label} on ${was.where}`);
+  if (was.fromDraft !== now.fromDraft) out.push(now.fromDraft ? `it would finalize draft ${now.fromDraft}` : "it would no longer finalize the draft");
   const pics = (p: PlannedTake) =>
     p.pictures
       .map((x) => `${x.as}:${x.composite ? `${x.composite.mode}:${x.composite.face}+${x.composite.outfit}` : x.asset}${x.role ? `(${x.role})` : ""}`)
       .join(",");
   if (pics(was) !== pics(now)) out.push(`its pictures would be ${now.pictures.map((x) => x.asset).join(", ") || "none"}`);
   if (was.told !== now.told) out.push("its words changed");
-  const along = (p: PlannedTake) => JSON.stringify([p.camera, p.drive, p.clip, p.speech, p.audioRefs]);
+  const along = (p: PlannedTake) => JSON.stringify([p.camera, p.drive, p.clip, p.speech, p.audioRefs, p.videoRefs, p.extend]);
   if (along(was) !== along(now)) out.push("the stretch it follows changed");
   if (was.seconds !== now.seconds || was.aspect !== now.aspect || was.count !== now.count) out.push(`it would be ${now.count} × ${now.seconds ?? "?"}s at ${now.aspect ?? "its own shape"}`);
   return out;
@@ -1635,9 +1919,9 @@ export function startPicked(projectId: string, a: { picks?: string[]; also?: Rec
 }
 
 /** Starts the takes one request asks for (see startMakeAll). */
-export function startMake(projectId: string, ask: MakeAsk, opts: { spendable?: number } = {}): { fit: FitOk; jobs: MakeJob[] } {
+export function startMake(projectId: string, ask: MakeAsk, opts: { spendable?: number } = {}): { fit: FitOk; jobs: MakeJob[]; lint: PromptLint[] } {
   const { plans } = startMakeAll(projectId, [ask], opts);
-  return { fit: plans[0]!.fit, jobs: plans[0]!.jobs };
+  return { fit: plans[0]!.fit, jobs: plans[0]!.jobs, lint: plans[0]!.lint };
 }
 
 /** Stops jobs that haven't finished. The service is asked to drop them too; one already running may still bill. */
@@ -1678,10 +1962,12 @@ function remapJobs(projectId: string, { key, text }: { key: (key: string) => str
     const prompt = text(job.request.prompt);
     const audioRefs = job.request.audioRefs?.map((a) => (a.kind === "voice" ? { ...a, cast: key(a.cast) } : a));
     const audioChanged = JSON.stringify(audioRefs) !== JSON.stringify(job.request.audioRefs);
-    if (sheet === job.sheet && prompt === job.request.prompt && cast?.join() === job.request.cast?.join() && !audioChanged) continue;
+    const videoRefs = job.request.videoRefs?.map((v) => (v.kind !== "clip" ? { ...v, cast: key(v.cast) } : v));
+    const videoChanged = JSON.stringify(videoRefs) !== JSON.stringify(job.request.videoRefs);
+    if (sheet === job.sheet && prompt === job.request.prompt && cast?.join() === job.request.cast?.join() && !audioChanged && !videoChanged) continue;
     // Read again just before writing: the job may have moved on since the list was read.
     const now = readJob(projectId, job.id) ?? job;
-    saveJob(projectId, { ...now, ...(sheet ? { sheet } : {}), request: { ...now.request, prompt, ...(cast ? { cast } : {}), ...(audioRefs ? { audioRefs } : {}) } });
+    saveJob(projectId, { ...now, ...(sheet ? { sheet } : {}), request: { ...now.request, prompt, ...(cast ? { cast } : {}), ...(audioRefs ? { audioRefs } : {}), ...(videoRefs ? { videoRefs } : {}) } });
     moved++;
   }
   return moved;
@@ -1846,32 +2132,39 @@ async function step(projectId: string, job: MakeJob, key: string | undefined) {
   if (job.route === "openrouter" && key) return stepOpenRouter(projectId, job, key);
   if (job.route !== "fal" || !key) throw new FalError(`beatsheet can't run ${job.route} jobs yet`, true);
   if (!job.remote) {
-    const { project, dir } = loadProject(projectId, job.cut);
-    const upload = (id: string) => {
-      const a = project.assets.find((x) => x.id === id);
-      if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
-      return falUpload(key, assetPath(project, dir, a));
-    };
     const r = job.request;
-    // A cast member's own photos go cut out, and decoupled face+outfit pairs composite procedurally when packed that way.
-    const baseRefs = await prepareJobRefs(project, dir, r, (file) => falUpload(key, file));
-    const cam = await cameraArgs(projectId, project, dir, job, (f) => falUpload(key, f), baseRefs);
-    const aud = await audioRefArgs(project, dir, job, (f) => falUpload(key, f), ".wav");
-    const input = falInput(job.shape, {
-      prompt: cam.prompt,
-      quality: job.quality,
-      seconds: r.seconds,
-      aspect: r.aspect,
-      seed: r.seed,
-      start: r.start && (await upload(r.start)),
-      end: r.end && (await upload(r.end)),
-      refs: cam.refs,
-      video: r.drive ? await falUpload(key, await driveClip(project, dir, job)) : r.clip && (await falUpload(key, await dubClip(project, dir, job))),
-      audio: r.speech && (await falUpload(key, await speechSound(project, dir, job, join(dir, ".cache", "speech", `${job.id}.wav`)))),
-      audioRefs: aud.audioRefs,
-      muteAudio: aud.muteAudio,
-      camera: cam.camera,
-    });
+    let input: Record<string, unknown>;
+    if (r.draft) {
+      input = falInput(job.shape, { prompt: r.prompt, quality: "final", draftId: r.draft.id });
+    } else {
+      const { project, dir } = loadProject(projectId, job.cut);
+      const upload = (id: string) => {
+        const a = project.assets.find((x) => x.id === id);
+        if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
+        return falUpload(key, assetPath(project, dir, a));
+      };
+      // A cast member's own photos go cut out, and decoupled face+outfit pairs composite procedurally when packed that way.
+      const baseRefs = await prepareJobRefs(project, dir, r, (file) => falUpload(key, file));
+      const cam = await cameraArgs(projectId, project, dir, job, (f) => falUpload(key, f), baseRefs);
+      const aud = await audioRefArgs(project, dir, job, (f) => falUpload(key, f), ".wav");
+      const vids = await videoRefArgs(project, dir, job, (f) => falUpload(key, f));
+      input = falInput(job.shape, {
+        prompt: cam.prompt,
+        quality: job.quality,
+        seconds: r.seconds,
+        aspect: r.aspect,
+        seed: r.seed,
+        start: r.start && (await upload(r.start)),
+        end: r.end && (await upload(r.end)),
+        refs: cam.refs,
+        video: r.drive ? await falUpload(key, await driveClip(project, dir, job)) : r.clip && (await falUpload(key, await dubClip(project, dir, job))),
+        audio: r.speech && (await falUpload(key, await speechSound(project, dir, job, join(dir, ".cache", "speech", `${job.id}.wav`)))),
+        audioRefs: aud.audioRefs,
+        ...(vids?.length ? { videoRefs: vids } : {}),
+        muteAudio: aud.muteAudio,
+        camera: cam.camera,
+      });
+    }
     const remote = await falSubmit(key, job.endpoint, input);
     updateJob(projectId, job, { status: "running", remote });
     return;
@@ -1889,32 +2182,45 @@ async function step(projectId: string, job: MakeJob, key: string | undefined) {
   await finish(projectId, job, out);
 }
 
+/** Route entry for a job in the catalog, used to check draft-mode retention and finalize support. */
+const routeOfJob = (job: Pick<MakeJob, "model" | "route">) =>
+  CATALOG.find((m) => m.id === job.model)?.routes.find((r) => r.via === job.route);
+
 /**
  * A job on Tein (tein.ts): its pictures sent up and the request sent under a key saved first, then followed until it's
  * done. Tein says what the take really cost, which replaces the estimate.
  */
 async function stepTein(projectId: string, job: MakeJob, key: string) {
   if (!job.remote) {
-    const { project, dir } = loadProject(projectId, job.cut);
     const r = job.request;
-    const upload = (id: string) => {
-      const a = project.assets.find((x) => x.id === id);
-      if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
-      return teinUpload(key, assetPath(project, dir, a));
-    };
-    // References don't go with a start frame there (teinInput), so they aren't sent up either.
-    const baseRefs = r.start ? undefined : await prepareJobRefs(project, dir, r, (file) => teinUpload(key, file));
-    const cam = await cameraArgs(projectId, project, dir, job, (f) => teinUpload(key, f), baseRefs);
-    const input = teinInput(job.shape, job.endpoint, {
-      prompt: cam.prompt,
-      quality: job.quality,
-      seconds: r.seconds,
-      aspect: r.aspect,
-      start: r.start && (await upload(r.start)),
-      end: r.end && (await upload(r.end)),
-      refs: cam.refs,
-      camera: cam.camera,
-    });
+    let input: Record<string, unknown>;
+    if (r.draft) {
+      input = teinInput(job.shape, job.endpoint, { prompt: r.prompt, quality: "final", draftId: r.draft.id });
+    } else {
+      const { project, dir } = loadProject(projectId, job.cut);
+      const upload = (id: string) => {
+        const a = project.assets.find((x) => x.id === id);
+        if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
+        return teinUpload(key, assetPath(project, dir, a));
+      };
+      // References don't go with a start frame there (teinInput), so they aren't sent up either.
+      const baseRefs = r.start ? undefined : await prepareJobRefs(project, dir, r, (file) => teinUpload(key, file));
+      const cam = await cameraArgs(projectId, project, dir, job, (f) => teinUpload(key, f), baseRefs);
+      const vids = await videoRefArgs(project, dir, job, (f) => teinUpload(key, f));
+      const voiceVids = await teinVoiceVideoArgs(project, dir, job, (f) => teinUpload(key, f));
+      const allVids = [...(vids ?? []), ...(voiceVids ?? [])];
+      input = teinInput(job.shape, job.endpoint, {
+        prompt: cam.prompt,
+        quality: job.quality,
+        seconds: r.seconds,
+        aspect: r.aspect,
+        start: r.start && (await upload(r.start)),
+        end: r.end && (await upload(r.end)),
+        refs: cam.refs,
+        camera: cam.camera,
+        ...(allVids.length ? { videoRefs: allVids } : {}),
+      });
+    }
     if (!job.once) job = updateJob(projectId, job, { once: randomUUID() });
     const remote = await teinSubmit(key, input, job.once!);
     updateJob(projectId, job, { status: "running", remote });
@@ -1928,7 +2234,8 @@ async function stepTein(projectId: string, job: MakeJob, key: string) {
   if (s.error) throw new FalError(s.error, true);
   if (!s.url) throw new FalError("Tein finished but didn't send a file", true);
   if (!job.charged || (s.usd !== undefined && s.usd !== job.usd)) job = updateJob(projectId, job, { charged: true, ...(s.usd !== undefined ? { usd: s.usd } : {}) });
-  await finish(projectId, job, { url: s.url });
+  const draftId = !job.request.draft && job.quality !== "final" && routeOfJob(job)?.draft ? job.remote?.id : undefined;
+  await finish(projectId, job, { url: s.url, ...(draftId ? { draftId } : {}) });
 }
 
 /**
@@ -1939,35 +2246,42 @@ async function stepTein(projectId: string, job: MakeJob, key: string) {
  */
 async function stepRunway(projectId: string, job: MakeJob, key: string) {
   if (!job.remote) {
-    const { project, dir } = loadProject(projectId, job.cut);
     const r = job.request;
-    const picture = (id: string) => {
-      const a = project.assets.find((x) => x.id === id);
-      if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
-      return a;
-    };
-    const upload = (id: string) => runwayUpload(key, assetPath(project, dir, picture(id)));
-    // A clip from a picture comes out the picture's shape. Where Runway wants a size said even so, it's the one
-    // nearest the picture's (the cut's, when the picture's isn't known), so little is cropped.
-    const first = r.start ? picture(r.start) : undefined;
-    const format = project.formats[0]!;
-    const shape = first && (first.width && first.height ? aspectOf(first.width, first.height) : aspectOf(format.width, format.height));
-    // A clip's references only go with a start frame on models whose Runway route supports both (Kling 4.0).
-    const baseRefs = job.op === "video" && r.start && job.shape !== "kling_4" ? undefined : await prepareJobRefs(project, dir, r, (file) => runwayUpload(key, file));
-    const cam = await cameraArgs(projectId, project, dir, job, (f) => runwayUpload(key, f), baseRefs);
-    const aud = await audioRefArgs(project, dir, job, (f) => runwayUpload(key, f), ".wav");
-    const input = runwayInput(job.shape, job.endpoint, {
-      prompt: cam.prompt,
-      quality: job.quality,
-      seconds: r.seconds,
-      aspect: r.aspect ?? shape,
-      start: r.start && (await upload(r.start)),
-      end: r.end && (await upload(r.end)),
-      refs: cam.refs,
-      audioRefs: aud.audioRefs,
-      muteAudio: aud.muteAudio,
-      camera: cam.camera,
-    });
+    let input: ReturnType<typeof runwayInput>;
+    if (r.draft) {
+      input = runwayInput(job.shape, job.endpoint, { prompt: r.prompt, quality: "final", draftId: r.draft.id });
+    } else {
+      const { project, dir } = loadProject(projectId, job.cut);
+      const picture = (id: string) => {
+        const a = project.assets.find((x) => x.id === id);
+        if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
+        return a;
+      };
+      const upload = (id: string) => runwayUpload(key, assetPath(project, dir, picture(id)));
+      // A clip from a picture comes out the picture's shape. Where Runway wants a size said even so, it's the one
+      // nearest the picture's (the cut's, when the picture's isn't known), so little is cropped.
+      const first = r.start ? picture(r.start) : undefined;
+      const format = project.formats[0]!;
+      const shape = first && (first.width && first.height ? aspectOf(first.width, first.height) : aspectOf(format.width, format.height));
+      // A clip's references only go with a start frame on models whose Runway route supports both (Kling 4.0).
+      const baseRefs = job.op === "video" && r.start && job.shape !== "kling_4" ? undefined : await prepareJobRefs(project, dir, r, (file) => runwayUpload(key, file));
+      const cam = await cameraArgs(projectId, project, dir, job, (f) => runwayUpload(key, f), baseRefs);
+      const aud = await audioRefArgs(project, dir, job, (f) => runwayUpload(key, f), ".wav");
+      const vids = await videoRefArgs(project, dir, job, (f) => runwayUpload(key, f));
+      input = runwayInput(job.shape, job.endpoint, {
+        prompt: cam.prompt,
+        quality: job.quality,
+        seconds: r.seconds,
+        aspect: r.aspect ?? shape,
+        start: r.start && (await upload(r.start)),
+        end: r.end && (await upload(r.end)),
+        refs: cam.refs,
+        audioRefs: aud.audioRefs,
+        ...(vids?.length ? { videoRefs: vids } : {}),
+        muteAudio: aud.muteAudio,
+        camera: cam.camera,
+      });
+    }
     const { remote, usd } = await runwaySubmit(key, input);
     updateJob(projectId, job, { status: "running", remote, ...(usd !== undefined ? { usd } : {}) });
     return;
@@ -1982,7 +2296,8 @@ async function stepRunway(projectId: string, job: MakeJob, key: string) {
   if (s.error) throw new FalError(s.error, true);
   if (!s.url) throw new FalError("Runway finished but didn't send a file", true);
   if (!job.charged) job = updateJob(projectId, job, { charged: true });
-  await finish(projectId, job, { url: s.url });
+  const draftId = !job.request.draft && job.quality !== "final" && routeOfJob(job)?.draft ? job.remote?.id : undefined;
+  await finish(projectId, job, { url: s.url, ...(draftId ? { draftId } : {}) });
 }
 
 /**
@@ -1993,37 +2308,44 @@ async function stepRunway(projectId: string, job: MakeJob, key: string) {
  */
 async function stepHiggsfield(projectId: string, job: MakeJob, key: string) {
   if (!job.remote) {
-    const { project, dir } = loadProject(projectId, job.cut);
     const r = job.request;
-    const picture = (id: string) => {
-      const a = project.assets.find((x) => x.id === id);
-      if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
-      return a;
-    };
-    const upload = (id: string) => higgsfieldUpload(key, assetPath(project, dir, picture(id)));
-    // Give models whose image-to-video defaults to 16:9 (MAGI-2) the board's own shape when aspect was left to the start frame.
-    const first = r.start ? picture(r.start) : undefined;
-    const format = project.formats[0]!;
-    const boardAspect = first && (first.width && first.height ? aspectOf(first.width, first.height) : aspectOf(format.width, format.height));
-    // A clip's references only go with a start frame on models whose Higgsfield route supports both (Kling 4.0).
-    const baseRefs = r.start && job.shape !== "kling-v4.0" ? undefined : await prepareJobRefs(project, dir, r, (file) => higgsfieldUpload(key, file));
-    const cam = await cameraArgs(projectId, project, dir, job, (f) => higgsfieldUpload(key, f), baseRefs);
-    const aud = await audioRefArgs(project, dir, job, (f) => higgsfieldUpload(key, f), ".wav");
-    const input = higgsfieldInput(job.shape, job.endpoint, {
-      prompt: cam.prompt,
-      quality: job.quality,
-      seconds: r.seconds,
-      aspect: r.aspect ?? boardAspect,
-      seed: r.seed,
-      start: r.start && (await upload(r.start)),
-      end: r.end && (await upload(r.end)),
-      refs: cam.refs,
-      audioRefs: aud.audioRefs,
-      muteAudio: aud.muteAudio,
-      camera: cam.camera,
-      // The clip whose movement a take copies (Kling's motion control).
-      video: r.drive && (await higgsfieldUpload(key, await driveClip(project, dir, job))),
-    });
+    let input: ReturnType<typeof higgsfieldInput>;
+    if (r.draft) {
+      input = higgsfieldInput(job.shape, job.endpoint, { prompt: r.prompt, quality: "final", draftId: r.draft.id });
+    } else {
+      const { project, dir } = loadProject(projectId, job.cut);
+      const picture = (id: string) => {
+        const a = project.assets.find((x) => x.id === id);
+        if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
+        return a;
+      };
+      const upload = (id: string) => higgsfieldUpload(key, assetPath(project, dir, picture(id)));
+      // Give models whose image-to-video defaults to 16:9 (MAGI-2) the board's own shape when aspect was left to the start frame.
+      const first = r.start ? picture(r.start) : undefined;
+      const format = project.formats[0]!;
+      const boardAspect = first && (first.width && first.height ? aspectOf(first.width, first.height) : aspectOf(format.width, format.height));
+      // A clip's references only go with a start frame on models whose Higgsfield route supports both (Kling 4.0).
+      const baseRefs = r.start && job.shape !== "kling-v4.0" ? undefined : await prepareJobRefs(project, dir, r, (file) => higgsfieldUpload(key, file));
+      const cam = await cameraArgs(projectId, project, dir, job, (f) => higgsfieldUpload(key, f), baseRefs);
+      const aud = await audioRefArgs(project, dir, job, (f) => higgsfieldUpload(key, f), ".wav");
+      const vids = await videoRefArgs(project, dir, job, (f) => higgsfieldUpload(key, f));
+      input = higgsfieldInput(job.shape, job.endpoint, {
+        prompt: cam.prompt,
+        quality: job.quality,
+        seconds: r.seconds,
+        aspect: r.aspect ?? boardAspect,
+        seed: r.seed,
+        start: r.start && (await upload(r.start)),
+        end: r.end && (await upload(r.end)),
+        refs: cam.refs,
+        audioRefs: aud.audioRefs,
+        ...(vids?.length ? { videoRefs: vids } : {}),
+        muteAudio: aud.muteAudio,
+        camera: cam.camera,
+        // The clip whose movement a take copies (Kling's motion control).
+        video: r.drive && (await higgsfieldUpload(key, await driveClip(project, dir, job))),
+      });
+    }
     if (!job.once) job = updateJob(projectId, job, { once: randomUUID() });
     const usd = await higgsfieldEstimate(key, input);
     const remote = await higgsfieldSubmit(key, input, job.once!);
@@ -2038,7 +2360,8 @@ async function stepHiggsfield(projectId: string, job: MakeJob, key: string) {
   if (s.error) throw new FalError(s.error, true);
   if (!s.url) throw new FalError("Higgsfield finished but didn't send a file", true);
   if (!job.charged) job = updateJob(projectId, job, { charged: true });
-  await finish(projectId, job, { url: s.url });
+  const draftId = !job.request.draft && job.quality !== "final" && routeOfJob(job)?.draft ? job.remote?.id : undefined;
+  await finish(projectId, job, { url: s.url, ...(draftId ? { draftId } : {}), ...(draftId && s.expiresAt ? { draftExpiresAt: s.expiresAt } : {}) });
 }
 
 type OpenRouterStageHost = { host: "fal" | "higgsfield" | "tein"; key: string };
@@ -2144,7 +2467,7 @@ async function stepOpenRouter(projectId: string, job: MakeJob, key: string) {
       return a;
     };
     const encode = (id: string) => openrouterDataUrl(assetPath(project, dir, picture(id)));
-    const needsVideoStage = !!r.camera && !isCameraSheet(r.camera);
+    const needsVideoStage = (!!r.camera && !isCameraSheet(r.camera)) || !!r.videoRefs?.length;
     const needsAudioStage = !!r.audioRefs?.length || !!r.speech;
     // Check that an HTTPS staging host is available before spending time rendering a blockout or mixing audio.
     const videoHosts = needsVideoStage ? await openRouterMediaHosts("video") : undefined;
@@ -2166,6 +2489,7 @@ async function stepOpenRouter(projectId: string, job: MakeJob, key: string) {
       : (f: string) => openrouterDataUrl(f);
     const cam = await cameraArgs(projectId, project, dir, job, camUpload, baseRefs, videoLimit);
     const aud = await audioRefArgs(project, dir, job, (f) => stageOpenRouterMedia("audio", f, audioHosts), ".mp3");
+    const vids = await videoRefArgs(project, dir, job, (f) => stageOpenRouterMedia("video", f, videoHosts), videoLimit);
     const body = openrouterVideoInput(job.shape, job.endpoint, {
       prompt: cam.prompt,
       quality: job.quality,
@@ -2177,6 +2501,7 @@ async function stepOpenRouter(projectId: string, job: MakeJob, key: string) {
       refs: cam.refs,
       audio: r.speech && (await stageOpenRouterMedia("audio", await speechSound(project, dir, job, join(dir, ".cache", "speech", `${job.id}.mp3`)), audioHosts)),
       audioRefs: aud.audioRefs,
+      ...(vids?.length ? { videoRefs: vids } : {}),
       muteAudio: aud.muteAudio,
       camera: cam.camera,
     });
@@ -2319,9 +2644,20 @@ async function cameraClip(projectId: string, project: Project, dir: string, job:
   const fps = Math.min(CAMERA_FPS.max, Math.max(CAMERA_FPS.min, Math.round(info.fps ?? 30)));
   const file = join(work, `${job.id}.mp4`);
   const { most, said } = limit ?? CAMERA_BYTES[job.route] ?? CAMERA_BYTES.tein!;
+  // Preserve audio for re-angling and video extension so Seedance/MAGI-2 keep dialogue, timing, and ambience.
+  const keepAudio = job.request.cameraKind === "reangle" || job.request.cameraKind === "extend";
+  const audioArgs = keepAudio ? ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k"] : ["-an"];
   try {
     for (const crf of [20, 28, 34]) {
-      await exec("ffmpeg", ["-v", "error", "-y", "-ss", from.toFixed(3), "-t", (to - from).toFixed(3), "-i", src, "-an", "-vf", `scale=${size.width}:${size.height}:flags=lanczos,fps=${fps}`, "-c:v", "libx264", "-crf", String(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", file]);
+      await exec("ffmpeg", [
+        "-v", "error", "-y",
+        "-ss", from.toFixed(3), "-t", (to - from).toFixed(3),
+        "-i", src,
+        ...audioArgs,
+        "-vf", `scale=${size.width}:${size.height}:flags=lanczos,fps=${fps}`,
+        "-c:v", "libx264", "-crf", String(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        file,
+      ]);
       if (statSync(file).size <= most) {
         if (isCameraBlockout(c) && !job.request.cameraFile) {
           const snap = persistBlockoutSnapshot(projectId, dir, job, file, "video");
@@ -2335,6 +2671,91 @@ async function cameraClip(projectId: string, project: Project, dir: string, job:
   } finally {
     if (renderedTemp) rmSync(src, { force: true });
   }
+}
+
+/**
+ * Transcodes and uploads additional multimodal reference videos (`cast-video` voiceSheets, `prop-scale` clips, or
+ * general video refs) within the route's byte limit, preserving audio for speaking/dialogue refs and stripping audio
+ * for silent prop-scale refs.
+ */
+async function videoRefArgs(
+  project: Project,
+  dir: string,
+  job: MakeJob,
+  upload: (file: string) => Promise<string> | string,
+  limit?: { most: number; said: string },
+): Promise<FalVideoRef[] | undefined> {
+  const list = job.request.videoRefs;
+  if (!list?.length) return undefined;
+  const work = join(dir, ".cache", "videoref");
+  mkdirSync(work, { recursive: true });
+  const { most, said } = limit ?? CAMERA_BYTES[job.route] ?? CAMERA_BYTES.tein!;
+  const out: FalVideoRef[] = [];
+  for (const [i, vr] of list.entries()) {
+    const clip = project.assets.find((a) => a.id === vr.asset);
+    if (!clip) throw new FalError(`The reference video "${vr.asset}" isn't in the project any more`, true);
+    const src = assetPath(project, dir, clip);
+    const info = await probe(src);
+    if (info.kind !== "video" || !info.width || !info.height) throw new FalError(`Reference video "${vr.asset}" can't be read`, true);
+    const size = cameraSize(info.width, info.height);
+    const fps = Math.min(CAMERA_FPS.max, Math.max(CAMERA_FPS.min, Math.round(info.fps ?? 30)));
+    const file = join(work, `${job.id}-${i}.mp4`);
+    const keepAudio = vr.kind === "prop-scale" ? false : vr.kind === "clip" ? vr.keepAudio !== false : true;
+    const audioArgs = keepAudio ? ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k"] : ["-an"];
+    const vrFrom = vr.from ?? 0;
+    const vrTo = vr.to ?? info.duration ?? vrFrom + 5;
+    let ok = false;
+    for (const crf of [20, 28, 34]) {
+      await exec("ffmpeg", [
+        "-v", "error", "-y",
+        "-ss", vrFrom.toFixed(3), "-t", Math.max(0.1, vrTo - vrFrom).toFixed(3),
+        "-i", src,
+        ...audioArgs,
+        "-vf", `scale=${size.width}:${size.height}:flags=lanczos,fps=${fps}`,
+        "-c:v", "libx264", "-crf", String(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        file,
+      ]);
+      if (statSync(file).size <= most) {
+        ok = true;
+        break;
+      }
+    }
+    if (!ok) throw new FalError(`Reference video "${vr.asset}" is ${(statSync(file).size / 1024 / 1024).toFixed(1)} MB even made small, more than ${said}.`, true);
+    const role: FalVideoRef["role"] = vr.kind === "clip" ? (vr.role ?? "reference") : vr.kind;
+    out.push({ url: await upload(file), role, ...(vr.label ? { label: vr.label } : {}) });
+  }
+  return out;
+}
+
+/**
+ * Tein Seedance 2.5 voice fallback: wraps voice-only `audioRefs` into whole-second black-screen 720p H.264/AAC MP4s
+ * so Tein (which accepts `reference_video` + real people, without a dedicated audio field) can still lock voice timbre.
+ */
+async function teinVoiceVideoArgs(
+  project: Project,
+  dir: string,
+  job: MakeJob,
+  upload: (file: string) => Promise<string> | string,
+): Promise<FalVideoRef[] | undefined> {
+  const list = job.request.audioRefs;
+  if (!list?.length) return undefined;
+  const work = join(dir, ".cache", "videoref");
+  mkdirSync(work, { recursive: true });
+  const out: FalVideoRef[] = [];
+  for (const [i, ar] of list.entries()) {
+    if (ar.kind !== "voice" && !(ar.kind === "asset" && ar.role === "voice")) continue;
+    const a = project.assets.find((x) => x.id === ar.asset);
+    if (!a) throw new FalError(`The audio reference "${ar.asset}" isn't in the project any more`, true);
+    const clean = cleanPath(dir, a);
+    const src = clean && existsSync(clean) ? clean : assetPath(project, dir, a);
+    const span = Math.max(2, ar.to - ar.from);
+    const wav = join(work, `${job.id}-voice-${i}.wav`);
+    const mp4 = join(work, `${job.id}-voice-${i}.mp4`);
+    await laySound([{ file: src, from: Math.max(0, ar.from), at: 0, duration: Math.max(0.1, ar.to - ar.from) }], span, wav);
+    await wrapAudioAsBlackVideo(wav, mp4, { minSeconds: 2, maxSeconds: 15 });
+    out.push({ url: await upload(mp4), role: "voice-video", ...(ar.label ? { label: ar.label } : {}) });
+  }
+  return out.length ? out : undefined;
 }
 
 /**
@@ -2783,22 +3204,34 @@ async function download(projectId: string, job: MakeJob, out: { url: string; con
 const EXT: Record<string, string> = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "video/mp4": ".mp4", "video/quicktime": ".mov" };
 
 /** A finished take: where the service has it, or the file it was already saved to. */
-type Taken = { url: string; contentType?: string; headers?: Record<string, string>; seed?: number } | { file: string; seed?: undefined };
+type Taken =
+  | { url: string; contentType?: string; headers?: Record<string, string>; seed?: number; draftId?: string; draftExpiresAt?: string }
+  | { file: string; seed?: undefined; draftId?: undefined; draftExpiresAt?: undefined };
 
 /**
  * Downloads the take into made/takes/ (unless it's there already) and adds it as an asset, once: a job picked up again
  * after a crash finds its own.
  */
 async function bringIn(projectId: string, job: MakeJob, out: Taken): Promise<Asset> {
-  const have = loadProject(projectId, job.cut).project.assets.find((a) => a.provenance?.job === job.id);
+  const existingProject = loadProject(projectId, job.cut).project;
+  const have = existingProject.assets.find((a) => a.provenance?.job === job.id);
   if (have) return have;
   const file = "file" in out ? out.file : await download(projectId, job, out);
   // A still that came back letterboxed would make a clip with the bars in it; a file that won't read is left as it is.
   const bars = job.op === "image" ? await unletterbox(file).catch(() => undefined) : undefined;
   const r = job.request;
+  const draftSource = r.draft ? existingProject.assets.find((a) => a.id === r.draft!.asset) : undefined;
+  const draftParams = (draftSource?.provenance?.params ?? {}) as {
+    start?: string;
+    end?: string;
+    camera?: Camera;
+    cameraKind?: CameraKind;
+    audioRefs?: AudioRef[];
+    shotSeconds?: number;
+  };
   // One that lip-syncs or follows timeline-synced music/speech comes back with audio the cut's own mix already plays
   // (ComfyUI's takes are trimmed silent); strip its track to prevent echo. A file that won't read is left as it is.
-  if ((r.speech || hasTimelineAudioRef(r.audioRefs)) && !("file" in out)) await silence(file).catch(() => undefined);
+  if ((r.speech || hasTimelineAudioRef(r.audioRefs ?? draftParams.audioRefs)) && !("file" in out)) await silence(file).catch(() => undefined);
   const v = job.versionOf;
   if (v && (v.keepAudio || v.audioFile)) {
     const { project, dir } = loadProject(projectId, job.cut);
@@ -2816,12 +3249,30 @@ async function bringIn(projectId: string, job: MakeJob, out: Taken): Promise<Ass
   const sk: SheetKind | undefined = job.sheet ? (job.sheetKind ?? (job.portrait ? "portrait" : "sheet")) : undefined;
   const followed = r.camera && "asset" in r.camera ? r.camera.asset : undefined;
   const audioAssets = (r.audioRefs ?? []).flatMap((a) => ("asset" in a ? [a.asset] : []));
-  const from = [r.start, r.end, ...packedRefAssets(r.packedRefs, r.refs), r.drive?.asset, r.clip?.asset, followed, v?.asset, r.speech && "asset" in r.speech ? r.speech.asset : undefined, ...audioAssets].filter((x): x is string => !!x);
-  return addAsset(projectId, file, {
+  const videoAssets = (r.videoRefs ?? []).map((vr) => vr.asset);
+  const from = [r.draft?.asset, r.start, r.end, ...packedRefAssets(r.packedRefs, r.refs), r.drive?.asset, r.clip?.asset, followed, v?.asset, r.speech && "asset" in r.speech ? r.speech.asset : undefined, ...audioAssets, ...videoAssets, r.extend?.asset].filter((x): x is string => !!x);
+  const createdAt = new Date().toISOString();
+  const draftMeta = !r.draft && job.quality !== "final" && out.draftId ? routeOfJob(job)?.draft : undefined;
+  const draftExpiresAt = (() => {
+    if (!draftMeta) return undefined;
+    const byDays = new Date(Date.parse(createdAt) + draftMeta.expiresDays * 86_400_000).toISOString();
+    if (out.draftExpiresAt && Number.isFinite(Date.parse(out.draftExpiresAt))) {
+      return Date.parse(out.draftExpiresAt) < Date.parse(byDays) ? out.draftExpiresAt : byDays;
+    }
+    return byDays;
+  })();
+  const inheritedStart = r.start ?? draftParams.start;
+  const inheritedEnd = r.end ?? draftParams.end;
+  const inheritedCamera = r.camera ?? draftParams.camera;
+  const inheritedCameraKind = r.cameraKind ?? draftParams.cameraKind;
+  const inheritedAudioRefs = r.audioRefs?.length ? r.audioRefs : draftParams.audioRefs;
+  const inheritedShotSeconds = r.draft ? (draftParams.shotSeconds ?? r.shotSeconds) : r.shotSeconds;
+  const added = await addAsset(projectId, file, {
     id: v ? `${v.asset}-${v.tag ?? "version"}` : job.sheet ? `${job.sheet.replace("/", "-")}-${sk}` : `${job.shot ?? job.op}-take`,
     label: v?.label ?? (r.prompt.length > 60 ? `${r.prompt.slice(0, 57).trimEnd()}…` : r.prompt),
     tags: [v?.tag ?? (sk ?? "take")],
-    ...(v ? { version: { of: v.asset, from: Math.round(v.from * 10000) / 10000 } } : {}),
+    ...(v && !v.skipVersion ? { version: { of: v.asset, from: Math.round(v.from * 10000) / 10000 } } : {}),
+    ...(v?.registerAngle ? { angle: v.registerAngle } : {}),
     provenance: {
       source: "generated",
       provider: job.route,
@@ -2831,30 +3282,45 @@ async function bringIn(projectId: string, job: MakeJob, out: Taken): Promise<Ass
       seed: out.seed ?? r.seed,
       ...(from.length ? { refs: [...new Set(from)] } : {}),
       costUsd: job.usd,
-      createdAt: new Date().toISOString(),
+      createdAt,
       op: v?.op ?? job.op,
+      ...(r.editDepth !== undefined ? { editDepth: r.editDepth } : {}),
+      ...(r.rootAsset ? { rootAsset: r.rootAsset } : {}),
       params: {
         model: job.model,
         prompt: r.prompt,
-        ...(r.start ? { start: r.start } : {}),
-        ...(r.end ? { end: r.end } : {}),
+        ...(r.draft ? { fromDraft: r.draft.asset } : {}),
+        ...(inheritedStart ? { start: inheritedStart } : {}),
+        ...(inheritedEnd ? { end: inheritedEnd } : {}),
         ...(r.seconds !== undefined ? { seconds: r.seconds } : {}),
-        ...(r.shotSeconds !== undefined ? { shotSeconds: r.shotSeconds } : {}),
+        ...(inheritedShotSeconds !== undefined ? { shotSeconds: inheritedShotSeconds } : {}),
         ...(r.aspect ? { aspect: r.aspect } : {}),
         ...(job.quality ? { quality: job.quality } : {}),
         ...(r.drive ? { drive: r.drive } : {}),
         ...(r.speech ? { speech: r.speech } : {}),
         ...(r.clip ? { clip: r.clip } : {}),
-        ...(r.camera ? { camera: r.camera } : {}),
-        ...(r.cameraKind ? { cameraKind: r.cameraKind } : {}),
-        ...(r.audioRefs?.length ? { audioRefs: r.audioRefs } : {}),
+        ...(inheritedCamera ? { camera: inheritedCamera } : {}),
+        ...(inheritedCameraKind ? { cameraKind: inheritedCameraKind } : {}),
+        ...(inheritedAudioRefs?.length ? { audioRefs: inheritedAudioRefs } : {}),
+        ...(r.videoRefs?.length ? { videoRefs: r.videoRefs } : {}),
+        ...(r.extend ? { extend: r.extend } : {}),
+        ...(r.multiShot ? { multiShot: true } : {}),
         ...(v?.params ?? {}),
         ...(job.comfy ? { workflow: `${job.endpoint}.${job.comfy.profile}` } : {}),
         ...(bars ? { letterbox: `removed ${bars.top + bars.bottom}px of bars` } : {}),
       },
       job: job.id,
+      ...(draftMeta && out.draftId ? { draft: { id: out.draftId, ...(draftExpiresAt ? { expiresAt: draftExpiresAt } : {}) } } : {}),
     },
   });
+  // When re-angling registers a new angle clip in a multicam group, also place the source clip at offset 0 in that group if it isn't grouped yet.
+  if (v?.registerAngle) {
+    updateFile(projectId, (d) => {
+      const src = d.assets.find((a) => a.id === v.asset);
+      if (src && !src.angle) src.angle = { group: v.registerAngle!.group, offset: 0 };
+    });
+  }
+  return added;
 }
 
 type Generated = Extract<ShotContent, { kind: "generated" }>;
@@ -2893,9 +3359,14 @@ async function attach(projectId: string, job: MakeJob, asset: Asset) {
               ? (["faceSheet", "faceSheets"] as const)
               : sk === "outfit-sheet"
                 ? (["outfitSheet", "outfitSheets"] as const)
-                : (["sheet", "sheets"] as const);
+                : sk === "voice-sheet"
+                  ? (["voiceSheet", "voiceSheets"] as const)
+                  : (["sheet", "sheets"] as const);
         if (target[one]) target[many] = [...(target[many] ?? []), asset.id];
         else target[one] = asset.id;
+      } else if (m.kind === "prop" && sk === "prop-scale") {
+        if (m.scaleVideo) m.scaleVideos = [...(m.scaleVideos ?? []), asset.id];
+        else m.scaleVideo = asset.id;
       } else if (m.kind === "wardrobe") {
         if (target.outfitSheet) target.outfitSheets = [...(target.outfitSheets ?? []), asset.id];
         else target.outfitSheet = asset.id;
@@ -2915,14 +3386,44 @@ async function attach(projectId: string, job: MakeJob, asset: Asset) {
       g.takes = [...(g.takes ?? []), asset.id];
       const showing = g.take ? p.assets.find((a) => a.id === g.take) : undefined;
       const r = job.request;
-      // A take with its mouths changed is the clip it was made from, made better.
+      // A take with its mouths changed or a draft finalized at 1080p replaces the take it was made from.
       const dubbed = !!r.clip && r.clip.asset === showing?.id;
-      const better = asset.kind === "video" && (showing?.kind === "image" || dubbed || (job.quality === "final" && qualityOf(showing) !== "final"));
+      const finalized = !!r.draft;
+      const draftSource = finalized ? p.assets.find((a) => a.id === r.draft!.asset) : undefined;
+      const draftParams = (draftSource?.provenance?.params ?? {}) as {
+        start?: string;
+        end?: string;
+        camera?: Camera;
+        audioRefs?: AudioRef[];
+        shotSeconds?: number;
+      };
+      const better =
+        asset.kind === "video" &&
+        (showing?.kind === "image" || dubbed || (finalized && showing?.id === r.draft!.asset) || (job.quality === "final" && qualityOf(showing) !== "final"));
       if (!showing || better) {
-        const spare = takeLead(r, asset.kind === "video" ? asset.duration : undefined, (id) => p.assets.find((a) => a.id === id)?.duration);
-        // What it was made from: the clip's own board and movement, for one whose mouths were changed.
-        const made = dubbed ? g : r;
-        const { start: _s, end: _e, in: _i, refs: _r, drive: _d, camera: kept, speech: _p, audioRefs: keptAudio, ...rest } = g;
+        const leadAsk = finalized
+          ? {
+              ...r,
+              start: draftParams.start,
+              end: draftParams.end,
+              camera: draftParams.camera,
+              audioRefs: draftParams.audioRefs,
+              shotSeconds: draftParams.shotSeconds ?? r.shotSeconds,
+            }
+          : r;
+        const spare = takeLead(leadAsk, asset.kind === "video" ? asset.duration : undefined, (id) => p.assets.find((a) => a.id === id)?.duration);
+        // What it was made from: the clip's own board and movement, for one whose mouths were changed or finalized from a draft.
+        const made = dubbed
+          ? g
+          : finalized
+            ? {
+                start: draftParams.start ?? g.start,
+                end: draftParams.end ?? g.end,
+                refs: draftSource?.provenance?.refs?.filter((id) => p.assets.find((a) => a.id === id)?.kind === "image") ?? g.refs,
+                drive: g.drive,
+              }
+            : r;
+        const { start: _s, end: _e, in: _i, refs: _r, drive: _d, camera: kept, speech: _p, audioRefs: keptAudio, videoRefs: keptVideo, extend: _ex, ...rest } = g;
         Object.assign(rest, {
           take: asset.id,
           ...(asset.kind === "video" ? { clipPrompt: r.prompt } : { prompt: r.prompt }),
@@ -2932,10 +3433,43 @@ async function attach(projectId: string, job: MakeJob, asset: Asset) {
           ...(made.end ? { end: made.end } : {}),
           ...(made.refs?.length ? { refs: made.refs } : {}),
           ...(made.drive ? { drive: made.drive } : {}),
-          // The camera and audio references this take kept; one with its mouths changed is still the clip that kept them.
-          ...(dubbed ? (kept ? { camera: kept } : {}) : r.camera ? { camera: cameraOnShot(r.camera) } : {}),
+          // The camera and audio references this take kept; one with its mouths changed or finalized from a draft keeps them.
+          ...(dubbed
+            ? kept
+              ? { camera: kept }
+              : {}
+            : finalized
+              ? draftParams.camera
+                ? { camera: cameraOnShot(draftParams.camera) }
+                : kept
+                  ? { camera: kept }
+                  : {}
+              : r.camera && !r.extend
+                ? { camera: cameraOnShot(r.camera) }
+                : {}),
           ...(r.speech ? { speech: speechOnShot(r.speech) } : {}),
-          ...(dubbed ? (keptAudio?.length ? { audioRefs: keptAudio } : {}) : r.audioRefs?.length ? { audioRefs: r.audioRefs } : {}),
+          ...(dubbed
+            ? keptAudio?.length
+              ? { audioRefs: keptAudio }
+              : {}
+            : finalized
+              ? draftParams.audioRefs?.length
+                ? { audioRefs: draftParams.audioRefs }
+                : keptAudio?.length
+                  ? { audioRefs: keptAudio }
+                  : {}
+              : r.audioRefs?.length
+                ? { audioRefs: r.audioRefs }
+                : {}),
+          ...(dubbed
+            ? keptVideo?.length
+              ? { videoRefs: keptVideo }
+              : {}
+            : r.videoRefs?.length
+              ? { videoRefs: r.videoRefs }
+              : {}),
+          ...(r.extend ? { extend: r.extend } : {}),
+          ...(r.multiShot ? { multiShot: true } : {}),
           ...(spare > 0 ? { in: Math.round(spare * 1000) / 1000 } : {}),
         });
         s.content = rest;
@@ -2956,14 +3490,19 @@ export function describeJob(j: MakeJob): string {
   const s = j.request.speech;
   const c = j.request.clip;
   const ar = j.request.audioRefs;
+  const vr = j.request.videoRefs;
   const sheetDesc =
     j.sheetKind === "face-sheet"
       ? "360° face sheet"
       : j.sheetKind === "outfit-sheet"
         ? "outfit sheet"
-        : j.sheetKind === "portrait" || j.portrait
-          ? "portrait"
-          : "sheet";
+        : j.sheetKind === "voice-sheet"
+          ? "speaking reference"
+          : j.sheetKind === "prop-scale"
+            ? "prop scale video"
+            : j.sheetKind === "portrait" || j.portrait
+              ? "portrait"
+              : "sheet";
   const what = [
     j.shot ? `shot ${j.shot}` : j.sheet ? `${sheetDesc} for @${j.sheet}` : j.op,
     model,
@@ -2973,7 +3512,11 @@ export function describeJob(j: MakeJob): string {
     d ? `following ${d.asset} ${d.from}–${d.to}s` : "",
     s ? `saying ${"lines" in s ? `line${s.lines.length === 1 ? "" : "s"} ${s.lines.join(", ")}` : `${s.asset} ${s.from}–${s.to}s`}` : "",
     c ? `with the mouths changed in ${c.asset} ${c.from}–${c.to}s` : "",
+    j.request.extend ? `extending ${j.request.extend.asset}` : "",
+    j.request.cameraKind === "reangle" ? "re-angling" : "",
     ar?.length ? `with ${ar.length} audio ref${ar.length === 1 ? "" : "s"}` : "",
+    vr?.length ? `with ${vr.length} video ref${vr.length === 1 ? "" : "s"}` : "",
+    j.request.draft ? `finalizing draft ${j.request.draft.asset}` : "",
   ]
     .filter(Boolean)
     .join(" · ");

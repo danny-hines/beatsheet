@@ -99,6 +99,8 @@ let failFalUpload = false;
 let server: Server;
 let base = "";
 const polls = new Map<string, number>();
+// Always 6 days in the future so mock Higgsfield drafts never look expired on any test date.
+const hfExpires = new Date(Date.now() + 6 * 86_400_000).toISOString();
 // The clip a service sends back: 6 seconds, 9:16, with its own sound (as a lip-synced one comes back saying its line).
 const clipMade = join(root, "made.mp4");
 
@@ -225,8 +227,8 @@ beforeAll(async () => {
           const links = { request_id: id, status_url: `${base}/higgsfield/requests/${id}/status`, cancel_url: `${base}/higgsfield/requests/${id}/cancel` };
           if (n < 3) return send(200, { ...links, status: n === 1 ? "queued" : "in_progress" });
           if (made.moderated) return send(200, { ...links, status: "nsfw" });
-          if (made.still) return send(200, { status: "completed", request_id: id, expires_at: "2026-11-28T00:00:00Z", images: [{ url: `${base}/out/${id}.jpg` }] });
-          return send(200, { status: "completed", request_id: id, expires_at: "2026-11-28T00:00:00Z", video: { url: `${base}/out/${id}.mp4` } });
+          if (made.still) return send(200, { status: "completed", request_id: id, expires_at: hfExpires, images: [{ url: `${base}/out/${id}.jpg` }] });
+          return send(200, { status: "completed", request_id: id, expires_at: hfExpires, video: { url: `${base}/out/${id}.mp4` } });
         }
         if (req.method === "POST") {
           const estimate = path.startsWith("estimate/");
@@ -333,7 +335,14 @@ beforeAll(async () => {
       const result = url.match(/^\/queue\/([^/]+\/[^/]+)\/requests\/([^/]+)$/);
       if (result) {
         const video = !/banana|image/.test(result[1]!);
-        return send(200, video ? { video: { url: `${base}/out/${result[2]}.mp4`, content_type: "video/mp4" } } : { images: [{ url: `${base}/out/${result[2]}.jpg`, content_type: "image/jpeg" }], seed: 7 });
+        const submit = seen.submits[Number(result[2]!.slice(1)) - 1];
+        const draftId = submit?.input.draft === true ? `fal_draft_${result[2]}` : undefined;
+        return send(
+          200,
+          video
+            ? { video: { url: `${base}/out/${result[2]}.mp4`, content_type: "video/mp4" }, ...(draftId ? { draft_id: draftId } : {}) }
+            : { images: [{ url: `${base}/out/${result[2]}.jpg`, content_type: "image/jpeg" }], seed: 7 },
+        );
       }
       if (req.method === "POST" && url.startsWith("/queue/")) {
         const endpoint = url.slice("/queue/".length);
@@ -523,7 +532,7 @@ describe("Seedance 2.5 through Tein", () => {
 
     expect(tein.uploads).toBe(1);
     expect(tein.submits).toEqual([
-      { model: "seedance-2-5", prompt: "A red kite climbs over the hill", duration: fit.seconds, resolution: "480p", ratio: "adaptive", first_frame: `${base}/out/tein-upload-1.jpg`, idempotency_key: expect.any(String) },
+      { model: "seedance-2-5", prompt: "A red kite climbs over the hill", duration: fit.seconds, resolution: "480p", draft: true, ratio: "adaptive", first_frame: `${base}/out/tein-upload-1.jpg`, idempotency_key: expect.any(String) },
     ]);
     // Nothing went to fal but the board.
     expect(seen.submits).toHaveLength(1);
@@ -600,6 +609,7 @@ describe("Seedance 2.5 through Tein", () => {
       prompt: "x The 2 reference pictures show who and what is in it.",
       duration: 4,
       resolution: "480p",
+      draft: true,
       ratio: "16:9",
       reference_image: ["a", "b"],
     });
@@ -636,7 +646,7 @@ describe("Runway as the provider", () => {
     // The board went to the address Runway gave for it, and the take is asked for in the board's shape (1080×1920).
     expect(runway).toMatchObject({ uploads: [expect.stringMatching(/\.jpg$/)], stored: 1 });
     expect(runway.submits).toEqual([
-      { path: "image_to_video", body: { model: "seedance2_5", promptImage: [{ uri: "runway://upload-1", position: "first" }], promptText: "A red kite climbs over the hill", ratio: "480:854", duration: 4 } },
+      { path: "image_to_video", body: { model: "seedance2_5", promptImage: [{ uri: "runway://upload-1", position: "first" }], promptText: "A red kite climbs over the hill", ratio: "480:854", duration: 4, draft: true } },
     ]);
     // Nothing more went to fal: the board and the take made while it was preferred.
     expect(seen.submits).toHaveLength(2);
@@ -717,6 +727,7 @@ describe("Runway as the provider", () => {
         promptText: "x The 2 reference pictures show who and what is in it. The reference video sets the camera: keep its move, its framing, its timing and where its cuts fall.",
         ratio: "854:480",
         duration: 4,
+        draft: true,
         references: [{ uri: "a" }, { uri: "b" }],
         referenceVideos: [{ type: "video", uri: "c" }],
       },
@@ -775,7 +786,7 @@ describe("Higgsfield as the provider", () => {
 
     // The board went to the address Higgsfield gave for it, and the take keeps the board's shape: none is asked for.
     expect(higgsfield).toMatchObject({ uploads: ["image/jpeg"], stored: 1, estimates: [model] });
-    expect(higgsfield.submits).toEqual([{ model, body: { prompt: "A red kite climbs over the hill", image_url: `${base}/out/hf-upload-1.jpg`, duration: 4, resolution: "480p" } }]);
+    expect(higgsfield.submits).toEqual([{ model, body: { prompt: "A red kite climbs over the hill", image_url: `${base}/out/hf-upload-1.jpg`, duration: 4, resolution: "480p", draft: true } }]);
     // Nothing more went to fal than the board.
     expect(seen.submits).toHaveLength(1);
     // What Higgsfield said the request would cost, in place of the estimate; sent under the job's own key.
@@ -869,7 +880,7 @@ describe("Higgsfield as the provider", () => {
     // Once it has started it can't, which is left as it is.
     await higgsfieldCancel("test-key", remote);
     expect(higgsfield.cancelled).toEqual(["hf_1"]);
-    expect(await higgsfieldStatus("test-key", remote)).toEqual({ state: "done", url: `${base}/out/hf_1.mp4` });
+    expect(await higgsfieldStatus("test-key", remote)).toEqual({ state: "done", url: `${base}/out/hf_1.mp4`, expiresAt: hfExpires });
     await expect(higgsfieldStatus("test-key", { ...remote, status: `${at.replace("/higgsfield/", "/elsewhere/")}/status` })).rejects.toMatchObject({ message: expect.stringContaining("isn't its own"), final: true });
     await expect(higgsfieldStatus("test-key", { ...remote, status: `${base}/higgsfield/requests/nope/status` })).rejects.toMatchObject({ message: "Request not found", final: true });
     await expect(higgsfieldUpload("test-key", "/nowhere/clip.mov")).rejects.toMatchObject({ message: expect.stringContaining("clip.mov is none of them"), final: true });
@@ -907,12 +918,13 @@ describe("Higgsfield as the provider", () => {
       model: seedance("image-to-video"),
       body: { prompt: "x", image_url: "u", end_image_url: "v", duration: 6, resolution: "1080p" },
     });
-    expect(higgsfieldInput("seedance-2.5", seedance("text-to-video"), { prompt: "x", seconds: 4, aspect: "21:9" }).body).toEqual({ prompt: "x", duration: 4, resolution: "480p", aspect_ratio: "21:9" });
+    expect(higgsfieldInput("seedance-2.5", seedance("text-to-video"), { prompt: "x", seconds: 4, aspect: "21:9" }).body).toEqual({ prompt: "x", duration: 4, resolution: "480p", draft: true, aspect_ratio: "21:9" });
     // References, and a clip whose camera it keeps, on its reference endpoint.
     expect(higgsfieldInput("seedance-2.5", seedance("reference-to-video"), { prompt: "x", seconds: 4, aspect: "16:9", refs: ["a", "b"], camera: { url: "c", blockout: false } }).body).toEqual({
       prompt: "x The 2 reference pictures show who and what is in it. The reference video sets the camera: keep its move, its framing, its timing and where its cuts fall.",
       duration: 4,
       resolution: "480p",
+      draft: true,
       aspect_ratio: "16:9",
       image_urls: ["a", "b"],
       video_urls: ["c"],
@@ -1312,6 +1324,7 @@ describe("fal's inputs for each kind of model", () => {
       prompt: "x @Image1 to @Image2 are references for who and what is in it.",
       duration: "6",
       resolution: "480p",
+      draft: true,
       image_urls: ["a", "b"],
       aspect_ratio: "16:9",
     });
@@ -1356,11 +1369,11 @@ describe("cast and sets", () => {
 
     const sent = seen.submits[0]!.input;
     expect(sent.image_urls).toEqual([`${base}/out/uploaded-1.jpg`]);
-    // A photograph, said in so many words: "reference sheet" alone comes back drawn. The face shows once.
+    // A photograph, said in so many words: "reference sheet" alone comes back drawn. Flat 18% neutral mid-gray field & face shown once.
     expect(String(sent.prompt)).toMatch(
-      /^A photographic reference sheet of the cat \(orange tabby, white chest\) in three panels side by side on a plain light gray background: a close-up of the head and face, with anything worn on them; a full-length front view cropped at the neck, so the face shows only once; and a full-length back view\./,
+      /^A photographic reference sheet of the cat \(orange tabby, white chest\) in three panels side by side on a solid, uniformly flat 18% neutral mid-gray color field.*a close-up of the head and face.*a full-length front view cropped at the neck so the face shows only once; and a full-length back view/,
     );
-    expect(String(sent.prompt)).toMatch(/photographed rather than drawn, nothing else in the picture and no text or labels\. The reference photos show the cat: keep the cat's features, markings, colors and shape exactly\.$/);
+    expect(String(sent.prompt)).toMatch(/Relit completely from scratch.*photographed rather than drawn, nothing else in the picture and no text or labels\. The reference photos show the cat: keep the cat's features, markings, colors and shape exactly\.$/);
     const cat = store.loadProject(PROJECT).project.cast!.find((m) => m.id === "cat")!;
     expect(cat.sheet).toBe("cat-sheet");
     expect(store.loadProject(PROJECT).project.assets.find((a) => a.id === "cat-sheet")).toMatchObject({ tags: ["sheet"], provenance: { cast: ["cat"] } });
@@ -1400,7 +1413,7 @@ describe("cast and sets", () => {
     make.startMake(PROJECT, { op: "image", sheet: "cat", count: 1 });
     await make.driveJobs(PROJECT);
     expect(String(seen.submits[1]!.input.prompt)).toMatch(
-      /^A reference sheet of the cat \(orange tabby, white chest\) in three panels .*\. Nothing else in the picture and no text or labels, in the style of hand-drawn \(2D animation, clean ink lines\)\. The reference photos show the cat: keep/,
+      /^A reference sheet of the cat \(orange tabby, white chest\) in three panels .*\. Nothing else in the picture and no text or labels, in the style of hand-drawn \(2D animation, clean ink lines\).*\. The reference photos show the cat: keep/,
     );
     make.startMake(PROJECT, { op: "image", shot: "s2", prompt: "@cat strolls down @alley", count: 1 });
     await make.driveJobs(PROJECT);
@@ -2942,5 +2955,181 @@ describe("decoupled face & wardrobe sheets, procedural compositing, and model-ad
     } finally {
       settings.services = {};
     }
+  });
+});
+
+describe("Seedance 2.5 draft-to-final completion", () => {
+  const shot = (id: string) => store.loadProject(PROJECT).project.shots.find((s) => s.id === id)!;
+  const asset = (id: string) => store.loadProject(PROJECT).project.assets.find((a) => a.id === id)!;
+  const board = async () => {
+    make.startMake(PROJECT, { op: "image", shot: "s2" });
+    await make.driveJobs(PROJECT);
+  };
+
+  it("builds strict, minimal finalize payloads for fal, Tein, Runway, and Higgsfield", async () => {
+    const { falInput, falOutput } = await import("../src/fal.ts");
+    const { teinInput } = await import("../src/tein.ts");
+    const { runwayInput } = await import("../src/runway.ts");
+    const { higgsfieldInput } = await import("../src/higgsfield.ts");
+
+    expect(falInput("seedance-2.5", { prompt: "ignored", draftId: "fal_draft_1", seconds: 4, start: "u", refs: ["a"], aspect: "9:16" })).toEqual({
+      draft_id: "fal_draft_1",
+      resolution: "1080p",
+      output_format: "mp4",
+    });
+    expect(falOutput({ video: { url: "https://x/out.mp4", content_type: "video/mp4" }, draft_id: "fal_draft_1" })).toEqual({
+      url: "https://x/out.mp4",
+      contentType: "video/mp4",
+      seed: undefined,
+      draftId: "fal_draft_1",
+    });
+    expect(teinInput("seedance-2.5", "seedance-2-5", { prompt: "ignored", draftId: "gen_7", seconds: 4, start: "u", aspect: "9:16" })).toEqual({
+      model: "seedance-2-5",
+      finalize: "gen_7",
+      resolution: "1080p",
+    });
+    expect(runwayInput("seedance2_5", "seedance2_5", { prompt: "ignored", draftId: "task_7", seconds: 4, start: "u", aspect: "9:16" })).toEqual({
+      path: "text_to_video",
+      body: { model: "seedance2_5", draftTaskId: "task_7" },
+    });
+    expect(higgsfieldInput("seedance-2.5", "bytedance/seedance-2.5/finalize-draft", { prompt: "ignored", draftId: "hf_7", seconds: 4, start: "u", aspect: "9:16" })).toEqual({
+      model: "bytedance/seedance-2.5/finalize-draft",
+      body: { draft_id: "hf_7", resolution: "1080p" },
+    });
+  });
+
+  it("finalizes a fal 480p Seedance draft at 1080p via draft/complete with zero re-uploads", async () => {
+    await board();
+    provider({ video: "fal" });
+    make.startMake(PROJECT, { op: "video", shot: "s2", prompt: "A red kite climbs over the hill", start: "s2-take", model: "seedance-2.5" });
+    await make.driveJobs(PROJECT);
+
+    const draft = asset("s2-take-2");
+    expect(seen.submits[1]).toMatchObject({
+      endpoint: "bytedance/seedance-2.5/us/image-to-video",
+      input: { prompt: "A red kite climbs over the hill", duration: "4", resolution: "480p", draft: true },
+    });
+    expect(draft.provenance?.draft).toMatchObject({ id: "fal_draft_r2", expiresAt: expect.any(String) });
+
+    // Plan shows finalization with no pictures uploaded.
+    const planned = make.planTake(PROJECT, { op: "video", shot: "s2", fromDraft: "take" });
+    expect(planned).toMatchObject({ fromDraft: "s2-take-2", model: "seedance-2.5", where: "fal", pictures: [] });
+    expect(planned.told).toContain("Finalize 480p draft");
+
+    const uploadsBefore = seen.uploads;
+    const { fit, jobs } = make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "take" });
+    expect(fit).toMatchObject({ model: "seedance-2.5", route: "fal", endpoint: "bytedance/seedance-2.5/us/draft/complete", seconds: 4, usd: 4.656 });
+    await make.driveJobs(PROJECT);
+
+    expect(seen.uploads).toBe(uploadsBefore);
+    expect(seen.submits[2]).toEqual({
+      endpoint: "bytedance/seedance-2.5/us/draft/complete",
+      input: { draft_id: "fal_draft_r2", resolution: "1080p", output_format: "mp4" },
+    });
+    expect(make.listJobs(PROJECT).find((j) => j.id === jobs[0]!.id)).toMatchObject({ status: "done", asset: "s2-take-3" });
+    const finalTake = asset("s2-take-3");
+    expect(finalTake.provenance).toMatchObject({
+      source: "generated",
+      provider: "fal",
+      model: "bytedance/seedance-2.5/us/draft/complete",
+      refs: ["s2-take-2"],
+      params: { model: "seedance-2.5", quality: "final", fromDraft: "s2-take-2", start: "s2-take" },
+    });
+    expect(finalTake.provenance?.draft).toBeUndefined();
+    expect(shot("s2")).toMatchObject({
+      fidelity: "final",
+      content: { kind: "generated", take: "s2-take-3", start: "s2-take", takes: ["s2-take", "s2-take-2", "s2-take-3"] },
+    });
+  });
+
+  it("finalizes a Tein 480p Seedance draft at 1080p via finalize: <job_id> with zero re-uploads", async () => {
+    await board();
+    settings.services = { tein: { addedAt: "2026-11-19" } };
+    provider({ video: "tein" });
+    make.startMake(PROJECT, { op: "video", shot: "s2", prompt: "A red kite climbs over the hill", start: "s2-take", model: "seedance-2.5" });
+    await make.driveJobs(PROJECT);
+
+    const draft = asset("s2-take-2");
+    expect(draft.provenance?.draft).toMatchObject({ id: "gen_1", expiresAt: expect.any(String) });
+
+    const uploadsBefore = tein.uploads;
+    const { fit } = make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "s2-take-2" });
+    expect(fit).toMatchObject({ model: "seedance-2.5", route: "tein", endpoint: "seedance-2-5", seconds: 4, usd: 2.972 });
+    await make.driveJobs(PROJECT);
+
+    expect(tein.uploads).toBe(uploadsBefore);
+    expect(tein.submits[1]).toEqual({ model: "seedance-2-5", finalize: "gen_1", resolution: "1080p", idempotency_key: expect.any(String) });
+    expect(asset("s2-take-3").provenance).toMatchObject({
+      provider: "tein",
+      model: "seedance-2-5",
+      refs: ["s2-take-2"],
+      params: { model: "seedance-2.5", quality: "final", fromDraft: "s2-take-2", start: "s2-take" },
+    });
+    expect(shot("s2")).toMatchObject({ fidelity: "final", content: { take: "s2-take-3" } });
+  });
+
+  it("finalizes a Runway 480p Seedance draft at 1080p via text_to_video + draftTaskId with zero re-uploads", async () => {
+    await board();
+    settings.services = { runway: { addedAt: "2026-11-21" } };
+    provider({ video: "runway" });
+    make.startMake(PROJECT, { op: "video", shot: "s2", prompt: "A red kite climbs over the hill", start: "s2-take", model: "seedance-2.5" });
+    await make.driveJobs(PROJECT);
+
+    expect(asset("s2-take-2").provenance?.draft).toMatchObject({ id: "task_1", expiresAt: expect.any(String) });
+
+    const uploadsBefore = runway.uploads.length;
+    const { fit } = make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "take" });
+    expect(fit).toMatchObject({ model: "seedance-2.5", route: "runway", endpoint: "seedance2_5", seconds: 4, usd: 2.72 });
+    await make.driveJobs(PROJECT);
+
+    expect(runway.uploads).toHaveLength(uploadsBefore);
+    expect(runway.submits[1]).toEqual({ path: "text_to_video", body: { model: "seedance2_5", draftTaskId: "task_1" } });
+    expect(asset("s2-take-3").provenance?.params).toMatchObject({ quality: "final", fromDraft: "s2-take-2", start: "s2-take" });
+    expect(shot("s2")).toMatchObject({ fidelity: "final", content: { take: "s2-take-3" } });
+  });
+
+  it("finalizes a Higgsfield 480p Seedance draft at 1080p via finalize-draft, keeping the earlier server expires_at", async () => {
+    await board();
+    settings.services = { higgsfield: { addedAt: "2026-11-21" } };
+    provider({ video: "higgsfield" });
+    make.startMake(PROJECT, { op: "video", shot: "s2", prompt: "A red kite climbs over the hill", start: "s2-take", model: "seedance-2.5" });
+    await make.driveJobs(PROJECT);
+
+    // Server returned expires_at 6 days out, earlier than the 7-day catalog cap.
+    expect(asset("s2-take-2").provenance?.draft).toEqual({ id: "hf_1", expiresAt: hfExpires });
+
+    const uploadsBefore = higgsfield.uploads.length;
+    const { fit } = make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "take" });
+    expect(fit).toMatchObject({ model: "seedance-2.5", route: "higgsfield", endpoint: "bytedance/seedance-2.5/finalize-draft", seconds: 4, usd: 2.607 });
+    await make.driveJobs(PROJECT);
+
+    expect(higgsfield.uploads).toHaveLength(uploadsBefore);
+    expect(higgsfield.submits[1]).toEqual({ model: "bytedance/seedance-2.5/finalize-draft", body: { draft_id: "hf_1", resolution: "1080p" } });
+    expect(asset("s2-take-3").provenance?.params).toMatchObject({ quality: "final", fromDraft: "s2-take-2", start: "s2-take" });
+    expect(shot("s2")).toMatchObject({ fidelity: "final", content: { take: "s2-take-3" } });
+  });
+
+  it("rejects finalizing a non-draft clip, an OpenRouter clip, an expired draft, or on a different provider", async () => {
+    await board();
+    // Board still is not a draft clip.
+    expect(() => make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "s2-take" })).toThrow("only a video rough can be finalized");
+
+    // OpenRouter Seedance 2.5 rough does not save a draft id.
+    settings.services = { openrouter: { addedAt: "2026-11-21" }, tein: { addedAt: "2026-11-19" } };
+    make.startMake(PROJECT, { op: "video", shot: "s2", prompt: "A red kite climbs over the hill", start: "s2-take", model: "seedance-2.5", via: "openrouter" });
+    await make.driveJobs(PROJECT);
+    expect(asset("s2-take-2").provenance?.draft).toBeUndefined();
+    expect(() => make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "s2-take-2" })).toThrow("wasn't made in draft mode");
+
+    // fal draft cannot be finalized via Tein or once expired.
+    make.startMake(PROJECT, { op: "video", shot: "s2", prompt: "A red kite climbs over the hill", start: "s2-take", model: "seedance-2.5", via: "fal" });
+    await make.driveJobs(PROJECT);
+    expect(() => make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "s2-take-3", via: "tein" })).toThrow("only be finalized on fal");
+
+    store.updateFile(PROJECT, (d) => {
+      const a = d.assets.find((x) => x.id === "s2-take-3")!;
+      a.provenance!.draft!.expiresAt = "2020-01-01T00:00:00Z";
+    });
+    expect(() => make.startMake(PROJECT, { op: "video", shot: "s2", fromDraft: "s2-take-3" })).toThrow("expired");
   });
 });

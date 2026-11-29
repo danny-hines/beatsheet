@@ -104,11 +104,18 @@ export async function falUpload(key: string, file: string): Promise<string> {
   return r.file_url;
 }
 
-/** What a reference video guides: a raw clip's camera, a 3D blockout, a clip being relit, a character swap, or a clay facial performance. */
-export type CameraKind = "clip" | "blockout" | "relight" | "swap" | "perform";
+/** What a reference video guides: a raw clip's camera, a 3D blockout, a clip being relit, a character swap, a clay facial performance, multi-angle re-angling, or seamless extension. */
+export type CameraKind = "clip" | "blockout" | "relight" | "swap" | "perform" | "reangle" | "extend";
 
 /** A multimodal reference audio clip sent alongside reference pictures/videos (e.g. music rhythm, spoken lines, voice timbre, ambience). */
 export type FalAudioRef = { url: string; role?: AudioRefRole; label?: string };
+
+/** An additional multimodal reference video sent alongside any primary `camera` guide (speaking character voiceSheet, prop scale clip, voice MP4, extension tail). */
+export type FalVideoRef = {
+  url: string;
+  role: "cast-video" | "prop-scale" | "extend" | "voice-video" | "reangle" | "reference";
+  label?: string;
+};
 
 /**
  * A request in the terms every adapter understands; pictures, the stretch of a clip a take follows or changes the
@@ -128,10 +135,14 @@ export type FalAsk = {
   audio?: string;
   /** Multimodal reference audio clips sent on reference-to-video endpoints. */
   audioRefs?: FalAudioRef[];
+  /** Additional multimodal reference videos (speaking character voiceSheets, prop scale clips, black-screen voice MP4s). */
+  videoRefs?: FalVideoRef[];
   /** Turn off native audio output when the model supports it (e.g. MAGI-2 guided by timeline-synced music or speech). */
   muteAudio?: boolean;
-  /** A clip whose camera/lighting/performance/swap conditioning the take keeps, and what kind of guide it is. */
+  /** A clip whose camera/lighting/performance/swap/reangle conditioning the take keeps, and what kind of guide it is. */
   camera?: { url: string; blockout: boolean; kind?: CameraKind };
+  /** Provider draft/task id to finalize at 1080p without re-rolling (Seedance 2.5). */
+  draftId?: string;
 };
 
 /** Instruction added when a 4×4 16-frame blockout contact sheet is sent as the first reference picture instead of a reference video. */
@@ -164,8 +175,44 @@ export const cameraLine = (camera: FalAsk["camera"], name: string) => {
     return ` ${name} is the source scene with a tracked mesh or mask marking the person to replace: keep the exact camera, background, lighting, body pose, timing and expression, replace the marked person with the character in the reference pictures, and remove every mesh line, mask and depth color in the finished video.`;
   if (kind === "perform")
     return ` ${name} is a neutral 3D clay facial-performance guide carrying exact head motion, eye blinks, brow movement and mouth expressions: transfer every expression and head turn onto the character in the reference picture with photorealistic skin and detail; none of the grey clay sculpt appears in the finished video.`;
+  if (kind === "reangle")
+    return ` ${name} is the source performance and scene: keep the exact people, dialogue, timing, actions, lighting and spatial layout from ${name}, but IGNORE its original camera position and film the scene from the brand-new timecoded camera angles described in the prompt.`;
+  if (kind === "extend")
+    return ` ${name} is the immediately preceding clip to extend: continue seamlessly from its exact final frame, physical momentum, camera motion, lighting and audio atmosphere with no reset, jump or pause.`;
   return ` ${name} sets the camera: keep its move, its framing, its timing and where its cuts fall.`;
 };
+
+/**
+ * Describes additional reference videos (`videoRefs`) appended after any primary `camera` video, naming each in the
+ * service's syntax (`@Video2` on fal Seedance 2.5, `Video 2` elsewhere) so speaking character voiceSheets, prop scale
+ * clips, and black-screen voice MP4s never bleed their grey panels or black frames into the finished shot.
+ */
+export const videoRefLines = (refs: FalAsk["videoRefs"], startIndex: number, name: (n: number, total: number) => string): string => {
+  if (!refs?.length) return "";
+  const total = startIndex - 1 + refs.length;
+  const parts = refs.map((v, i) => {
+    const tag = name(startIndex + i, total);
+    const who = v.label ? ` (${v.label})` : "";
+    if (v.role === "cast-video")
+      return `${tag}${who} is a speaking video character reference: match the character's face in motion, outfit, voice timbre and emotional performance identically; never reproduce its split-panel layout, gray backdrop or pangram words.`;
+    if (v.role === "prop-scale")
+      return `${tag}${who} is a prop scale reference: keep this exact item design and real-world size relative to the character's hands and body; never reproduce its gray backdrop or panel layout.`;
+    if (v.role === "voice-video")
+      return `${tag}${who} is strictly an audio voice reference on a black frame: match its speaker's voice timbre, accent and cadence when speaking, and ignore its black picture completely.`;
+    if (v.role === "extend")
+      return `${tag}${who} is the trailing clip being extended: continue seamlessly from its final frame and momentum.`;
+    if (v.role === "reangle")
+      return `${tag}${who} is the source performance to film from the new camera angles specified in the prompt.`;
+    return `${tag}${who} is a visual/motion reference video for this shot.`;
+  });
+  return ` ${parts.join(" ")}`;
+};
+
+/** Collects all reference video URLs (`camera` first, then `videoRefs`) in exact tag order. */
+export const allVideoUrls = (ask: Pick<FalAsk, "camera" | "videoRefs">): string[] => [
+  ...(ask.camera ? [ask.camera.url] : []),
+  ...(ask.videoRefs ?? []).map((v) => v.url),
+];
 
 /**
  * What's said of reference audio clips a take follows, naming each as the service calls it (`@Audio1` on fal Seedance 2.5,
@@ -265,33 +312,45 @@ export function falInput(shape: string, ask: FalAsk): Record<string, unknown> {
       };
     }
     case "seedance-2.5": {
-      // Seedance 2.5: roughs at 480p, finals at 1080p, whole seconds as a string, with its own sound (the same price
-      // either way). References are @Image1, @Image2… to it, a clip whose camera it keeps is @Video1, and reference
-      // audio clips are @Audio1, @Audio2… (audio_urls, up to 10 clips, ≤30s combined).
+      // Seedance 2.5: roughs run in draft mode (480p, `draft: true`, returning a `draft_id` valid for 14 days);
+      // finalizing a draft sends only `draft_id`, `resolution: "1080p"` and `output_format: "mp4"` to `draft/complete`.
+      if (ask.draftId) {
+        return { draft_id: ask.draftId, resolution: "1080p", output_format: "mp4" };
+      }
+      // Fresh generation: roughs at 480p (`draft: true`), finals at 1080p, whole seconds as a string, with its own sound.
+      // References are @Image1, @Image2… to it, a clip whose camera it keeps is @Video1, and reference audio clips are
+      // @Audio1, @Audio2… (audio_urls, up to 10 clips, ≤30s combined).
+      const draft = ask.quality !== "final";
       const audio = audioLine(ask.audioRefs, (n) => `@Audio${n}`);
+      const vids = allVideoUrls(ask);
+      const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n) => `@Video${n}`);
       return {
-        prompt: `${withRefs(ask, (n) => `@Image${n}`)}${cameraLine(ask.camera, "@Video1")}${audio}`,
+        prompt: `${withRefs(ask, (n) => `@Image${n}`)}${cameraLine(ask.camera, "@Video1")}${vidNotes}${audio}`,
         duration: String(whole(ask.seconds)),
-        resolution: ask.quality === "final" ? "1080p" : "480p",
+        resolution: draft ? "480p" : "1080p",
+        ...(draft ? { draft: true } : {}),
         ...(ask.refs?.length ? { image_urls: ask.refs } : {}),
-        ...(ask.camera ? { video_urls: [ask.camera.url] } : {}),
+        ...(vids.length ? { video_urls: vids } : {}),
         ...(ask.audioRefs?.length ? { audio_urls: ask.audioRefs.map((a) => a.url) } : {}),
         ...(ask.start ? { image_url: ask.start } : ask.aspect ? { aspect_ratio: ask.aspect } : {}),
         ...(ask.end ? { end_image_url: ask.end } : {}),
       };
     }
-    case "kling-4":
+    case "kling-4": {
       // Kling 4.0: roughs at 720p, finals at 1080p, whole seconds. reference-to-video accepts start_image_url + end_image_url
       // alongside image_urls (@Image1, @Image2…) and video_urls (@Video1), up to 10 images total (frames included).
+      const vids = allVideoUrls(ask);
+      const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n) => `@Video${n}`);
       return {
-        prompt: `${withRefs(ask, (n) => `@Image${n}`)}${cameraLine(ask.camera, "@Video1")}`,
+        prompt: `${withRefs(ask, (n) => `@Image${n}`)}${cameraLine(ask.camera, "@Video1")}${vidNotes}`,
         duration: whole(ask.seconds),
         resolution: ask.quality === "final" ? "1080p" : "720p",
         ...(ask.refs?.length ? { image_urls: ask.refs } : {}),
-        ...(ask.camera ? { video_urls: [ask.camera.url] } : {}),
+        ...(vids.length ? { video_urls: vids } : {}),
         ...(ask.start ? { start_image_url: ask.start } : ask.aspect ? { aspect_ratio: ask.aspect } : {}),
         ...(ask.end ? { end_image_url: ask.end } : {}),
       };
+    }
     case "gemini-omni": {
       // Gemini Omni Flash: roughs at 360p, finals at 1080p (upscaled from 720p), whole seconds, wide or tall only, even
       // from a picture.
@@ -385,11 +444,17 @@ export const takesSeed = (shape: string) =>
     "openrouter-happyhorse",
   ].includes(shape);
 
-/** The file a finished request made: the first picture, or the video. */
-export function falOutput(result: Record<string, unknown>): { url: string; contentType?: string; seed?: number } | undefined {
+/** The file a finished request made: the first picture, or the video (plus `draftId` when draft mode returned one). */
+export function falOutput(result: Record<string, unknown>): { url: string; contentType?: string; seed?: number; draftId?: string } | undefined {
   const images = result.images as { url?: string; content_type?: string }[] | undefined;
   const video = result.video as { url?: string; content_type?: string } | undefined;
   const file = images?.[0] ?? video;
   if (!file?.url) return undefined;
-  return { url: file.url, contentType: file.content_type, seed: typeof result.seed === "number" ? result.seed : undefined };
+  const draftId = typeof result.draft_id === "string" && result.draft_id ? result.draft_id : undefined;
+  return {
+    url: file.url,
+    contentType: file.content_type,
+    seed: typeof result.seed === "number" ? result.seed : undefined,
+    ...(draftId ? { draftId } : {}),
+  };
 }

@@ -259,3 +259,127 @@ export function unpitchAudio(projectId: string, assetId: string) {
     if (x) delete x.pitch;
   });
 }
+
+/**
+ * Computes 10ms moving-average amplitude envelope markers (`onset` first > 8%, `peak` argmax, `tailEnd` last > 5%)
+ * directly from any audio/SFX file using ffmpeg PCM decode (~15ms, zero Python deps).
+ */
+export async function computeAudioMarkers(file: string): Promise<NonNullable<Asset["audioMarkers"]> | undefined> {
+  if (!existsSync(file)) return undefined;
+  const sr = 16_000;
+  try {
+    const { stdout } = await exec(
+      "ffmpeg",
+      ["-v", "error", "-i", file, "-vn", "-ac", "1", "-ar", String(sr), "-f", "s16le", "-"],
+      { encoding: "buffer", maxBuffer: 32 * 1024 * 1024, timeout: 15_000 },
+    );
+    const n = Math.floor(stdout.length / 2);
+    if (n < 16) return undefined;
+    const win = Math.max(1, Math.round(sr * 0.01)); // 10ms
+    const csum = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) {
+      csum[i + 1] = csum[i]! + Math.abs(stdout.readInt16LE(i * 2)) / 32768;
+    }
+    const envLen = Math.max(1, n - win + 1);
+    let maxVal = 0;
+    let peakIdx = 0;
+    const env = new Float64Array(envLen);
+    for (let i = 0; i < envLen; i++) {
+      const v = (csum[i + win]! - csum[i]!) / win;
+      env[i] = v;
+      if (v > maxVal) {
+        maxVal = v;
+        peakIdx = i;
+      }
+    }
+    const dur = Math.round((n / sr) * 10000) / 10000;
+    if (maxVal <= 1e-6) return { onset: 0, peak: 0, tailEnd: dur };
+    let onset = 0;
+    for (let i = 0; i < envLen; i++) {
+      if (env[i]! >= maxVal * 0.08) {
+        onset = i;
+        break;
+      }
+    }
+    let tail = n;
+    for (let i = envLen - 1; i >= 0; i--) {
+      if (env[i]! >= maxVal * 0.05) {
+        tail = Math.min(n, i + win);
+        break;
+      }
+    }
+    return {
+      onset: Math.round((onset / sr) * 10000) / 10000,
+      peak: Math.round(((peakIdx + win * 0.5) / sr) * 10000) / 10000,
+      tailEnd: Math.round((tail / sr) * 10000) / 10000,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Wraps any audio (or video's audio) clip onto a solid black 720p H.264 MP4 of exact whole-second length (rounded up,
+ * clamped to `[minSeconds, maxSeconds]`, trailing silence padded cleanly). Powers:
+ * 1. Voicesheet (`voicesheet-v1`) whole-second `@Video1` lip-sync references for Seedance 2.5;
+ * 2. Real-person voice-timbre locking on Tein Seedance 2.5 (`reference_video`), where `audio_urls` isn't supported.
+ */
+export async function wrapAudioAsBlackVideo(
+  audioFile: string,
+  outMp4: string,
+  opts: { from?: number; to?: number; minSeconds?: number; maxSeconds?: number; width?: number; height?: number } = {},
+): Promise<{ file: string; seconds: number }> {
+  const { probe } = await import("./probe.ts");
+  const info = await probe(audioFile);
+  const from = Math.max(0, opts.from ?? 0);
+  const rawEnd = opts.to !== undefined ? Math.min(info.duration ?? opts.to, opts.to) : (info.duration ?? 5);
+  const span = Math.max(0.2, rawEnd - from);
+  const minS = opts.minSeconds ?? 2;
+  const maxS = opts.maxSeconds ?? 15;
+  const seconds = Math.min(maxS, Math.max(minS, Math.ceil(span - 1e-3)));
+  const w = opts.width ?? 1280;
+  const h = opts.height ?? 720;
+  mkdirSync(join(outMp4, ".."), { recursive: true });
+  await exec(
+    "ffmpeg",
+    [
+      "-v",
+      "error",
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      `color=c=black:s=${w}x${h}:r=24:d=${seconds}`,
+      ...(from > 0 ? ["-ss", from.toFixed(3)] : []),
+      "-t",
+      span.toFixed(3),
+      "-i",
+      audioFile,
+      "-filter_complex",
+      `[1:a]aresample=48000,aformat=channel_layouts=stereo,apad=whole_dur=${seconds}[a]`,
+      "-map",
+      "0:v:0",
+      "-map",
+      "[a]",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "28",
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-t",
+      String(seconds),
+      "-movflags",
+      "+faststart",
+      outMp4,
+    ],
+    { maxBuffer: 16 * 1024 * 1024 },
+  );
+  return { file: outMp4, seconds };
+}

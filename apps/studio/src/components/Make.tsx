@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MakeJob, MakePlan } from "@beatsheet/engine";
-import { CATALOG, classifyGeneratedAssets, isAssetReferenced, removeGeneratedAsset, removeShotTake, type Asset } from "@beatsheet/schema";
+import { CATALOG, classifyGeneratedAssets, draftOf, isAssetReferenced, removeGeneratedAsset, removeShotTake, type Asset } from "@beatsheet/schema";
 import { ASSET_DRAG, hideBroken, posterUrl, proxyUrl, putInShot, timeAgo } from "../lib";
 import { actions, agentFor, setState, useProject, useStore, type State } from "../store";
 import { AssetView } from "./AssetView";
@@ -304,6 +304,7 @@ function AssetPage({ a, job, onCreate, back, backLabel }: { a: Asset; job?: Make
   const made = a.provenance?.source === "generated";
   const prompt = job?.request.prompt ?? a.provenance?.prompt ?? "";
   const video = a.kind === "video";
+  const draftState = video && a.provenance?.params?.quality !== "final" ? draftOf(a, CATALOG) : undefined;
   const guide = guideOfAsset(projectId, doc, cutId, a);
   const format = p.formats[0]!;
   const aspect = a.width && a.height ? `${a.width} / ${a.height}` : `${format.width} / ${format.height}`;
@@ -346,6 +347,30 @@ function AssetPage({ a, job, onCreate, back, backLabel }: { a: Asset; job?: Make
           </span>
         )}
         <span className="spacer" />
+        {made && draftState?.ok && (
+          <button
+            className="primary"
+            onClick={() =>
+              onCreate({
+                backLabel: a.label ?? a.id,
+                draft: {
+                  op: "video",
+                  quality: "final",
+                  fromDraft: a.id,
+                  model: draftState.model,
+                  via: draftState.route,
+                  inputMode: "board",
+                  prompt,
+                  shot: forShot,
+                  count: 1,
+                },
+              })
+            }
+            title={`Render this exact 480p draft at 1080p without re-rolling${draftState.daysLeft ? ` (${draftState.daysLeft}d left)` : ""}`}
+          >
+            Finalize 1080p…
+          </button>
+        )}
         {made && (
           <button onClick={() => onCreate(draftFromAssetOrJob(a, job, forShot))} title="Open these settings in the Creation Screen to vary or iterate">
             Vary…
@@ -417,7 +442,7 @@ function batchesOf(jobs: MakeJob[]): Batch[] {
   for (const b of byId.values()) for (const j of b.jobs) if (j.asset) madeBy.set(j.asset, b);
   const top: Batch[] = [];
   for (const b of byId.values()) {
-    const parentId = b.first.request.start ?? (b.first.op === "video" ? b.first.request.refs?.[0] : undefined);
+    const parentId = b.first.request.draft?.asset ?? b.first.request.start ?? (b.first.op === "video" ? b.first.request.refs?.[0] : undefined);
     const parent = parentId ? madeBy.get(parentId) : undefined;
     (parent && parent !== b ? parent.children : top).push(b);
   }
@@ -877,6 +902,7 @@ function AssetCard({ a, job, onCreate, onRemove, compact }: { a: Asset; job?: Ma
   const [continuing, setContinuing] = useState(false);
   const video = a.kind === "video";
   const final = a.provenance?.params?.quality === "final";
+  const draftState = video && !final ? draftOf(a, CATALOG) : undefined;
   const guide = guideOfAsset(projectId, doc, cutId, a);
   const style = { aspectRatio: ratio(a.width && a.height ? `${a.width}:${a.height}` : job?.request.aspect) };
 
@@ -921,7 +947,7 @@ function AssetCard({ a, job, onCreate, onRemove, compact }: { a: Asset; job?: Ma
       )}
       {guide && (
         <span className="badge right" title={`${guide.label} · click card to compare side by side`}>
-          <Icon name="camera" size={9} /> {guide.kind === "clip" ? (guide.role === "drive" ? "Motion" : guide.role === "version" ? "Version" : "Camera") : "Blockout"}
+          <Icon name="camera" size={9} /> {guide.kind === "clip" ? (guide.role === "drive" ? "Motion" : guide.role === "version" ? "Version" : guide.role === "draft" ? "Draft" : "Camera") : "Blockout"}
         </span>
       )}
       {onRemove && (
@@ -947,6 +973,29 @@ function AssetCard({ a, job, onCreate, onRemove, compact }: { a: Asset; job?: Ma
             title="Make a clip that starts from this still"
           >
             Animate
+          </button>
+        )}
+        {video && draftState?.ok && (
+          <button
+            className="primary"
+            onClick={() =>
+              onCreate({
+                draft: {
+                  op: "video",
+                  quality: "final",
+                  fromDraft: a.id,
+                  model: draftState.model,
+                  via: draftState.route,
+                  inputMode: "board",
+                  prompt: job?.request.prompt ?? a.provenance?.prompt ?? "",
+                  shot: job?.shot,
+                  count: 1,
+                },
+              })
+            }
+            title={`Render this exact 480p draft at 1080p without re-rolling${draftState.daysLeft ? ` (${draftState.daysLeft}d left)` : ""}`}
+          >
+            Finalize 1080p
           </button>
         )}
         {video && (

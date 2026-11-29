@@ -352,7 +352,8 @@ export const CATALOG: CatalogModel[] = [
     note: "Tied #1 in blind votes from a board at 8¢/s for 1080p (25 fps): 4 to 30 seconds with its own sound, up to 10 reference pictures, reference audio, and keeps a blockout's camera.",
     ops: ["video"],
     // No tier: 1080p only at $0.08/s, cheaper than most roughs and finals both. Reference videos: 2–30s (up to 5, ≤30s combined). Reference audio: up to 5 clips, 2–30s each, ≤30s combined.
-    takes: { start: true, end: true, refs: 10, camera: { min: 2, max: 30 }, audio: { max: 5, minSeconds: 2, maxSeconds: 30, maxTotalSeconds: 30 } },
+    takes: { start: true, end: true, refs: 10, camera: { min: 2, max: 30 }, maxVideos: 5, audio: { max: 5, minSeconds: 2, maxSeconds: 30, maxTotalSeconds: 30 } },
+    maxPromptChars: 15000,
     lengths: Array.from({ length: 27 }, (_, i) => i + 4),
     aspects: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
     sound: true,
@@ -576,7 +577,7 @@ export const CATALOG: CatalogModel[] = [
     ops: ["video"],
     // A clip to keep the camera of: 2 to 30 seconds (Tein's limits for a reference video; fal's are 1.8 to 30.2).
     // Reference audio: up to 10 clips, 2–30s each, ≤30s combined on fal & Higgsfield; up to 3 / ≤15s on Runway & OpenRouter.
-    takes: { start: true, end: true, refs: 30, camera: { min: 2, max: 30 }, audio: { max: 10, minSeconds: 2, maxSeconds: 30, maxTotalSeconds: 30 } },
+    takes: { start: true, end: true, refs: 30, camera: { min: 2, max: 30 }, maxVideos: 3, audio: { max: 10, minSeconds: 2, maxSeconds: 30, maxTotalSeconds: 30 }, draft: true },
     lengths: Array.from({ length: 27 }, (_, i) => i + 4),
     aspects: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
     sound: true,
@@ -584,7 +585,8 @@ export const CATALOG: CatalogModel[] = [
     // fal measured a 10-second take at 278 seconds.
     wait: 240,
     // fal.ai/models/bytedance/seedance-2.5/us/image-to-video: about $0.22 a second at 480p, $1.16 at 1080p, sound or not.
-    // Its 480p draft can be finished at 1080p by its draft_id, which beatsheet doesn't do yet.
+    // Rough takes run with `draft: true` and record `draft_id`, valid for 14 days to finalize at 1080p via
+    // `bytedance/seedance-2.5/us/draft/complete` without re-rolling.
     // fal.ai/models/bytedance/seedance-2.5/us/reference-to-video (checked 20 Nov 2026) takes reference videos beside
     // the pictures (video_urls, @Video1 in the prompt), and then bills the clip's seconds as well as the take's, the
     // whole request at a lower rate per token: $0.0128 for 1,000 in place of $0.0214 at 480p, and $0.0140 in place of
@@ -598,14 +600,17 @@ export const CATALOG: CatalogModel[] = [
           start: "bytedance/seedance-2.5/us/image-to-video",
           refs: "bytedance/seedance-2.5/us/reference-to-video",
           camera: "bytedance/seedance-2.5/us/reference-to-video",
+          finalize: "bytedance/seedance-2.5/us/draft/complete",
         },
         price: { perSecond: 0.2205, finalPerSecond: 1.164, camera: { perSecond: 0.1319, finalPerSecond: 0.6964 } },
+        draft: { expiresDays: 14 },
       },
       // api.tein.ai/v1/pricing/models?model=seedance-2-5 (Starter, checked 19 Nov 2026): $0.134 to $0.136 a second at
       // 480p and $0.765 to $0.766 at 1080p, by task; the dearest of each is used. One model id for every task: the
       // inputs sent decide which. It keeps the real faces in what it's given (its pass_faces, on unless turned off),
       // which a selfie as a start frame and as a reference both came through with here. Tein's terms want each real
-      // person's consent. Its 480p draft can be finished at 1080p by its job id, which beatsheet doesn't do yet.
+      // person's consent. Rough takes run with `draft: true` and can be finalized at 1080p via `finalize: <job_id>`
+      // within 7 days (at 3% off Starter/Plus rates).
       // With a reference video (a blockout, for its camera) the same list has its own rate, $0.0809 a second at 480p
       // and $0.4595 at 1080p ("Omni Reference · with reference video"), and Tein's billing page says what's billed: the
       // video's seconds plus the take's, and no fewer than the take's plus two thirds of them. That's from the list and
@@ -613,28 +618,31 @@ export const CATALOG: CatalogModel[] = [
       {
         via: "tein",
         shape: "seedance-2.5",
-        endpoints: { text: "seedance-2-5", start: "seedance-2-5", refs: "seedance-2-5", camera: "seedance-2-5" },
+        endpoints: { text: "seedance-2-5", start: "seedance-2-5", refs: "seedance-2-5", camera: "seedance-2-5", finalize: "seedance-2-5" },
         price: { perSecond: 0.1355, finalPerSecond: 0.7659, camera: { perSecond: 0.0809, finalPerSecond: 0.4595, least: 2 / 3 } },
         takes: { audio: false },
+        voiceVideoFallback: true,
         realPeople: true,
+        draft: { expiresDays: 7, discount: 0.03 },
         note: "Keeps the faces of real people from your own photos, which Seedance won't draw elsewhere; Tein's terms want each person's consent.",
       },
       // Runway's seedance2_5: 20 credits a second of take at 480p and 68 at 1080p, 80 credits at least for a take.
       // A clip it's given (a blockout, for its camera) is billed too, at half the rate: 10 and 34 credits a second of
       // clip. A take that keeps a clip's camera is as long as the clip, so that's 15 and 51 for each second of the two
-      // together. Whether it draws real people there isn't said, so it's taken not to. Its 480p draft can be finished
-      // at 1080p by its task id (`draftTaskId`), which beatsheet doesn't do yet.
+      // together. Whether it draws real people there isn't said, so it's taken not to. Rough takes run with `draft: true`
+      // and can be enhanced to 1080p within 7 days by passing `draftTaskId` to `text_to_video`.
       {
         via: "runway",
         shape: "seedance2_5",
-        endpoints: { text: "seedance2_5", start: "seedance2_5", refs: "seedance2_5", camera: "seedance2_5" },
+        endpoints: { text: "seedance2_5", start: "seedance2_5", refs: "seedance2_5", camera: "seedance2_5", finalize: "seedance2_5" },
         price: { perSecond: 0.2, finalPerSecond: 0.68, minimum: 0.8, camera: { perSecond: 0.15, finalPerSecond: 0.51 } },
         takes: { audio: { max: 3, minSeconds: 2, maxSeconds: 15, maxTotalSeconds: 15 } },
+        draft: { expiresDays: 7 },
       },
       // Higgsfield: $0.1177 a second at 480p and $0.6518 at 1080p, the least here for a rough. With a clip (a
       // blockout, for its camera) the rate is $0.1387 and $0.7858, on the take's seconds only: "Input video duration
       // is not added to the billed duration." Whether it draws real people there isn't said, so it's taken not to.
-      // Its 480p draft can be finished at 1080p there too (finalize-draft), which beatsheet doesn't do yet.
+      // Rough takes run with `draft: true` and can be finalized at 1080p within 7 days via `bytedance/seedance-2.5/finalize-draft`.
       {
         via: "higgsfield",
         shape: "seedance-2.5",
@@ -643,8 +651,10 @@ export const CATALOG: CatalogModel[] = [
           start: "bytedance/seedance-2.5/image-to-video",
           refs: "bytedance/seedance-2.5/reference-to-video",
           camera: "bytedance/seedance-2.5/reference-to-video",
+          finalize: "bytedance/seedance-2.5/finalize-draft",
         },
         price: { perSecond: 0.1177, finalPerSecond: 0.6518, camera: { perSecond: 0.1387, finalPerSecond: 0.7858, takeOnly: true } },
+        draft: { expiresDays: 7 },
       },
       // OpenRouter: BytePlus token rates ($0.0000107/token at 480p, $0.0000117 at 1080p; with video input, $0.0000064
       // at 480p and $0.000007 at 1080p — half of fal's rates). Whether it draws real people there isn't said, so it's
@@ -672,7 +682,7 @@ export const CATALOG: CatalogModel[] = [
     note: "The faster, cheaper rough tier of Seedance 2.5: 4 to 30 seconds at 480p with its own sound, up to 30 reference pictures and reference audio, and keeps a blockout's camera. Won't draw real people.",
     ops: ["video"],
     tier: "rough",
-    takes: { start: true, end: true, refs: 30, camera: { min: 2, max: 30 }, audio: { max: 3, minSeconds: 2, maxSeconds: 15, maxTotalSeconds: 15 } },
+    takes: { start: true, end: true, refs: 30, camera: { min: 2, max: 30 }, maxVideos: 3, audio: { max: 3, minSeconds: 2, maxSeconds: 15, maxTotalSeconds: 15 } },
     lengths: Array.from({ length: 27 }, (_, i) => i + 4),
     aspects: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
     sound: true,
@@ -702,7 +712,7 @@ export const CATALOG: CatalogModel[] = [
     note: "Ultra-cheap Seedance rough tier: 4 to 15 seconds at 480p (~3.6¢/s, ~2.2¢/s for camera blockouts) with sound, reference pictures and reference audio. Won't draw real people.",
     ops: ["video"],
     tier: "rough",
-    takes: { start: true, end: true, refs: 9, camera: { min: 2, max: 15 }, audio: { max: 3, minSeconds: 2, maxSeconds: 15, maxTotalSeconds: 15 } },
+    takes: { start: true, end: true, refs: 9, camera: { min: 2, max: 15 }, maxVideos: 3, audio: { max: 3, minSeconds: 2, maxSeconds: 15, maxTotalSeconds: 15 } },
     lengths: Array.from({ length: 12 }, (_, i) => i + 4),
     aspects: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
     sound: true,

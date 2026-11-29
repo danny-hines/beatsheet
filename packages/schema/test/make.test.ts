@@ -17,7 +17,9 @@ import {
   chooseModels,
   commercialWords,
   cutView,
+  draftOf,
   driveWindow,
+  finalizableDraft,
   fitModel,
   followTakes,
   hasTimelineAudioRef,
@@ -39,6 +41,7 @@ import {
   Project,
   resolveTimeline,
   SCHEMA_VERSION,
+  shapeOf,
   shotNeeds,
   showTake,
   blockoutStretch,
@@ -50,6 +53,7 @@ import {
   type Asset,
   type CastMember,
   type CatalogModel,
+  type DraftAsk,
   type ProjectFile,
   type ProjectInput,
   type ServiceState,
@@ -2018,5 +2022,234 @@ describe("removing generated takes and stills", () => {
     expect(removeGeneratedAsset(file, "standalone-1")).toBe(true);
     expect(file.assets.map((a) => a.id)).not.toContain("standalone-1");
     expect(checkReferences(file)).toEqual([]);
+  });
+});
+
+describe("Seedance 2.5 draft-to-final completion", () => {
+  const seedance = CATALOG.find((m) => m.id === "seedance-2.5")!;
+  const now = Date.parse("2026-11-28T12:00:00Z");
+  const teinSvc: ServiceState = { label: "Tein", state: "ready" };
+  const runwaySvc: ServiceState = { label: "Runway", state: "ready" };
+  const hfSvc: ServiceState = { label: "Higgsfield", state: "ready" };
+  const orSvc: ServiceState = { label: "OpenRouter", state: "ready" };
+  const allServices: Record<string, ServiceState> = { fal, tein: teinSvc, runway: runwaySvc, higgsfield: hfSvc, openrouter: orSvc };
+
+  const draftAsset = (over: Partial<Asset> = {}, provOver: Partial<NonNullable<Asset["provenance"]>> = {}): Asset => ({
+    id: "s1-draft",
+    kind: "video",
+    path: "made/takes/s1-draft.mp4",
+    duration: 4,
+    provenance: {
+      source: "generated",
+      provider: "fal",
+      model: "bytedance/seedance-2.5/us/image-to-video",
+      createdAt: "2026-11-25T12:00:00Z",
+      draft: { id: "fal_draft_42", expiresAt: "2026-12-09T12:00:00Z" },
+      params: { model: "seedance-2.5", quality: "rough", seconds: 4 },
+      ...provOver,
+    },
+    ...over,
+  });
+
+  it("identifies valid, expired, and unsupported drafts via draftOf and finalizableDraft", () => {
+    // Valid fal draft with 11 days left.
+    const a = draftAsset();
+    expect(draftOf(a, CATALOG, now)).toEqual({
+      ok: true,
+      draftId: "fal_draft_42",
+      model: "seedance-2.5",
+      label: "Seedance 2.5",
+      route: "fal",
+      expiresAt: "2026-12-09T12:00:00Z",
+      daysLeft: 11,
+      seconds: 4,
+    });
+
+    // Infers expiry from createdAt + route.draft.expiresDays (7 days on Tein) and captures cameraSeconds when present.
+    const teinCam = draftAsset(
+      { id: "s1-tein" },
+      {
+        provider: "tein",
+        model: "seedance-2-5",
+        draft: { id: "gen_9" },
+        params: { model: "seedance-2.5", quality: "rough", seconds: 4, camera: { asset: "blk", from: 1, to: 6 } },
+      },
+    );
+    expect(draftOf(teinCam, CATALOG, now)).toEqual({
+      ok: true,
+      draftId: "gen_9",
+      model: "seedance-2.5",
+      label: "Seedance 2.5",
+      route: "tein",
+      expiresAt: "2026-12-02T12:00:00.000Z",
+      daysLeft: 4,
+      seconds: 4,
+      cameraSeconds: 5,
+    });
+
+    // Expired draft reports expired: true and is excluded by finalizableDraft.
+    const expired = draftAsset({}, { draft: { id: "fal_old", expiresAt: "2026-11-20T00:00:00Z" } });
+    expect(draftOf(expired, CATALOG, now)).toEqual({
+      ok: false,
+      expired: true,
+      reason: "This draft expired on 2026-11-20; generate a new clip instead",
+      model: "seedance-2.5",
+      route: "fal",
+      expiresAt: "2026-11-20T00:00:00Z",
+    });
+
+    // OpenRouter does not expose a finalize endpoint.
+    const onOr = draftAsset({}, { provider: "openrouter", model: "bytedance/seedance-2.5", draft: { id: "or_1" } });
+    expect(draftOf(onOr, CATALOG, now)).toMatchObject({ ok: false, route: "openrouter", reason: expect.stringContaining("doesn't support finalizing drafts") });
+
+    // Non-draft clip, image, or already-final take are ignored.
+    expect(draftOf(draftAsset({}, { draft: undefined }), CATALOG, now)).toBeUndefined();
+    expect(draftOf(draftAsset({ kind: "image" }), CATALOG, now)).toBeUndefined();
+
+    const shotWith = (take: string) => ({
+      id: "s1",
+      track: "pic",
+      duration: 4,
+      fidelity: "rough" as const,
+      content: { kind: "generated" as const, prompt: "x", take, takes: [take] },
+    });
+    const finalTake = draftAsset({ id: "s1-final" }, { params: { model: "seedance-2.5", quality: "final", seconds: 4 } });
+    const proj = { assets: [a, expired, finalTake] };
+    expect(finalizableDraft(proj, shotWith("s1-draft"), CATALOG, now)?.draft.draftId).toBe("fal_draft_42");
+    expect(finalizableDraft(proj, shotWith("s1-draft"), CATALOG, Date.parse("2026-12-10T00:00:00Z"))).toBeUndefined();
+    expect(finalizableDraft(proj, shotWith("s1-final"), CATALOG, now)).toBeUndefined();
+  });
+
+  it("fits finalize requests only on the originating model and route, with exact 1080p pricing across all four providers", () => {
+    const mkDraft = (route: string, extra: Partial<DraftAsk> = {}): DraftAsk => ({
+      asset: "s1-draft",
+      id: `${route}_id_1`,
+      model: "seedance-2.5",
+      route,
+      expiresAt: "2099-01-01T00:00:00Z",
+      ...extra,
+    });
+
+    expect(shapeOf({ draft: mkDraft("fal") })).toBe("finalize");
+
+    // fal: 4s at $1.164/s = $4.656; with 5s camera input: (4 + 5) * $0.6964 = $6.268.
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("fal") }, allServices)).toMatchObject({
+      ok: true,
+      model: "seedance-2.5",
+      route: "fal",
+      endpoint: "bytedance/seedance-2.5/us/draft/complete",
+      seconds: 4,
+      usd: 4.656,
+    });
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("fal", { cameraSeconds: 5 }) }, allServices)).toMatchObject({
+      ok: true,
+      route: "fal",
+      usd: 6.268,
+    });
+
+    // Tein: 3% discount on 1080p completion -> 4 * $0.7659 * 0.97 = $2.972; with 5s camera: (4 + 5) * $0.4595 * 0.97 = $4.011.
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("tein") }, allServices)).toMatchObject({
+      ok: true,
+      route: "tein",
+      endpoint: "seedance-2-5",
+      seconds: 4,
+      usd: 2.972,
+    });
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("tein", { cameraSeconds: 5 }) }, allServices)).toMatchObject({
+      ok: true,
+      route: "tein",
+      usd: 4.011,
+    });
+
+    // Runway: 4 * $0.68 = $2.72; with 5s camera: (4 + 5) * $0.51 = $4.59.
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("runway") }, allServices)).toMatchObject({
+      ok: true,
+      route: "runway",
+      endpoint: "seedance2_5",
+      seconds: 4,
+      usd: 2.72,
+    });
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("runway", { cameraSeconds: 5 }) }, allServices)).toMatchObject({
+      ok: true,
+      route: "runway",
+      usd: 4.59,
+    });
+
+    // Higgsfield: 4 * $0.6518 = $2.607; with 5s camera (takeOnly): 4 * $0.7858 = $3.143.
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("higgsfield") }, allServices)).toMatchObject({
+      ok: true,
+      route: "higgsfield",
+      endpoint: "bytedance/seedance-2.5/finalize-draft",
+      seconds: 4,
+      usd: 2.607,
+    });
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("higgsfield", { cameraSeconds: 5 }) }, allServices)).toMatchObject({
+      ok: true,
+      route: "higgsfield",
+      usd: 3.143,
+    });
+
+    // Locks to the draft's model and provider regardless of preferred provider or realPeople.
+    const choices = chooseModels(CATALOG, { op: "video", prompt: "x", seconds: 4, realPeople: ["Alice"], draft: mkDraft("fal") }, allServices, [], "higgsfield");
+    expect(choices.ready.map((f) => [f.model, f.route])).toEqual([["seedance-2.5", "fal"]]);
+    expect(choices.auto).toMatchObject({ model: "seedance-2.5", route: "fal" });
+    expect(choices.unfit.find((f) => f.model === "kling-4")).toMatchObject({
+      ok: false,
+      why: { kind: "fit", reason: expect.stringContaining("Only seedance-2.5 can finalize") },
+    });
+
+    // Rejects wrong via, expired draft, disconnected originating service, and low balance.
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, via: "tein", draft: mkDraft("fal") }, allServices)).toMatchObject({
+      ok: false,
+      why: { kind: "fit", reason: expect.stringContaining("only be finalized on fal") },
+    });
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("fal", { expiresAt: "2020-01-01T00:00:00Z" }) }, allServices)).toMatchObject({
+      ok: false,
+      why: { kind: "fit", reason: expect.stringContaining("expired") },
+    });
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("tein") }, { fal })).toMatchObject({
+      ok: false,
+      why: { kind: "connect", services: ["tein"] },
+    });
+    expect(fitModel(seedance, { op: "video", prompt: "x", seconds: 4, draft: mkDraft("fal") }, { fal: { label: "fal", state: "ready", balanceUsd: 1 } })).toMatchObject({
+      ok: false,
+      why: { kind: "funds", balanceUsd: 1, needUsd: 4.656 },
+    });
+  });
+
+  it("keeps a draft asset referenced when a finalized clip points at it via params.fromDraft", () => {
+    const file: ProjectFile = {
+      schema: SCHEMA_VERSION,
+      id: "draft-ref",
+      title: "Draft ref",
+      sources: [],
+      brief: { goal: "test" },
+      assets: [
+        draftAsset({ id: "s1-draft" }),
+        {
+          id: "s1-final",
+          kind: "video",
+          path: "made/takes/s1-final.mp4",
+          duration: 4,
+          provenance: { source: "generated", provider: "fal", model: "bytedance/seedance-2.5/us/draft/complete", params: { model: "seedance-2.5", quality: "final", fromDraft: "s1-draft" } },
+        },
+      ],
+      cuts: [
+        {
+          id: "main",
+          name: "Main",
+          recipe: "film",
+          spec: {},
+          formats: [{ id: "land", label: "16:9", width: 1920, height: 1080, fps: 30 }],
+          stages: Object.fromEntries(STAGE_IDS.map((s) => [s, { status: "todo" }])) as ProjectFile["cuts"][number]["stages"],
+          spine: "shots",
+          tracks: [{ id: "pic", kind: "picture", label: "Picture" }],
+          shots: [{ id: "s1", track: "pic", duration: 4, fidelity: "final", content: { kind: "generated", prompt: "x", take: "s1-final", takes: ["s1-final"] } }],
+          notes: [],
+        },
+      ],
+    };
+    expect(isAssetReferenced(file, "s1-draft")).toBe(true);
+    expect(removeGeneratedAsset(file, "s1-draft")).toBe(false);
   });
 });

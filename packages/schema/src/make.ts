@@ -5,7 +5,24 @@
  */
 import { slugify } from "./formats.ts";
 import { resolveTimeline } from "./resolve.ts";
-import type { Asset, AudioRef, Blockout, CastMember, CastProposal, Format, HeadwearMode, Project, ProjectFile, Shot, ShotContent } from "./types.ts";
+import type {
+  Asset,
+  AudioRef,
+  Blockout,
+  CastMember,
+  CastProposal,
+  Cinematography,
+  ExtendMode,
+  Format,
+  HeadwearMode,
+  Look,
+  Project,
+  ProjectFile,
+  PromptLint,
+  Shot,
+  ShotContent,
+  VideoRef,
+} from "./types.ts";
 
 /**
  * What can be asked for. Lip sync is video with speech (MakeRequest.speech). More join as they're wired up: extend,
@@ -17,9 +34,10 @@ export type MakeOp = (typeof MAKE_OPS)[number];
 /**
  * The shape of a request a service has its own endpoint for: a clip that copies movement from another is "drive"; a
  * picture made to say something (lip-synced to its sound) is "talk", and a clip whose mouths are changed to say it "dub".
- * One that keeps the camera of another (a blockout's move, framing and cuts) is "camera".
+ * One that keeps the camera of another (a blockout's move, framing and cuts) is "camera". One that renders a completed
+ * 480p draft at 1080p by its saved provider draft id is "finalize".
  */
-export type RequestShape = "text" | "start" | "refs" | "drive" | "talk" | "dub" | "camera";
+export type RequestShape = "text" | "start" | "refs" | "drive" | "talk" | "dub" | "camera" | "finalize";
 
 /** Limits on reference audio clips a video model (or one of its routes) accepts on reference-to-video. */
 export type AudioTake = { max: number; minSeconds: number; maxSeconds: number; maxTotalSeconds: number };
@@ -82,6 +100,17 @@ export type ModelRoute = {
   /** It draws real people here, though the model won't elsewhere (Seedance 2.5 through Tein, which keeps the faces it's given). */
   realPeople?: boolean;
   /**
+   * When this route lacks native `audio_urls` (`takes.audio === false`) but supports `reference_video`, `{ kind: "voice" }`
+   * audio refs can be muxed onto a black-screen MP4 and passed as a reference video (Tein Seedance 2.5).
+   */
+  voiceVideoFallback?: boolean;
+  /**
+   * When rough takes on this route run in draft mode (`draft: true`) and can later be finalized at 1080p by their
+   * saved draft id without re-rolling. `expiresDays` is how long the provider keeps the draft; `discount` (optional)
+   * is the fraction off standard per-second rates when finalizing a draft (e.g. Tein's 0.03).
+   */
+  draft?: { expiresDays: number; discount?: number };
+  /**
    * What to know about this model on this service, in a sentence for the person and the agent: what it does here that
    * it doesn't elsewhere, and what the service asks of them ("Keeps real faces from your own photos; Tein's terms want
    * each person's consent").
@@ -116,8 +145,11 @@ export type CatalogModel = {
    * lip-syncs to a voice, making the start picture talk or, with `clip`, changing the mouths in a clip. `camera`: it
    * keeps the camera of a clip it's given (the move, the framing, where the cuts fall), and how long a clip it takes.
    * `audio`: it takes reference audio clips alongside reference pictures (and camera blockouts) on reference-to-video.
+   * `draft`: rough takes run in draft mode and can later be finalized at 1080p by their saved draft id without re-rolling.
    */
-  takes: { start?: boolean; end?: boolean; refs?: number; startWithRefs?: boolean; drive?: boolean; speech?: boolean; clip?: boolean; camera?: { min: number; max: number }; audio?: AudioTake };
+  takes: { start?: boolean; end?: boolean; refs?: number; startWithRefs?: boolean; drive?: boolean; speech?: boolean; clip?: boolean; camera?: { min: number; max: number }; maxVideos?: number; audio?: AudioTake; draft?: boolean };
+  /** Maximum prompt length in characters when the upstream model enforces a hard cap (e.g. 15,000 on MAGI-2). */
+  maxPromptChars?: number;
   /** For video: the lengths it makes, as a list or a range, in seconds. */
   lengths?: number[] | { min: number; max: number };
   /** The aspects it makes ("16:9"), or "any". When it starts from a picture, the picture's shape decides instead. */
@@ -139,12 +171,30 @@ export type CatalogModel = {
 /** A video take is a rough (to judge the cut cheaply) or a final (made again with the best model, once the cut holds). */
 export type Quality = "rough" | "final";
 
+/** Finalize a completed 480p draft take at 1080p on the same model and provider without re-rolling. */
+export type DraftAsk = {
+  /** Asset id of the draft rough take in this project. */
+  asset: string;
+  /** Provider's draft/task identifier (fal draft_id, Tein job id, Runway task id, Higgsfield request_id). */
+  id: string;
+  /** Catalog model id that made the draft (e.g. "seedance-2.5"). */
+  model: string;
+  /** Provider route id that made the draft (e.g. "fal", "tein", "runway", "higgsfield"). */
+  route: string;
+  /** Reference video duration from the original draft, when it used a video input (affects 1080p completion pricing). */
+  cameraSeconds?: number;
+  /** ISO 8601 expiry timestamp after which the provider rejects finalization. */
+  expiresAt?: string;
+};
+
 /** Something to make: the operation, its inputs (asset ids), and what the shot it's for needs. */
 export type MakeRequest = {
   op: MakeOp;
   prompt: string;
   /** For video: Auto prefers models of this tier. */
   quality?: Quality;
+  /** For video: finalize a completed 480p draft at 1080p on the same model and provider without re-rolling. */
+  draft?: DraftAsk;
   start?: string;
   end?: string;
   refs?: string[];
@@ -160,6 +210,14 @@ export type MakeRequest = {
   camera?: Camera;
   /** For video that follows reference audio (music beat, voiced lines, character voice timbre, or an audio clip). */
   audioRefs?: AudioRef[];
+  /** Additional multimodal reference videos (speaking character voiceSheets, prop scale clips, voice MP4s, extension tails). */
+  videoRefs?: VideoRef[];
+  /** When set, seamlessly extends a prior video asset from its final frame and trailing momentum. */
+  extend?: { asset: string; from?: number; to?: number; mode?: ExtendMode };
+  /** True when intentionally generating a multi-shot 12–30s sequence (skips single-continuous-shot guards). */
+  multiShot?: boolean;
+  /** True when the caller supplied a complete structured prompt (Shotcaller/Magicut) and wants raw handle formatting without inline @cast prose expansion. */
+  rawPrompt?: boolean;
   /** The real people in it, by name: characters made from the person's own photos or clips (realPeople). */
   realPeople?: string[];
   /** How long it has to play, in seconds (the shot's length, or the stretch it follows). */
@@ -436,20 +494,22 @@ const money = (usd: number) => `$${usd < 1 ? usd.toFixed(2) : usd.toFixed(2).rep
 const list = (xs: string[]) => (xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}`);
 
 /** Which of a service's endpoints a request needs. */
-export const shapeOf = (req: Pick<MakeRequest, "start" | "refs" | "packedRefs" | "drive" | "speech" | "clip" | "camera" | "audioRefs">): RequestShape =>
-  req.speech
-    ? req.clip
-      ? "dub"
-      : "talk"
-    : req.drive
-      ? "drive"
-      : req.camera && !isCameraSheet(req.camera)
-        ? "camera"
-        : req.packedRefs?.length || req.refs?.length || req.audioRefs?.length || isCameraSheet(req.camera)
-          ? "refs"
-          : req.start
-            ? "start"
-            : "text";
+export const shapeOf = (req: Pick<MakeRequest, "draft" | "start" | "refs" | "packedRefs" | "drive" | "speech" | "clip" | "camera" | "videoRefs" | "audioRefs">): RequestShape =>
+  req.draft
+    ? "finalize"
+    : req.speech
+      ? req.clip
+        ? "dub"
+        : "talk"
+      : req.drive
+        ? "drive"
+        : (req.camera && !isCameraSheet(req.camera)) || req.videoRefs?.length
+          ? "camera"
+          : req.packedRefs?.length || req.refs?.length || req.audioRefs?.length || isCameraSheet(req.camera)
+            ? "refs"
+            : req.start
+              ? "start"
+              : "text";
 
 /** The length to ask for, or why it can't be made. */
 function lengthFor(model: CatalogModel, wanted: number | undefined, spare: number): { seconds: number } | { why: Why } {
@@ -482,11 +542,13 @@ function aspectFor(model: CatalogModel, wanted: string | undefined): { aspect?: 
 
 /**
  * What a request would cost on a route: per image, or per second of video (a final's own rate when it has one), at
- * least the route's least a take costs, times the takes.
+ * least the route's least a take costs, times the takes. When `finalizing` is true and the route discounts draft
+ * finalization (Tein's 3%), that discount is applied.
  */
-function costOn(route: ModelRoute, op: MakeOp, seconds: number | undefined, count: number, quality?: Quality, cameraSeconds?: number): number | undefined {
+function costOn(route: ModelRoute, op: MakeOp, seconds: number | undefined, count: number, quality?: Quality, cameraSeconds?: number, finalizing = false): number | undefined {
   const rate = cameraSeconds !== undefined && route.price.camera ? route.price.camera : route.price;
-  const perSecond = (quality === "final" ? rate.finalPerSecond : undefined) ?? rate.perSecond;
+  const basePerSecond = (quality === "final" ? rate.finalPerSecond : undefined) ?? rate.perSecond;
+  const perSecond = basePerSecond !== undefined && finalizing && route.draft?.discount ? basePerSecond * (1 - route.draft.discount) : basePerSecond;
   const withClip = cameraSeconds !== undefined && route.price.camera && !route.price.camera.takeOnly;
   const billed = seconds === undefined ? undefined : withClip ? billedWithClip(seconds, cameraSeconds!, route.price.camera!.least) : seconds;
   const each = op === "image" ? route.price.perImage : perSecond !== undefined && billed !== undefined ? Math.max(route.price.minimum ?? 0, perSecond * billed) : undefined;
@@ -533,6 +595,49 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   const no = (why: Why): Fit => ({ ok: false, model: model.id, label: model.label, why });
   const count = Math.max(1, req.count ?? 1);
   if (!model.ops.includes(req.op)) return no({ kind: "fit", reason: `${model.label} doesn't make ${req.op === "image" ? "images" : "video"}` });
+  if (model.maxPromptChars && req.prompt.length > model.maxPromptChars) {
+    return no({
+      kind: "fit",
+      reason: `Prompt is ${req.prompt.length.toLocaleString("en-US")} characters; ${model.label} takes up to ${model.maxPromptChars.toLocaleString("en-US")}`,
+    });
+  }
+  if (req.draft) {
+    if (model.id !== req.draft.model) return no({ kind: "fit", reason: `Only ${req.draft.model} can finalize this draft` });
+    if (req.draft.expiresAt) {
+      const exp = Date.parse(req.draft.expiresAt);
+      if (Number.isFinite(exp) && Date.now() >= exp) return no({ kind: "fit", reason: "This draft has expired; generate a new clip instead" });
+    }
+    const route = model.routes.find((r) => r.via === req.draft!.route && !!r.endpoints.finalize);
+    if (!route) return no({ kind: "fit", reason: `${model.label} doesn't support finalizing drafts on ${services[req.draft.route]?.label ?? req.draft.route}` });
+    if (req.via && req.via !== route.via) {
+      return no({ kind: "fit", reason: `A draft can only be finalized on ${services[route.via]?.label ?? route.via}, where it was made` });
+    }
+    const st: ServiceState = services[route.via] ?? { label: route.via, state: "missing" };
+    const endpoint = route.endpoints.finalize!;
+    const seconds = req.seconds;
+    const usd = costOn(route, "video", seconds, count, "final", req.draft.cameraSeconds, true);
+    if (st.state === "missing") return no({ kind: "connect", reason: `Finalizing this draft runs on ${st.label}`, services: [route.via] });
+    if (st.state === "failing") return no({ kind: "failing", reason: `${st.label}: ${st.detail}`, service: route.via });
+    const bad = st.endpoints?.[endpoint];
+    if (bad) return no({ kind: bad.kind, reason: bad.reason, service: route.via });
+    if (st.balanceUsd !== undefined && usd !== undefined && usd > st.balanceUsd) {
+      return no({ kind: "funds", reason: `${st.label} has ${money(st.balanceUsd)}; this is about ${money(usd)}`, balanceUsd: st.balanceUsd, needUsd: usd });
+    }
+    return {
+      ok: true,
+      model: model.id,
+      label: model.label,
+      route: route.via,
+      where: st.label,
+      endpoint,
+      seconds,
+      aspect: req.aspect,
+      usd,
+      wait: route.wait ?? model.wait,
+      ...(route.commercial ? { commercial: route.commercial } : {}),
+      ...(route.note ? { note: route.note } : {}),
+    };
+  }
   // A model that won't draw real people may still draw them on one of its routes, and then a shot with them runs only there.
   const real = req.realPeople?.length ? req.realPeople : undefined;
   const refuses = (r: ModelRoute) => !!real && !!model.refusesRealPeople && !r.realPeople;
@@ -558,16 +663,24 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   }
   const sheet = isCameraSheet(req.camera);
   const followed = req.camera && !sheet ? req.camera.to - req.camera.from : undefined;
-  if (req.camera) {
+  const videoCount = (req.camera && !sheet ? 1 : 0) + (req.videoRefs?.length ?? 0);
+  if (videoCount > 0) {
+    if (req.drive || req.speech) return no({ kind: "fit", reason: "Reference videos can't be combined with movement copy or lip-sync" });
+    if (req.start) return no({ kind: "fit", reason: "Reference videos go with reference pictures, not from a start frame: give the picture as a reference" });
+    const takes = model.takes.camera;
+    if (!takes) return no({ kind: "fit", reason: req.camera ? "Doesn't keep the camera of a clip it's given" : "Doesn't take reference videos" });
+    const maxVids = model.takes.maxVideos ?? 1;
+    if (videoCount > maxVids) {
+      return no({ kind: "fit", reason: `Takes up to ${maxVids} reference video${maxVids === 1 ? "" : "s"}; this has ${videoCount}` });
+    }
+    if (followed !== undefined) {
+      // Services allow a little either side of their limits (Tein: 0.05s).
+      if (followed < takes.min - 0.05) return no({ kind: "fit", reason: `Follows ${seconds1(takes.min)} of clip at least; this is ${seconds1(followed)}` });
+      if (followed > takes.max + 0.05) return no({ kind: "fit", reason: `Follows up to ${seconds1(takes.max)} of clip; this is ${seconds1(followed)}`, fix: "split" });
+    }
+  } else if (req.camera && sheet) {
     if (req.drive || req.speech) return no({ kind: "fit", reason: "Keeps a clip's camera, so it doesn't copy movement or lip-sync as well" });
     if (req.start) return no({ kind: "fit", reason: "Keeps a clip's camera from reference pictures, not from a start frame: give the picture as a reference" });
-    if (!sheet) {
-      const takes = model.takes.camera;
-      if (!takes) return no({ kind: "fit", reason: "Doesn't keep the camera of a clip it's given" });
-      // Services allow a little either side of their limits (Tein: 0.05s).
-      if (followed! < takes.min - 0.05) return no({ kind: "fit", reason: `Follows ${seconds1(takes.min)} of clip at least; this is ${seconds1(followed!)}` });
-      if (followed! > takes.max + 0.05) return no({ kind: "fit", reason: `Follows up to ${seconds1(takes.max)} of clip; this is ${seconds1(followed!)}`, fix: "split" });
-    }
   }
   if (req.start && !model.takes.start) return no({ kind: "fit", reason: "Doesn't start from a picture" });
   if (req.end && !req.start) return no({ kind: "fit", reason: "An end frame needs a start frame too", fix: "drop-end" });
@@ -626,14 +739,22 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     talk: "a picture to make talk",
     dub: "a clip to change the mouths in",
     camera: "a clip whose camera to keep",
+    finalize: "a draft to finalize",
   };
   if (!there.length) return no({ kind: "fit", reason: `Nowhere runs ${model.label} with ${given[shape]}` });
   // A route can take less than the model does elsewhere (no end frame on your own card, tighter or no audio references).
   const audioOn = (r: ModelRoute): AudioTake | false | undefined => (r.takes?.audio !== undefined ? r.takes.audio : model.takes.audio);
+  const voiceOnlyAudio = !!audioRefs?.length && audioRefs.every((a) => a.kind === "voice");
+  const maxVids = model.takes.maxVideos ?? (model.takes.camera ? 1 : 0);
   const takesAudioHere = (r: ModelRoute) => {
     if (!audioRefs) return true;
     const t = audioOn(r);
-    return !!t && !checkAudioRefs(audioRefs, t);
+    if (t && !checkAudioRefs(audioRefs, t)) return true;
+    // Routes without audio_urls (Tein Seedance 2.5) can still carry voice-timbre refs muxed into a black-screen MP4 reference_video.
+    if (t === false && r.voiceVideoFallback && voiceOnlyAudio && !!r.endpoints.camera && videoCount + audioRefs.length <= maxVids) {
+      return true;
+    }
+    return false;
   };
   const takesHere = (r: ModelRoute) => (!req.end || r.takes?.end !== false) && totalImages <= (r.takes?.refs ?? maxRefs) && takesAudioHere(r);
   const offered = there.filter(takesHere);
@@ -1026,34 +1147,70 @@ const described = (u: CastUse, uses: CastUse[], allCast?: CastMember[]) => {
 
 const isPackedCastRef = (x: CastUse | PackedCastRef): x is PackedCastRef => "asset" in x && "role" in x && "use" in x;
 
+/** Formats a project's structured `look.cinematography` header prefixed onto photographic prompts. */
+export function cinematographyPrefix(c?: Cinematography): string {
+  if (!c) return "";
+  const parts = [
+    c.camera?.trim(),
+    c.lens?.trim(),
+    c.stock?.trim(),
+    c.lighting?.trim(),
+    c.grade?.trim(),
+    c.colorBands?.trim(),
+    c.note?.trim(),
+  ].filter(Boolean);
+  return parts.length ? `Global look: ${parts.join("; ")}.` : "";
+}
+
 /**
  * The prompt as a model reads it: each @mention becomes the name, described the first time, and cast listed but not
  * named in the prompt are added at the end (a style as "In the style of…"). With reference pictures, it says which
  * picture is whom — and when decoupled face/outfit or composite sheets are used, assigns each image an explicit role.
+ *
+ * When `opts.cinematography` is supplied (on non-sheet photographic shots), it is prefixed at the top where video models
+ * like Seedance 2.5 weight tokens most heavily. When `opts.video` is true and decoupled/sheet references are sent, an
+ * explicit anti-sheet-leak / whole-person-with-head guard is appended so neutral-gray backdrops, grid lines, and headless
+ * mannequin necks never bleed into video takes.
  */
 export function castPrompt(
   prompt: string,
   uses: CastUse[],
   pictured: (CastUse | PackedCastRef)[] = [],
   allCast?: CastMember[],
-  opts?: { refPrefix?: (n: number) => string; refOffset?: number; leadingRefs?: { role: "board" | "reference"; label?: string }[] },
+  opts?: {
+    refPrefix?: (n: number) => string;
+    refOffset?: number;
+    leadingRefs?: { role: "board" | "reference"; label?: string }[];
+    cinematography?: Cinematography;
+    video?: boolean;
+    rawPrompt?: boolean;
+  },
 ): string {
   const seen = new Set<string>();
-  let text = prompt.replace(MENTION, (whole, id: string, v?: string) => {
-    const u = uses.find((x) => x.id === (v ? `${id}/${v}` : id)) ?? uses.find((x) => x.id === id);
-    if (!u) return whole;
-    const first = !seen.has(u.id);
-    seen.add(u.id);
-    return first ? described(u, uses, allCast) : u.member.name;
-  });
   const sentence = (t: string) => (/[.!?]\s*$/.test(t) ? t.trimEnd() : `${t.trimEnd()}.`);
-  const rest = uses.filter((u) => !seen.has(u.id));
-  const others = rest.filter((u) => u.member.kind !== "style");
-  const styles = rest.filter((u) => u.member.kind === "style");
-  if (others.length) text = `${sentence(text)} With ${others.map((u) => described(u, uses, allCast)).join(", ")}.`;
-  if (styles.length) text = `${sentence(text)} In the style of ${styles.map((u) => described(u, uses, allCast)).join(" and ")}.`;
+  let text = opts?.rawPrompt
+    ? prompt.trim()
+    : prompt.replace(MENTION, (whole, id: string, v?: string) => {
+        const u = uses.find((x) => x.id === (v ? `${id}/${v}` : id)) ?? uses.find((x) => x.id === id);
+        if (!u) return whole;
+        const first = !seen.has(u.id);
+        seen.add(u.id);
+        return first ? described(u, uses, allCast) : u.member.name;
+      });
+  if (!opts?.rawPrompt) {
+    const rest = uses.filter((u) => !seen.has(u.id));
+    const others = rest.filter((u) => u.member.kind !== "style");
+    const styles = rest.filter((u) => u.member.kind === "style");
+    if (others.length) text = `${sentence(text)} With ${others.map((u) => described(u, uses, allCast)).join(", ")}.`;
+    if (styles.length) text = `${sentence(text)} In the style of ${styles.map((u) => described(u, uses, allCast)).join(" and ")}.`;
+  }
+  const cine = cinematographyPrefix(opts?.cinematography);
+  if (cine && !opts?.rawPrompt && !text.startsWith(cine)) {
+    text = `${cine} ${text}`;
+  }
   const leading = opts?.leadingRefs ?? [];
-  if (pictured.length || leading.length) {
+  const hasInlineRefs = opts?.rawPrompt && /(@image\d+|@Image\d+|\bImage \d+\b)/i.test(text);
+  if ((pictured.length || leading.length) && !hasInlineRefs) {
     const packed = pictured.every(isPackedCastRef) ? pictured : undefined;
     const decoupled =
       !!packed &&
@@ -1066,6 +1223,12 @@ export function castPrompt(
             p.use.member.masked ||
             (p.role === "portrait" && packed.some((q) => q.use.id === p.use.id && q.role === "outfit")),
         ));
+    const hasSheetRef =
+      !!packed && packed.some((p) => p.role === "face-sheet" || p.role === "outfit" || p.role === "composite" || p.role === "sheet");
+    const sheetGuard =
+      opts?.video && hasSheetRef
+        ? " Only the characters' faces and garments carry over: never reproduce panel layouts, grid dividers, neutral gray studio backdrops, or headless mannequin necks — every person appears whole with their head inside the scene."
+        : "";
     if (decoupled && packed) {
       const refName = opts?.refPrefix ?? ((n: number) => `Image ${n}`);
       const offset = opts?.refOffset ?? 0;
@@ -1105,7 +1268,7 @@ export function castPrompt(
         return `${tag} shows ${name}`;
       });
       const parts = [...leadParts, ...castParts];
-      text = `${sentence(text)} Reference pictures, in order: ${parts.join("; ")}. Keep each character's face and outfit faithful to their assigned reference pictures; draw them in the style asked for.`;
+      text = `${sentence(text)} Reference pictures, in order: ${parts.join("; ")}. Keep each character's face and outfit faithful to their assigned reference pictures; draw them in the style asked for.${sheetGuard}`;
     } else if (pictured.length) {
       // Several pictures of one are named once: "2 pictures of the cat, noir".
       const runs: { u: CastUse; n: number }[] = [];
@@ -1116,7 +1279,7 @@ export function castPrompt(
         else runs.push({ u, n: 1 });
       }
       const whose = runs.map(({ u, n }) => (n === 1 ? u.member.name : `${n} pictures of ${u.member.name}`)).join(", ");
-      text = `${sentence(text)} Reference pictures, in order: ${whose}. Keep each one's features, markings and colors as they are there; draw them in the style asked for.`;
+      text = `${sentence(text)} Reference pictures, in order: ${whose}. Keep each one's features, markings and colors as they are there; draw them in the style asked for.${sheetGuard}`;
     }
   }
   return text;
@@ -1131,7 +1294,23 @@ export const PICTURES_EACH = 3;
 /** One look of a cast member, as stored: the plain one is the member itself, the others its variants. */
 export type CastLook = Pick<
   CastMember,
-  "images" | "kept" | "faces" | "wardrobe" | "portrait" | "portraits" | "faceSheet" | "faceSheets" | "outfit" | "outfitSheet" | "outfitSheets" | "headwear" | "sheet" | "sheets"
+  | "images"
+  | "kept"
+  | "faces"
+  | "wardrobe"
+  | "portrait"
+  | "portraits"
+  | "faceSheet"
+  | "faceSheets"
+  | "outfit"
+  | "outfitSheet"
+  | "outfitSheets"
+  | "headwear"
+  | "headlessCut"
+  | "voiceSheet"
+  | "voiceSheets"
+  | "sheet"
+  | "sheets"
 >;
 
 /** Every asset a look holds, whatever it's for. */
@@ -1146,6 +1325,8 @@ export const lookAssets = (l: CastLook): string[] => [
   ...(l.faceSheets ?? []),
   ...(l.outfitSheet ? [l.outfitSheet] : []),
   ...(l.outfitSheets ?? []),
+  ...(l.voiceSheet ? [l.voiceSheet] : []),
+  ...(l.voiceSheets ?? []),
   ...(l.sheet ? [l.sheet] : []),
   ...(l.sheets ?? []),
 ];
@@ -1474,6 +1655,7 @@ export function mergeLook(file: ProjectFile, look: string): boolean {
     ["portrait", "portraits"],
     ["faceSheet", "faceSheets"],
     ["outfitSheet", "outfitSheets"],
+    ["voiceSheet", "voiceSheets"],
     ["sheet", "sheets"],
   ] as const) {
     const chosen = v[one] ?? member[one];
@@ -1719,6 +1901,96 @@ export function followTakes(before: Pick<Project, "shots">, after: Project) {
   }
 }
 
+/** Whether a generated rough clip has a saved provider draft id that can be finalized at 1080p without re-rolling. */
+export type DraftState =
+  | {
+      ok: true;
+      draftId: string;
+      model: string;
+      label: string;
+      route: string;
+      expiresAt?: string;
+      daysLeft?: number;
+      seconds?: number;
+      cameraSeconds?: number;
+    }
+  | { ok: false; reason: string; expired?: boolean; model?: string; route?: string; expiresAt?: string };
+
+/**
+ * Checks whether `asset` is a draft rough clip that can be finalized at 1080p by its provider draft id.
+ * Returns `undefined` when the asset wasn't generated in draft mode; `{ ok: false, expired: true, ... }` when its
+ * provider retention window has passed; or `{ ok: true, ... }` with the draft id, model, route, duration and expiry.
+ */
+export function draftOf(asset: Asset | undefined, catalog: readonly CatalogModel[], now = Date.now()): DraftState | undefined {
+  const prov = asset?.provenance;
+  const draftRef = prov?.draft;
+  if (!asset || asset.kind !== "video" || !prov || !draftRef?.id) return undefined;
+  const params = (prov.params ?? {}) as { model?: string; seconds?: number; camera?: Camera; quality?: Quality };
+  const routeId = prov.provider;
+  const model =
+    (typeof params.model === "string" ? catalog.find((m) => m.id === params.model) : undefined) ??
+    catalog.find((m) => m.routes.some((r) => (!routeId || r.via === routeId) && Object.values(r.endpoints).includes(prov.model ?? "")));
+  const route = model?.routes.find((r) => r.via === routeId && !!r.endpoints.finalize);
+  if (!model || !route) {
+    return { ok: false, reason: "This take's provider doesn't support finalizing drafts", model: params.model, route: routeId };
+  }
+  const expiresAt =
+    draftRef.expiresAt ??
+    (prov.createdAt && route.draft?.expiresDays && Number.isFinite(Date.parse(prov.createdAt))
+      ? new Date(Date.parse(prov.createdAt) + route.draft.expiresDays * 86_400_000).toISOString()
+      : undefined);
+  let daysLeft: number | undefined;
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt);
+    if (Number.isFinite(expMs)) {
+      const remaining = expMs - now;
+      if (remaining <= 0) {
+        return {
+          ok: false,
+          expired: true,
+          reason: `This draft expired on ${expiresAt.slice(0, 10)}; generate a new clip instead`,
+          model: model.id,
+          route: route.via,
+          expiresAt,
+        };
+      }
+      daysLeft = Math.max(1, Math.ceil(remaining / 86_400_000));
+    }
+  }
+  const seconds = typeof params.seconds === "number" && params.seconds > 0 ? params.seconds : asset.duration !== undefined ? Math.max(1, Math.round(asset.duration)) : undefined;
+  const cam = params.camera;
+  const cameraSeconds = cam && !isCameraSheet(cam) && cam.to > cam.from ? Math.round((cam.to - cam.from) * 1000) / 1000 : undefined;
+  return {
+    ok: true,
+    draftId: draftRef.id,
+    model: model.id,
+    label: model.label,
+    route: route.via,
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(daysLeft !== undefined ? { daysLeft } : {}),
+    ...(seconds !== undefined ? { seconds } : {}),
+    ...(cameraSeconds !== undefined ? { cameraSeconds } : {}),
+  };
+}
+
+/**
+ * The shot's currently shown rough take if it is a valid, unexpired draft that can be finalized at 1080p.
+ * Returns `undefined` when the shot has no clip showing, already shows a final, or its rough wasn't made in draft mode.
+ */
+export function finalizableDraft(
+  project: Pick<Project, "assets">,
+  shot: Shot | undefined,
+  catalog: readonly CatalogModel[],
+  now = Date.now(),
+): { asset: Asset; draft: Extract<DraftState, { ok: true }> } | undefined {
+  if (!shot || shot.content.kind !== "generated" || !shot.content.take) return undefined;
+  const takeId = shot.content.take;
+  const asset = project.assets.find((a) => a.id === takeId);
+  if (!asset || asset.kind !== "video" || asset.provenance?.params?.quality === "final") return undefined;
+  const draft = draftOf(asset, catalog, now);
+  return draft?.ok ? { asset, draft } : undefined;
+}
+
 /**
  * Whether anything in the project file still refers to `assetId` — any cut's shots, music, sfx or notes, any cast
  * member or variant, the look or brief, or another asset's cutout, version or provenance. Used before pruning an
@@ -1728,7 +2000,7 @@ export function isAssetReferenced(file: Pick<ProjectFile, "assets" | "brief" | "
   if (file.look?.logo === assetId || file.look?.lightSphere === assetId) return true;
   if (file.brief.references?.some((r) => typeof r !== "string" && r.kind === "asset" && r.value === assetId)) return true;
   for (const m of file.cast ?? []) {
-    if (m.voiceSample === assetId) return true;
+    if (m.voiceSample === assetId || m.scaleVideo === assetId || m.scaleVideos?.includes(assetId)) return true;
     if (m.seen?.some((s) => s.asset === assetId)) return true;
     if (m.heard?.some((h) => h.asset === assetId)) return true;
     for (const l of [m, ...(m.variants ?? [])]) {
@@ -1743,6 +2015,7 @@ export function isAssetReferenced(file: Pick<ProjectFile, "assets" | "brief" | "
       | {
           start?: string;
           end?: string;
+          fromDraft?: string;
           drive?: { asset?: string };
           clip?: { asset?: string };
           camera?: { asset?: string };
@@ -1754,6 +2027,7 @@ export function isAssetReferenced(file: Pick<ProjectFile, "assets" | "brief" | "
       params &&
       (params.start === assetId ||
         params.end === assetId ||
+        params.fromDraft === assetId ||
         params.drive?.asset === assetId ||
         params.clip?.asset === assetId ||
         params.camera?.asset === assetId ||
@@ -1879,4 +2153,165 @@ export function removeGeneratedAsset(file: ProjectFile, assetId: string): boolea
   if (isAssetReferenced(file, assetId)) return false;
   file.assets = file.assets.filter((a) => a.id !== assetId);
   return true;
+}
+
+/**
+ * Pure model-aware prompt preflight linter surfaced before paying for a take:
+ * - MAGI-2: enforces 15,000-character limit, warns on fractional shot timecodes (`3.5s`) and banned optical-flaw tokens
+ *   (`grain`, `halation`, `bloom`, `lens flare`, `chromatic aberration`).
+ * - Seedance 2.5 (and Flash / 2.0 Mini): warns when quoted dialogue exceeds ~3 words/sec, when dialogue lacks a
+ *   `NO ON-SCREEN TEXT` shield, or when mouth-mechanics tokens appear in generated dialogue without attached audio.
+ * - Stills: warns when editing an image at `editDepth >= 2` ("edit washing") so the caller considers regenerating clean.
+ */
+export function lintPrompt(opts: {
+  model: string;
+  op: MakeOp;
+  prompt: string;
+  seconds?: number;
+  hasAttachedAudio?: boolean;
+  editDepth?: number;
+  maxPromptChars?: number;
+}): PromptLint[] {
+  const out: PromptLint[] = [];
+  const p = opts.prompt ?? "";
+  const isMagi = opts.model === "magi-2";
+  const isSeedance = opts.model.startsWith("seedance");
+
+  const cap = opts.maxPromptChars ?? (isMagi ? 15000 : undefined);
+  if (cap && p.length > cap) {
+    out.push({
+      id: "max-prompt-chars",
+      severity: "error",
+      message: `Prompt is ${p.length.toLocaleString("en-US")} chars (limit ${cap.toLocaleString("en-US")} on ${opts.model})`,
+      detail: "Compress ASSETS to drifting markers only and merge lens+camera into shot lines without dropping locks.",
+    });
+  }
+
+  if (isMagi && opts.op === "video") {
+    const frac = [...p.matchAll(/\b\d+\.\d+\s*s\b/gi)].map((m) => m[0]);
+    if (frac.length) {
+      out.push({
+        id: "magi-fractional-time",
+        severity: "warn",
+        message: `MAGI-2 prefers whole-second shot boundaries (found ${frac.slice(0, 3).join(", ")})`,
+        detail: "Round shot ranges to whole seconds (e.g. 0–4s, 4–8s) for cleaner cuts.",
+      });
+    }
+    const flaws = [...new Set([...p.matchAll(/\b(film\s+grain|heavy\s+grain|fine\s+grain|grain|halation|lens\s+flare|flares?|chromatic\s+aberration|bloom)\b/gi)].map((m) => m[0].toLowerCase()))];
+    // Allow explicit negations like "no grain" / "no halation"
+    const unnegated = flaws.filter((tok) => {
+      const rx = new RegExp(`(?<!\\bno\\s)(?<!\\bzero\\s)(?<!\\bwithout\\s)\\b${tok.replace(/\s+/g, "\\s+")}\\b`, "i");
+      return rx.test(p);
+    });
+    if (unnegated.length) {
+      out.push({
+        id: "magi-optical-flaws",
+        severity: "warn",
+        message: `MAGI-2 degrades on optical-flaw tokens (${unnegated.slice(0, 4).join(", ")})`,
+        detail: "Remove grain, halation, bloom, chromatic aberration, and lens flare terms for MAGI-2.",
+      });
+    }
+  }
+
+  if (isSeedance && opts.op === "video") {
+    const quoted = [...p.matchAll(/[""\u201c]([^""\u201d]{2,})[""\u201d]/g)].map((m) => m[1]!.trim());
+    const spokenWords = quoted.reduce((sum, q) => sum + q.split(/\s+/).filter(Boolean).length, 0);
+    if (spokenWords > 0) {
+      if (opts.seconds && opts.seconds > 0 && spokenWords > opts.seconds * 3.1) {
+        out.push({
+          id: "seedance-dialogue-budget",
+          severity: "warn",
+          message: `Dialogue has ~${spokenWords} quoted words for a ${opts.seconds}s clip (>${Math.round(opts.seconds * 3)} word budget)`,
+          detail: "Seedance accelerates or garbles speech past ~2.5–3 words/sec; trim lines or split into another chunk.",
+        });
+      }
+      if (!/no\s+on[- ]?screen\s+text|no\s+subtitles|no\s+captions/i.test(p)) {
+        out.push({
+          id: "seedance-no-text-shield",
+          severity: "warn",
+          message: "Dialogue prompt has no explicit 'NO ON-SCREEN TEXT / no subtitles' shield",
+          detail: "Spoken dialogue often triggers burned-in social captions unless suppressed near the top of the prompt.",
+        });
+      }
+      if (!opts.hasAttachedAudio && /\b(lip\s+seals?|tongue\s+tip|jaw\s+drop|bilabial|upper\s+teeth\s+on\s+lower\s+lip)\b/i.test(p)) {
+        out.push({
+          id: "seedance-mouth-mechanics-generated",
+          severity: "warn",
+          message: "Mouth mechanics tokens found in generated dialogue (no attached audio)",
+          detail: "Only specify visemes/lip-seals for attached-track lipsync; for generated speech they cause robotic over-articulation.",
+        });
+      }
+    }
+  }
+
+  if (opts.op === "image" && (opts.editDepth ?? 0) >= 2) {
+    out.push({
+      id: "still-edit-washing",
+      severity: "warn",
+      message: `This still is already ${opts.editDepth} sequential edits deep (risk of edit washing / softness)`,
+      detail: "Prefer folding your changes into the prompt and regenerating clean from the original cast sheets.",
+    });
+  }
+
+  return out;
+}
+
+const EXTEND_GUIDE: Record<ExtendMode, string> = {
+  "carry-on": "Carry the existing action, physical momentum, camera travel and lighting forward without any pause or reset.",
+  "break-hold": "Break any held pose or stillness within the first quarter second into the next physical beat — never freeze on frame 1.",
+  "new-beat": "Transition organically from the final frame's physical state into the new story beat described, keeping identical lighting, weather and environment.",
+  "camera-move": "Keep the subjects and space continuous while smoothly evolving the camera path through physical lens/dolly travel (never jumping cuts).",
+  "dialogue-carry": "Continue the conversation seamlessly in the same room acoustics, framing, and eyelines without cutting inside a word.",
+  ending: "Let the physical action settle naturally into a lingering visual resolution with authentic environmental motion.",
+};
+
+/**
+ * Builds Shotcaller's Continuity Paragraph for extending an existing video asset cleanly from its final frame and
+ * trailing momentum, guarding against frozen opening holds and invented bystanders.
+ */
+export function extendPromptFor(mode: ExtendMode = "carry-on", detail?: string): string {
+  const parts = [
+    `Seamless continuation picking up unbroken from the exact final frame and trailing motion of the previous clip. No reset, no re-establish, no jump cut, no new scene.`,
+    EXTEND_GUIDE[mode],
+    detail?.trim(),
+    "Keep identical lighting, weather/wind movement, wardrobe, props and room layout; nobody else enters the frame unless explicitly described.",
+  ].filter(Boolean);
+  return parts.join(" ");
+}
+
+/** One timecoded camera angle instruction for Infinite Camera Angles (`reangle_clip`). */
+export type ReangleBeat = {
+  /** Start time in seconds into the source clip. */
+  at: number;
+  /** Optional end time in seconds. */
+  to?: number;
+  /** Desired new camera angle, shot size, lens and move (e.g. "tight side-profile close-up 85mm, slow push-in"). */
+  shot: string;
+};
+
+/**
+ * Builds a timecoded Infinite Camera Angles prompt so Seedance 2.5 breaks cleanly away from the driving clip's
+ * original camera position while locking the exact human performance, dialogue, timing and spatial layout.
+ */
+export function reanglePromptFor(angles: ReangleBeat[], extra?: string, cinematography?: Cinematography): string {
+  const cine = cinematographyPrefix(cinematography);
+  const lines = angles
+    .slice()
+    .sort((a, b) => a.at - b.at)
+    .map((b, i) => {
+      const next = angles[i + 1];
+      const end = b.to ?? next?.at;
+      const span = end !== undefined ? `${b.at.toFixed(1)}s–${end.toFixed(1)}s` : `from ${b.at.toFixed(1)}s`;
+      return `Shot ${i + 1} (${span}): HARD CUT to ${b.shot.trim()}. Completely abandon the original video's camera position and shoot from this new physical camera placement.`;
+    });
+  return [
+    cine,
+    "Multi-angle camera coverage of the exact performance, dialogue, expressions, body motion, timing and setting in the reference video, filmed from brand-new camera angles at the specified timestamps.",
+    "NO ON-SCREEN TEXT: no captions, no subtitles, no watermarks, no timecode, no UI overlays.",
+    ...lines,
+    extra?.trim(),
+    "Keep the performers' exact timing, words, eyelines, lighting continuity and physical geography consistent across every angle change; never drift back to the reference video's original camera framing unless explicitly requested.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
