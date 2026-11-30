@@ -14,6 +14,7 @@ import { Icon } from "./Icon";
 export function Home() {
   const list = useStore((s) => s.list);
   const listed = useStore((s) => s.listed);
+  const libraryCount = useStore((s) => s.libraryCount);
   const [dropping, setDropping] = useState(false);
   const [cat, setCat] = useState<RecipeCategoryId>("featured");
   const [query, setQuery] = useState("");
@@ -58,6 +59,9 @@ export function Home() {
               </span>
             )}
             <span className="spacer" />
+            <button onClick={() => actions.setLibraryOpen(true, "shared")} title="Browse characters, wardrobes, sets, props and styles shared across projects">
+              <Icon name="library" size={13} /> Shared library{libraryCount > 0 ? ` (${libraryCount})` : ""}
+            </button>
             <button className="primary home-new-btn" onClick={() => actions.setNewProjectOpen(true)}>
               <Icon name="add" size={13} /> New project
             </button>

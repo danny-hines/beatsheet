@@ -63,6 +63,7 @@ import {
   type VideoRef,
 } from "@beatsheet/schema";
 import { castFromSubject, wardrobeFrom } from "./castfrom.ts";
+import { deleteLibraryEntry, importCastFromProject, importFromLibrary, librarySyncStatus, listLibrary, listProjectCast, saveToLibrary } from "./library.ts";
 import { PLAN_ROUTES } from "./plans.ts";
 import { presenceFromEnv, removePresence, writePresence, type Presence } from "./agents.ts";
 import { addAsset, addSong, importMedia } from "./ingest.ts";
@@ -1620,6 +1621,144 @@ server.registerTool(
     return text(
       `${r.asset} is in @${look}'s wardrobe: ${r.cropped ? `the clothes from ${asset}, below the face` : `all of ${asset} (no face was found to cut below, so the face in it may compete: crop it, or describe the clothes in words)`}. Make the look's portraits and sheet with generate (sheet: "${look}", portrait: true for a portrait).`,
     );
+  },
+);
+
+server.registerTool(
+  "list_library",
+  {
+    description:
+      "Browse characters, wardrobes, sets, props and styles saved in the workspace shared library so they can be reused across projects with import_cast. Optionally pass includeProjects: true to also list cast living in other projects, or project to see push/pull sync status for linked cast in that project.",
+    inputSchema: {
+      kind: z.enum(["character", "wardrobe", "place", "prop", "style"]).optional().describe("Filter by cast kind"),
+      query: z.string().optional().describe("Search by name, @id, description or tag"),
+      project: projectArg.optional().describe("Optional project id to show push/pull sync status for its linked cast"),
+      includeProjects: z.boolean().optional().describe("Also list cast members from other projects that can be imported directly"),
+    },
+  },
+  async ({ kind, query, project: id, includeProjects }) => {
+    const { entries } = listLibrary({ kind, query });
+    const lines: string[] = [];
+    if (entries.length) {
+      lines.push(`Shared library (${entries.length}):`);
+      for (const e of entries) {
+        const sheets = [
+          e.hasPortrait && "portrait",
+          e.hasFaceSheet && "360° face",
+          e.hasOutfitSheet && "outfit",
+          e.hasVoiceSheet && "voiceSheet",
+          e.hasScaleVideo && "scaleVideo",
+          !e.hasFaceSheet && !e.hasOutfitSheet && e.hasSheet && "sheet",
+        ].filter(Boolean);
+        const bits = [
+          e.masked ? "masked" : e.nonHuman ? "creature" : e.kind,
+          e.variants.length ? `${e.variants.length + 1} looks` : "",
+          sheets.length ? sheets.join(", ") : "no sheets",
+          e.outfit ? `outfit @${e.outfit}` : "",
+          e.tags?.length ? `[${e.tags.join(", ")}]` : "",
+          e.fromProject ? `from ${e.fromProject.id}` : "",
+        ].filter(Boolean);
+        lines.push(`- ${e.id}: ${e.name || e.id} (${bits.join(" · ")})${e.about ? ` — ${e.about.slice(0, 120)}` : ""}`);
+      }
+    } else {
+      lines.push("Shared library is empty. Save reusable characters, wardrobes, sets, props or styles with save_to_library.");
+    }
+    if (id) {
+      const status = librarySyncStatus(id);
+      const linked = Object.entries(status);
+      if (linked.length) {
+        lines.push(`\nLinked cast in ${id}:`);
+        for (const [cid, s] of linked) {
+          lines.push(`- @${cid} ↔ library:${s.libraryId} (${s.state})`);
+        }
+      }
+    }
+    if (includeProjects) {
+      const others = listProjectCast(id).filter((m) => (!kind || m.kind === kind) && (!query || `${m.id} ${m.name} ${m.about ?? ""} ${m.projectTitle}`.toLowerCase().includes(query.toLowerCase())));
+      if (others.length) {
+        lines.push(`\nIn other projects (${others.length}):`);
+        for (const m of others.slice(0, 40)) {
+          lines.push(`- ${m.projectId} / @${m.id}: ${m.name || m.id} (${m.kind}${m.library ? `, in library:${m.library.id}` : ""})${m.about ? ` — ${m.about.slice(0, 100)}` : ""}`);
+        }
+        if (others.length > 40) lines.push(`… and ${others.length - 40} more (narrow with kind or query).`);
+      }
+    }
+    return text(lines.join("\n"));
+  },
+);
+
+server.registerTool(
+  "save_to_library",
+  {
+    description:
+      "Save a character, wardrobe, set, prop or style from a project into the workspace shared library (or push local updates to its existing library entry). Copies all referenced portraits, 360° face sheets, outfit sheets, voiceSheets, prop scale videos and reference photos, plus any linked wardrobe or style dependencies, and links the project copy for future push/pull sync.",
+    inputSchema: {
+      project: projectArg,
+      cast: z.string().describe("Cast member id in this project (without @)"),
+      libraryId: z.string().optional().describe("Optional id in the shared library; defaults to its existing library link or cast id"),
+      tags: z.array(z.string()).optional().describe("Optional tags to group it in the library (e.g. series or universe name)"),
+      includeDeps: z.boolean().optional().describe("Also save linked wardrobe/style dependencies (default true)"),
+    },
+  },
+  async ({ project: id, cast, libraryId, tags, includeDeps }) => {
+    const r = await saveToLibrary(id, cast, { libraryId, tags, includeDeps });
+    const depsNote = r.deps.length ? ` (along with ${r.deps.map((d) => `${d.kind} "${d.id}"`).join(", ")})` : "";
+    return text(
+      `Saved @${cast} to the shared library as "${r.entry.id}" (v${r.entry.version})${depsNote}. Use import_cast(project, libraryId: "${r.entry.id}") in any project to reuse it.`,
+    );
+  },
+);
+
+server.registerTool(
+  "import_cast",
+  {
+    description:
+      "Bring a shared character, wardrobe, set, prop or style into a project — either from the workspace shared library (pass libraryId) or directly from another project (pass fromProject + castId). Copies its media into the project so every project stays self-contained, brings along linked wardrobes/styles, and avoids @id collisions. Pass mode: 'update' (with targetId) to pull upstream updates from the shared library into an already-linked cast member in place without changing its @id.",
+    inputSchema: {
+      project: projectArg,
+      libraryId: z.string().optional().describe("Entry id from list_library"),
+      fromProject: z.string().optional().describe("Source project id for direct project-to-project import"),
+      castId: z.string().optional().describe("Cast member id in fromProject (without @)"),
+      asId: z.string().optional().describe("Optional @id to give it in the target project (without @)"),
+      mode: z.enum(["add", "update"]).optional().describe("'add' (default) imports a new copy; 'update' pulls library changes into an existing linked member"),
+      targetId: z.string().optional().describe("When mode is 'update', the local cast id to refresh"),
+      saveToLibrary: z.boolean().optional().describe("With fromProject + castId: also save the entry to the shared library so both projects stay linked"),
+      tags: z.array(z.string()).optional().describe("Optional library tags when saveToLibrary is true"),
+    },
+  },
+  async ({ project: id, libraryId, fromProject, castId, asId, mode, targetId, saveToLibrary: alsoSave, tags }) => {
+    if (libraryId) {
+      const r = await importFromLibrary(id, libraryId, { asId, mode, targetId });
+      const depsNote = r.deps.length ? ` + ${r.deps.map((d) => `@${d.id} (${d.kind})`).join(", ")}` : "";
+      return text(
+        `${r.updated ? "Updated" : "Imported"} @${r.member.id} (${r.member.name || r.member.id}) from shared library "${libraryId}"${depsNote} (${r.assetsAdded} media file${r.assetsAdded === 1 ? "" : "s"} copied).`,
+      );
+    }
+    if (fromProject && castId) {
+      const r = await importCastFromProject(id, fromProject, castId, { asId, saveToLibrary: alsoSave, tags });
+      const depsNote = r.deps.length ? ` + ${r.deps.map((d) => `@${d.id} (${d.kind})`).join(", ")}` : "";
+      const libNote = r.libraryId ? ` and saved to shared library as "${r.libraryId}"` : "";
+      return text(
+        `Imported @${r.member.id} from ${fromProject}/@${castId}${depsNote}${libNote} (${r.assetsAdded} media file${r.assetsAdded === 1 ? "" : "s"} copied).`,
+      );
+    }
+    throw new Error("Pass either libraryId (from list_library) or both fromProject and castId.");
+  },
+);
+
+server.registerTool(
+  "delete_from_library",
+  {
+    description:
+      "Remove an entry from the workspace shared library and prune unused library media. Existing copies inside projects are unaffected.",
+    inputSchema: {
+      libraryId: z.string().describe("Entry id from list_library"),
+      force: z.boolean().optional().describe("Clear references from other library entries that depend on it"),
+    },
+  },
+  async ({ libraryId, force }) => {
+    const r = deleteLibraryEntry(libraryId, { force });
+    return text(`Removed "${r.removed}" from the shared library. Existing project copies remain untouched.`);
   },
 );
 

@@ -1,6 +1,7 @@
 import type { AgentChange, Presence } from "@beatsheet/engine";
 import { useEffect } from "react";
 import { TopBar } from "./components/Chrome";
+import { CastLibraryModal } from "./components/CastLibraryModal";
 import { Home } from "./components/Home";
 import { Library } from "./components/Library";
 import { MakeView } from "./components/Make";
@@ -23,6 +24,7 @@ export function App() {
   const loadError = useStore((s) => s.loadError);
   const newProjectOpen = useStore((s) => s.newProjectOpen);
   const settingsOpen = useStore((s) => s.settingsOpen);
+  const libraryOpen = useStore((s) => s.libraryOpen);
   const setup = useStore((s) => s.setup);
   const settingsLoaded = useStore((s) => s.settingsLoaded);
   const mode = useStore((s) => s.mode);
@@ -32,6 +34,7 @@ export function App() {
     // The app opens on the list of projects; a link to one (#project, #project/cut or #project/cut/make, as after a
     // reload) opens it.
     void actions.loadList();
+    void actions.loadLibraryCount();
     const modeOf = (m?: string) => (m === "make" ? "make" : "edit");
     const [hashId, hashCut, hashMode] = location.hash.slice(1).split("/");
     if (hashId) void actions.open(hashId, hashCut, modeOf(hashMode));
@@ -49,6 +52,7 @@ export function App() {
     on<{ id: string; version: string }>("changed", (d) => actions.externalChange(d.id, d.version));
     // A scene's code changed (the agent wrote it): the player reloads that project's scenes.
     on<{ id: string; version: string }>("code", (d) => d.id === getState().projectId && setState({ codeVersion: d.version }));
+    on<{ version: string }>("library", (d) => actions.setLibraryVersion(d.version));
     on<Presence[]>("agents", (agents) => actions.setAgents(agents));
     on<AgentChange>("agent", (change) => actions.applyAgent(change));
     // The stream reconnects by itself; anything missed while it was down is fetched again.
@@ -58,7 +62,10 @@ export function App() {
       if (projectId) void fetch(`/api/projects/${projectId}`).then(async (r) => r.ok && actions.externalChange(projectId, ((await r.json()) as { version: string }).version ?? version!));
     });
     // New projects can appear from the CLI or an agent; pick them up when the window comes back.
-    const onFocus = () => void actions.loadList();
+    const onFocus = () => {
+      void actions.loadList();
+      void actions.loadLibraryCount();
+    };
     window.addEventListener("focus", onFocus);
     void actions.loadSettings();
     // The Mac app's menu.
@@ -106,6 +113,7 @@ export function App() {
     <>
       {newProjectOpen && <NewProjectDialog />}
       {settingsOpen && <SettingsDialog />}
+      {libraryOpen && <CastLibraryModal />}
       <NotePopover />
       <Shortcuts />
     </>

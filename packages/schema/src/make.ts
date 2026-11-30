@@ -1332,6 +1332,164 @@ export const lookAssets = (l: CastLook): string[] => [
 ];
 
 /**
+ * Every unique asset id referenced by a cast member across its plain look, variants, voice sample, prop scale videos,
+ * and (optionally) where it was seen. When `includeSeen` is `"images"` and `assets` are provided, only image `seen`
+ * entries are included so raw multi-gigabyte footage videos aren't dragged into a shared library copy.
+ */
+export function castMemberAssets(
+  m: CastMember,
+  opts?: { includeSeen?: "all" | "images" | "none"; assets?: Pick<Asset, "id" | "kind">[] },
+): string[] {
+  const includeSeen = opts?.includeSeen ?? "images";
+  const byId = opts?.assets ? new Map(opts.assets.map((a) => [a.id, a])) : undefined;
+  const seen =
+    includeSeen === "none"
+      ? []
+      : (m.seen ?? [])
+          .map((s) => s.asset)
+          .filter((id) => includeSeen === "all" || !byId || byId.get(id)?.kind === "image");
+  return [
+    ...new Set([
+      ...lookAssets(m),
+      ...(m.variants ?? []).flatMap(lookAssets),
+      ...seen,
+      ...(m.voiceSample ? [m.voiceSample] : []),
+      ...(m.scaleVideo ? [m.scaleVideo] : []),
+      ...(m.scaleVideos ?? []),
+    ]),
+  ];
+}
+
+/**
+ * Transitive cast dependencies of `id` in topological order (dependencies first, then `id` itself): linked shared
+ * wardrobes (`outfit` on the plain look or any variant) and styles (`style`). Cycle-safe.
+ */
+export function castDependencies<T extends CastMember>(id: string, cast: T[] | undefined): T[] {
+  if (!cast?.length) return [];
+  const byId = new Map(cast.map((m) => [m.id, m]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const out: T[] = [];
+  const visit = (cid: string) => {
+    if (visited.has(cid) || visiting.has(cid)) return;
+    const m = byId.get(cid);
+    if (!m) return;
+    visiting.add(cid);
+    const deps: string[] = [];
+    if (m.style && m.style !== m.id) deps.push(m.style);
+    if (m.outfit) deps.push(m.outfit.split("/")[0]!);
+    for (const v of m.variants ?? []) {
+      if (v.outfit) deps.push(v.outfit.split("/")[0]!);
+    }
+    for (const d of deps) visit(d);
+    visiting.delete(cid);
+    visited.add(cid);
+    out.push(m);
+  };
+  visit(id);
+  return out;
+}
+
+const SINGLE_LOOK_ASSET_KEYS = ["portrait", "faceSheet", "outfitSheet", "voiceSheet", "sheet"] as const;
+const ARRAY_LOOK_ASSET_KEYS = ["images", "kept", "faces", "wardrobe", "portraits", "faceSheets", "outfitSheets", "voiceSheets", "sheets"] as const;
+
+/** Remaps every asset id on a cast member (plain look, variants, seen, voiceSample, scaleVideo/s). */
+export function remapCastAssets<T extends CastMember>(
+  member: T,
+  map: ReadonlyMap<string, string>,
+  opts?: { dropUnmapped?: boolean; dropHeard?: boolean },
+): T {
+  const copy = structuredClone(member);
+  const drop = !!opts?.dropUnmapped;
+  const one = (id: string | undefined): string | undefined => {
+    if (!id) return undefined;
+    if (map.has(id)) return map.get(id);
+    return drop ? undefined : id;
+  };
+  const many = (ids: string[] | undefined): string[] | undefined => {
+    if (!ids) return undefined;
+    const next = [...new Set(ids.map((id) => (map.has(id) ? map.get(id)! : drop ? undefined : id)).filter((x): x is string => !!x))];
+    return next.length ? next : undefined;
+  };
+  const remapLook = (l: CastLook) => {
+    for (const k of SINGLE_LOOK_ASSET_KEYS) {
+      const v = one(l[k]);
+      if (v) l[k] = v;
+      else delete l[k];
+    }
+    for (const k of ARRAY_LOOK_ASSET_KEYS) {
+      const v = many(l[k]);
+      if (v) l[k] = v;
+      else delete l[k];
+    }
+  };
+  remapLook(copy);
+  for (const v of copy.variants ?? []) remapLook(v);
+  const vs = one(copy.voiceSample);
+  if (vs) copy.voiceSample = vs;
+  else delete copy.voiceSample;
+  const sv = one(copy.scaleVideo);
+  if (sv) copy.scaleVideo = sv;
+  else delete copy.scaleVideo;
+  const svs = many(copy.scaleVideos);
+  if (svs) copy.scaleVideos = svs;
+  else delete copy.scaleVideos;
+  if (copy.seen) {
+    const nextSeen = copy.seen
+      .map((s) => {
+        const asset = one(s.asset);
+        return asset ? { ...s, asset } : undefined;
+      })
+      .filter((x): x is NonNullable<typeof x> => !!x);
+    if (nextSeen.length) copy.seen = nextSeen;
+    else delete copy.seen;
+  }
+  if (opts?.dropHeard) delete copy.heard;
+  else if (copy.heard) {
+    const nextHeard = copy.heard
+      .map((h) => {
+        const asset = one(h.asset);
+        return asset ? { ...h, asset } : undefined;
+      })
+      .filter((x): x is NonNullable<typeof x> => !!x);
+    if (nextHeard.length) copy.heard = nextHeard;
+    else delete copy.heard;
+  }
+  return copy;
+}
+
+/** Remaps cross-cast references (`style`, `outfit`, and `variants[].outfit`) using a cast id mapping. */
+export function remapCastRefs<T extends CastMember>(member: T, castIdMap: ReadonlyMap<string, string>): T {
+  const copy = structuredClone(member);
+  const remapRef = (ref: string | undefined): string | undefined => {
+    if (!ref) return undefined;
+    const [base, variant] = ref.split("/") as [string, string?];
+    const mapped = castIdMap.get(base);
+    if (!mapped) return ref;
+    return variant ? `${mapped}/${variant}` : mapped;
+  };
+  if (copy.style && castIdMap.has(copy.style)) copy.style = castIdMap.get(copy.style);
+  if (copy.outfit) copy.outfit = remapRef(copy.outfit);
+  for (const v of copy.variants ?? []) {
+    if (v.outfit) v.outfit = remapRef(v.outfit);
+  }
+  return copy;
+}
+
+/** Representative image asset id for a cast member (portrait → faceSheet → outfitSheet → sheet → images → seen photo). */
+export const castPictureAsset = (m: CastMember, assets?: Pick<Asset, "id" | "kind">[]): string | undefined =>
+  m.portrait ??
+  m.variants?.find((v) => v.portrait)?.portrait ??
+  m.faceSheet ??
+  m.outfitSheet ??
+  m.variants?.find((v) => v.outfitSheet)?.outfitSheet ??
+  m.sheet ??
+  m.images?.[0] ??
+  m.variants?.find((v) => v.images?.length)?.images?.[0] ??
+  m.wardrobe?.[0] ??
+  m.seen?.find((s) => !assets || assets.find((a) => a.id === s.asset)?.kind === "image")?.asset;
+
+/**
  * What a look gives models: its decoupled face + outfit sheets when set, else its chosen combined sheet, else its
  * chosen portrait, else the pictures it had before there were steps.
  */

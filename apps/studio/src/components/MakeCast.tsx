@@ -7,6 +7,7 @@ import type { CastMember } from "@beatsheet/schema";
 import { hideBroken, posterUrl } from "../lib";
 import { actions, useProject, useStore } from "../store";
 import { castPicture, CastView, KINDS, label, NewCastMenu, shotsWith, WORD, type Kind } from "./Cast";
+import { useProjectLibraryStatus } from "./CastLibraryModal";
 import { Icon } from "./Icon";
 
 const PLURAL: Record<Kind, string> = { character: "Characters", wardrobe: "Wardrobes", place: "Sets", prop: "Props", style: "Styles" };
@@ -35,9 +36,16 @@ export function CastPage() {
   const p = useProject();
   const projectId = useStore((s) => s.projectId)!;
   const [adding, setAdding] = useState<{ x: number; y: number }>();
+  const { status: libStatus } = useProjectLibraryStatus(projectId);
   const cast = p.cast ?? [];
+  const fromLibrary = (
+    <button onClick={() => actions.setLibraryOpen(true, "shared")} title="Import a character, wardrobe, set, prop or style from your shared library or another project">
+      <Icon name="library" size={12} /> From library
+    </button>
+  );
   const add = (
     <>
+      {fromLibrary}
       <button className={cast.length ? "" : "primary"} onClick={(e) => setAdding({ x: e.clientX, y: e.clientY })} title="Add a person, creature, wardrobe, set, prop, or style">
         <Icon name="add" size={12} /> New
       </button>
@@ -49,7 +57,7 @@ export function CastPage() {
       <div className="make-empty">
         <h2>No cast or sets yet</h2>
         <p className="dim">
-          The characters, places, props and styles that made shots keep the same from one to the next. Start one from a description, or right-click a photo in the Library to make one from it.
+          The characters, places, props and styles that made shots keep the same from one to the next. Start one from a description, import from your shared library, or right-click a photo in the Library to make one from it.
         </p>
         <div className="make-row">{add}</div>
       </div>
@@ -77,6 +85,7 @@ export function CastPage() {
                 const n = shotsWith(p, m.id);
                 const need = needs(m);
                 const looks = m.variants?.length ?? 0;
+                const sync = m.library ? libStatus[m.id]?.state : undefined;
                 return (
                   <button key={m.id} className="cast-card" onClick={() => actions.select({ kind: "cast", id: m.id })} title={m.about}>
                     <span className="cast-card-pic">{pic ? <img src={posterUrl(projectId, pic)} loading="lazy" alt="" onError={hideBroken} /> : <span className="cast-card-letter">{label(m)[0]!.toUpperCase()}</span>}</span>
@@ -86,6 +95,19 @@ export function CastPage() {
                       <span className="dim small">
                         {[looks && `${looks + 1} looks`, kind !== "style" && (n ? `in ${n} shot${n === 1 ? "" : "s"}` : "in no shots yet")].filter(Boolean).join(" · ") || WORD[kind]}
                       </span>
+                      {m.library && (
+                        <span className={`small cast-card-lib ${sync ?? "synced"}`}>
+                          {sync === "behind"
+                            ? "Library update"
+                            : sync === "ahead"
+                              ? "Shared · local edits"
+                              : sync === "diverged"
+                                ? "Shared · diverged"
+                                : sync === "missing"
+                                  ? "Library entry removed"
+                                  : "Shared library"}
+                        </span>
+                      )}
                       {need && <span className="warn small">{need}</span>}
                     </span>
                   </button>

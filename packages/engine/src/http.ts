@@ -28,6 +28,18 @@ import { setSamToken } from "./sam-cuda.ts";
 import { cancelKokoroInstall, installKokoro, kokoroStatus, removeKokoro } from "./kokoro.ts";
 import { narrate } from "./narrate.ts";
 import { addCastPhotos, castFromSubject, wardrobeFrom, type CastPhotoRole } from "./castfrom.ts";
+import {
+  deleteLibraryEntry,
+  getLibraryEntry,
+  importCastFromProject,
+  importFromLibrary,
+  libraryMediaFile,
+  librarySyncStatus,
+  listLibrary,
+  listProjectCast,
+  saveToLibrary,
+  updateLibraryEntry,
+} from "./library.ts";
 import { stillFromClip } from "./frames.ts";
 import { describeCast } from "./describe.ts";
 import { cancelJobs, chooseProvider, driveJobs, estimate, listJobs, makeChoices, providerRows, mergeInJobs, renameInJobs, retryJobs, spentSince, startMake, startMakeAll, startPicked, turnBudget, type MakeAsk, type SheetKind } from "./make.ts";
@@ -1360,6 +1372,87 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       return json(res, 400, { error: said(err) });
     }
   }
+  // Workspace shared library: reusable characters, wardrobes, sets, props and styles across projects.
+  if (section === "library") {
+    const q = new URL(req.url ?? "", "http://local").searchParams;
+    if (!id && req.method === "GET") {
+      const kindRaw = q.get("kind") ?? undefined;
+      const kind = kindRaw && ["character", "wardrobe", "place", "prop", "style"].includes(kindRaw) ? (kindRaw as "character" | "wardrobe" | "place" | "prop" | "style") : undefined;
+      return json(res, 200, listLibrary({ kind, query: q.get("q") ?? undefined }));
+    }
+    if (id === "projects" && !action && req.method === "GET") {
+      return json(res, 200, { items: listProjectCast(q.get("exclude") ?? undefined) });
+    }
+    if (id && !action && req.method === "GET") {
+      try {
+        return json(res, 200, getLibraryEntry(id));
+      } catch (err) {
+        return json(res, 404, { error: said(err) });
+      }
+    }
+    if (id && !action && req.method === "PATCH") {
+      const body = JSON.parse((await readBody(req)) || "{}") as { name?: string; tags?: string[] };
+      try {
+        return json(res, 200, updateLibraryEntry(id, body));
+      } catch (err) {
+        return json(res, 400, { error: said(err) });
+      }
+    }
+    if (id && !action && req.method === "DELETE") {
+      try {
+        return json(res, 200, deleteLibraryEntry(id, { force: q.get("force") === "1" }));
+      } catch (err) {
+        return json(res, 400, { error: said(err) });
+      }
+    }
+  }
+  if (section === "projects" && id && action === "cast" && parts[3] === "library-status" && req.method === "GET") {
+    return json(res, 200, { status: librarySyncStatus(id) });
+  }
+  if (section === "projects" && id && action === "cast" && parts[3] === "import" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as {
+      libraryId?: string;
+      fromProject?: string;
+      castId?: string;
+      asId?: string;
+      mode?: "add" | "update";
+      targetId?: string;
+      includeDeps?: boolean;
+      saveToLibrary?: boolean;
+      tags?: string[];
+    };
+    try {
+      if (body.libraryId) {
+        return json(res, 200, await importFromLibrary(id, body.libraryId, { asId: body.asId, mode: body.mode, targetId: body.targetId, includeDeps: body.includeDeps }));
+      }
+      if (body.fromProject && body.castId) {
+        return json(res, 200, await importCastFromProject(id, body.fromProject, body.castId, { asId: body.asId, saveToLibrary: body.saveToLibrary, tags: body.tags }));
+      }
+      return json(res, 400, { error: "Pass libraryId, or fromProject and castId" });
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  if (section === "projects" && id && action === "cast" && parts[3] && parts[4] === "library" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { libraryId?: string; tags?: string[]; includeDeps?: boolean };
+    try {
+      return json(res, 200, await saveToLibrary(id, parts[3], body));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  if (section === "projects" && id && action === "cast" && parts[3] && parts[4] === "pull" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { libraryId?: string };
+    try {
+      const { doc } = loadFile(id);
+      const member = doc.cast?.find((m) => m.id === parts[3]);
+      const libId = body.libraryId ?? member?.library?.id;
+      if (!libId) return json(res, 400, { error: `@${parts[3]} isn't linked to a shared library entry` });
+      return json(res, 200, await importFromLibrary(id, libId, { mode: "update", targetId: parts[3] }));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
   if (section === "projects" && id && action === "jobs" && parts[3] === "retry" && req.method === "POST") {
     const body = JSON.parse((await readBody(req)) || "{}") as { ids?: string[] };
     return json(res, 200, retryJobs(id, body.ids ?? []));
@@ -1510,6 +1603,18 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
 
 async function media(req: IncomingMessage, res: ServerResponse, parts: string[]) {
   const [id, what, ...rest] = parts;
+  if (id === "_library" && what === "asset") {
+    const [assetId, kind] = rest;
+    if (!assetId) return json(res, 404, { error: "no asset" });
+    const found = await libraryMediaFile(assetId, kind);
+    if (!found) return json(res, 404, { error: `no library asset ${assetId}` });
+    if (found.asset.kind === "image" && (!kind || kind === "original") && needsConverting(found.file) && existsSync(found.file)) {
+      const c = cachePaths(found.dir, found.asset.id);
+      await makeFullPicture(found.file, c.full);
+      return sendFile(req, res, c.full);
+    }
+    return sendFile(req, res, found.file);
+  }
   const { project, dir } = loadProject(id!);
   if (what === "asset") {
     const [assetId, kind] = rest;

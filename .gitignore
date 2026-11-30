@@ -8,6 +8,7 @@ media/
 out/
 .cache/
 projects/
+library/
 
 # The Mac app build
 apps/desktop/release

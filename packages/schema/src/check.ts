@@ -1,7 +1,7 @@
 /** Loading and integrity checks: schema validation plus the cross-references a schema can't express. */
 import { cutView, upgrade } from "./cuts.ts";
 import { CAST_ID, lookAssets } from "./make.ts";
-import { noteShots, pictureOf, ProjectFile, SFX_SOUNDS, type Anchor, type Project } from "./types.ts";
+import { LibraryFile, noteShots, pictureOf, ProjectFile, SFX_SOUNDS, type Anchor, type Project } from "./types.ts";
 
 export type CheckIssue = { path: string; message: string };
 
@@ -198,6 +198,58 @@ export function checkCut(p: Project): CheckIssue[] {
     if (t.kind === "asset" && !ids.assets.has(t.asset)) add(path, `unknown asset "${t.asset}"`);
     if (t.kind === "cue" && !ids.cues.has(t.cue)) add(path, `unknown cue "${t.cue}"`);
     if (t.kind === "section" && !ids.sections.has(t.section)) add(path, `unknown section "${t.section}"`);
+  });
+  return issues;
+}
+
+/** Parses a workspace shared library file (library.json). */
+export function parseLibrary(input: unknown): { ok: true; file: LibraryFile } | { ok: false; issues: CheckIssue[] } {
+  const r = LibraryFile.safeParse(input);
+  if (!r.success) {
+    return { ok: false, issues: r.error.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message })) };
+  }
+  return { ok: true, file: r.data };
+}
+
+/** Validates internal referential integrity of a workspace shared library file. */
+export function checkLibrary(file: LibraryFile): CheckIssue[] {
+  const issues: CheckIssue[] = [];
+  const add = (path: string, message: string) => issues.push({ path, message });
+  const assetIds = new Set<string>();
+  for (const a of file.assets) {
+    if (assetIds.has(a.id)) add("assets", `duplicate id "${a.id}"`);
+    assetIds.add(a.id);
+  }
+  const castIds = new Set<string>();
+  for (const m of file.cast) {
+    if (castIds.has(m.id)) add("cast", `duplicate id "${m.id}"`);
+    castIds.add(m.id);
+  }
+  const isStyle = (id: string) => file.cast.some((m) => m.id === id && m.kind === "style");
+  const isWardrobe = (ref: string) => {
+    const [wid, vid] = ref.split("/") as [string, string?];
+    const w = file.cast.find((m) => m.id === wid && m.kind === "wardrobe");
+    return !!w && (!vid || !!w.variants?.some((v) => v.id === vid));
+  };
+  file.cast.forEach((m, i) => {
+    if (!CAST_ID.test(m.id)) add(`cast.${i}.id`, `"${m.id}" can't follow an @: use lowercase letters, numbers and dashes`);
+    [...lookAssets(m), ...(m.variants ?? []).flatMap(lookAssets)].forEach((a) => assetIds.has(a) || add(`cast.${i}`, `unknown asset "${a}"`));
+    m.seen?.forEach((s, j) => {
+      const a = file.assets.find((x) => x.id === s.asset);
+      if (!a) add(`cast.${i}.seen.${j}`, `unknown asset "${s.asset}"`);
+      else if (s.subject && !a.subjects?.some((x) => x.id === s.subject)) add(`cast.${i}.seen.${j}`, `"${s.asset}" has no subject "${s.subject}"`);
+    });
+    if (m.voiceSample && !assetIds.has(m.voiceSample)) add(`cast.${i}.voiceSample`, `unknown asset "${m.voiceSample}"`);
+    if (m.scaleVideo && !assetIds.has(m.scaleVideo)) add(`cast.${i}.scaleVideo`, `unknown asset "${m.scaleVideo}"`);
+    m.scaleVideos?.forEach((a, j) => assetIds.has(a) || add(`cast.${i}.scaleVideos.${j}`, `unknown asset "${a}"`));
+    const seenVariants = new Set<string>();
+    m.variants?.forEach((v) => {
+      if (seenVariants.has(v.id)) add(`cast.${i}.variants`, `duplicate id "${v.id}"`);
+      seenVariants.add(v.id);
+    });
+    if (m.style && !isStyle(m.style)) add(`cast.${i}.style`, `no style "${m.style}" in the library`);
+    if (m.outfit && !isWardrobe(m.outfit)) add(`cast.${i}.outfit`, `no wardrobe "${m.outfit}" in the library`);
+    m.variants?.forEach((v, j) => v.outfit && !isWardrobe(v.outfit) && add(`cast.${i}.variants.${j}.outfit`, `no wardrobe "${v.outfit}" in the library`));
   });
   return issues;
 }

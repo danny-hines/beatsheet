@@ -13,6 +13,7 @@ import { actions, useProject, useStore } from "../store";
 import { comparePrice, Failed, fitOf, madeWith, modelLabel, MultiModelPicker, pickOf, useChoices, useMake, WhyNot } from "./Takes";
 import { Viewer } from "./Viewer";
 import { AddPhotoTile, CharacterSteps, hasFileDrop, isOwnPhoto, NonHumanSteps, Picture, PICTURE_DRAG, PropScalePanel, uploadCastPhotos, WardrobeSteps } from "./CastSteps";
+import { pullCastFromLibrary, saveCastToLibrary, useProjectLibraryStatus } from "./CastLibraryModal";
 import { PopMenu, TextField } from "./ui";
 import { VoicePicker } from "./Voices";
 import { Icon } from "./Icon";
@@ -85,7 +86,7 @@ export function newMember(kind: Kind, from: Asset[] = [], opts?: { nonHuman?: bo
 /** Enlarged visual picker for adding a new cast member, wardrobe, set, prop, or style. */
 export function NewCastMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
   return (
-    <PopMenu x={x} y={y} onClose={onClose} className="cast-new-menu" width={360} estHeight={490}>
+    <PopMenu x={x} y={y} onClose={onClose} className="cast-new-menu" width={360} estHeight={548}>
       <div className="cast-new-head">Add to cast &amp; sets</div>
       {NEW_CAST_OPTIONS.map((opt) => (
         <button
@@ -106,6 +107,23 @@ export function NewCastMenu({ x, y, onClose }: { x: number; y: number; onClose: 
           </span>
         </button>
       ))}
+      <hr />
+      <button
+        role="menuitem"
+        className="cast-new-item library-item"
+        onClick={() => {
+          onClose();
+          actions.setLibraryOpen(true, "shared");
+        }}
+      >
+        <span className="cast-new-thumb cast-new-thumb-ic">
+          <Icon name="library" size={20} />
+        </span>
+        <span className="cast-new-text">
+          <span className="cast-new-title">From shared library / another project…</span>
+          <span className="cast-new-sub">Reuse a character, wardrobe, set, prop or style</span>
+        </span>
+      </button>
     </PopMenu>
   );
 }
@@ -338,6 +356,10 @@ function CastPanel({ id }: { id: string }) {
   // The model(s) pictures are made with ("model" or "model@via"): undefined means Auto; ticking multiple compares side by side.
   const [picks, setPicks] = useState<string[]>();
   const [describing, setDescribing] = useState("");
+  const [libBusy, setLibBusy] = useState<"save" | "pull">();
+  const [libMsg, setLibMsg] = useState<{ text: string; warn?: boolean }>();
+  const { status: libStatusMap, refresh: refreshLibStatus } = useProjectLibraryStatus(projectId);
+  const libStatus = libStatusMap[id];
   const looks = [PLAIN, ...(m?.variants ?? []).map((v) => v.id)];
   const look = lookAsked !== undefined && looks.includes(lookAsked) ? lookAsked : looks.reduce((best, l) => ((perLook.get(l) ?? 0) > (perLook.get(best) ?? 0) ? l : best), PLAIN);
   const sheet = look ? `${id}/${look}` : id;
@@ -436,6 +458,37 @@ function CastPanel({ id }: { id: string }) {
     actions.edit((d) => void (d.cast = d.cast!.filter((x) => x.id !== id)));
     actions.select(undefined);
   };
+  const saveToShared = async () => {
+    setLibBusy("save");
+    setLibMsg(undefined);
+    try {
+      const r = await saveCastToLibrary(projectId, id);
+      const depWord = r.deps.length ? ` (+ ${r.deps.length} linked)` : "";
+      setLibMsg({ text: `Saved to shared library as @${r.entry.id}${depWord}` });
+      void refreshLibStatus();
+    } catch (err) {
+      setLibMsg({ text: err instanceof Error ? err.message : String(err), warn: true });
+    } finally {
+      setLibBusy(undefined);
+    }
+  };
+  const pullFromShared = async () => {
+    setLibBusy("pull");
+    setLibMsg(undefined);
+    try {
+      await pullCastFromLibrary(projectId, id, m.library?.id);
+      setLibMsg({ text: "Updated from shared library" });
+      void refreshLibStatus();
+    } catch (err) {
+      setLibMsg({ text: err instanceof Error ? err.message : String(err), warn: true });
+    } finally {
+      setLibBusy(undefined);
+    }
+  };
+  const unlinkShared = () => {
+    edit((x) => void delete x.library);
+    setLibMsg(undefined);
+  };
   const makeIt = (sheetKind: SheetKind, opts?: { usePortrait?: boolean }) => {
     const ask = {
       op: "image" as const,
@@ -527,6 +580,75 @@ function CastPanel({ id }: { id: string }) {
         autoFocus={!m.name}
         onCommit={rename}
       />
+
+      <div className="cast-lib-bar small">
+        <Icon name="library" size={13} className="dim" />
+        {!m.library ? (
+          <>
+            <span className="dim">Project only</span>
+            <span className="spacer" />
+            <button
+              className="small"
+              disabled={!!libBusy}
+              onClick={() => void saveToShared()}
+              title="Save this character, wardrobe, set, prop or style (with its sheets and linked wardrobe/style) to the shared library so other projects can reuse it"
+            >
+              {libBusy === "save" ? "Saving…" : "Save to library"}
+            </button>
+          </>
+        ) : libStatus?.state === "behind" ? (
+          <>
+            <span className="cast-lib-state behind">Updated in shared library</span>
+            <span className="mono dim">@{m.library.id}</span>
+            <span className="spacer" />
+            <button className="small primary" disabled={!!libBusy} onClick={() => void pullFromShared()}>
+              {libBusy === "pull" ? "Updating…" : "Pull update"}
+            </button>
+          </>
+        ) : libStatus?.state === "ahead" ? (
+          <>
+            <span className="cast-lib-state ahead">Local edits not in library</span>
+            <span className="mono dim">@{m.library.id}</span>
+            <span className="spacer" />
+            <button className="small primary" disabled={!!libBusy} onClick={() => void saveToShared()}>
+              {libBusy === "save" ? "Pushing…" : "Push to library"}
+            </button>
+          </>
+        ) : libStatus?.state === "diverged" ? (
+          <>
+            <span className="cast-lib-state diverged">Changed here and in library</span>
+            <span className="mono dim">@{m.library.id}</span>
+            <span className="spacer" />
+            <button className="small" disabled={!!libBusy} onClick={() => void pullFromShared()} title="Replace this project's copy with the shared library's version">
+              {libBusy === "pull" ? "Pulling…" : "Pull"}
+            </button>
+            <button className="small primary" disabled={!!libBusy} onClick={() => void saveToShared()} title="Overwrite the shared library entry with this project's version">
+              {libBusy === "save" ? "Pushing…" : "Push"}
+            </button>
+          </>
+        ) : libStatus?.state === "missing" ? (
+          <>
+            <span className="dim">Removed from shared library</span>
+            <span className="spacer" />
+            <button className="small" disabled={!!libBusy} onClick={() => void saveToShared()}>
+              {libBusy === "save" ? "Saving…" : "Save again"}
+            </button>
+            <button className="link small" onClick={unlinkShared}>
+              Unlink
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="cast-lib-state synced">In shared library</span>
+            <span className="mono dim">@{m.library.id}</span>
+            <span className="spacer" />
+            <button className="link small" onClick={() => actions.setLibraryOpen(true, "shared")}>
+              Browse library
+            </button>
+          </>
+        )}
+      </div>
+      {libMsg && <p className={`small ${libMsg.warn ? "warn" : "dim"} cast-lib-note`}>{libMsg.text}</p>}
 
       {m.kind !== "style" && (
         <div className="looks" role="tablist" aria-label="Looks">
@@ -761,7 +883,7 @@ function CastPanel({ id }: { id: string }) {
       )}
 
       <details className="cast-fold">
-        <summary>Settings · {[m.kind !== "style" && "style", m.kind === "character" && "voice", "remove"].filter(Boolean).join(", ")}</summary>
+        <summary>Settings · {[m.kind !== "style" && "style", m.kind === "character" && "voice", m.library && "library", "remove"].filter(Boolean).join(", ")}</summary>
         {m.kind !== "style" && (
           <div className="insp-row">
             <span>Style</span>
@@ -772,6 +894,15 @@ function CastPanel({ id }: { id: string }) {
           <div className="insp-row" title="The lines it says (a line's Said by) are read in this voice">
             <span>Voice</span>
             <VoicePicker value={m.voice} onChange={(v) => edit((x) => void (v ? (x.voice = v) : delete x.voice))} unset="The narrator's" />
+          </div>
+        )}
+        {m.library && (
+          <div className="insp-row">
+            <span>Shared library</span>
+            <span className="mono dim small">@{m.library.id}</span>
+            <button className="link small" onClick={unlinkShared} title="Keep this copy in the project, but stop tracking updates from the shared library">
+              Unlink
+            </button>
           </div>
         )}
         <p className="small">

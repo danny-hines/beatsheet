@@ -11,6 +11,8 @@ export type Roots = {
   /** beatsheet's scratch: its log, which agents are connected, sign-in scripts. */
   runtime: string;
   projects: string;
+  /** Workspace-level shared cast, wardrobe, sets, props and styles reusable across projects. */
+  library: string;
   examples: string;
 };
 
@@ -27,6 +29,7 @@ export function rootsFrom(env: Record<string, string | undefined>, checkout: () 
     workspace,
     runtime: env.BEATSHEET_RUNTIME || join(workspace, ".beatsheet"),
     projects: env.BEATSHEET_PROJECTS || join(workspace, "projects"),
+    library: env.BEATSHEET_LIBRARY || join(workspace, "library"),
     examples: join(resources, "examples"),
   };
 }
@@ -37,6 +40,7 @@ export const rootsEnv = (r: Roots): Record<string, string> => ({
   BEATSHEET_WORKSPACE: r.workspace,
   BEATSHEET_RUNTIME: r.runtime,
   BEATSHEET_PROJECTS: r.projects,
+  BEATSHEET_LIBRARY: r.library,
 });
 
 // The desktop app sets BEATSHEET_REPO: bundled into one file, this code can't tell where the repository is.
@@ -45,7 +49,7 @@ export const RESOURCES = roots.resources;
 export const WORKSPACE = roots.workspace;
 export const RUNTIME = roots.runtime;
 /** Real projects live outside git; examples ship with beatsheet. */
-export const ROOTS = { projects: roots.projects, examples: roots.examples };
+export const ROOTS = { projects: roots.projects, library: roots.library, examples: roots.examples };
 /**
  * What the desktop app built ahead, to run in place of the source: beatsheet's MCP server as one file (run on the app's
  * own runtime, so nobody needs Node installed), the video composition's bundle (so nothing is bundled when the first

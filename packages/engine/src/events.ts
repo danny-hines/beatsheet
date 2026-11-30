@@ -8,12 +8,14 @@ import { basename, dirname, join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentStudio, type AgentChange } from "./agent/index.ts";
 import { AGENTS_DIR, listAgents } from "./agents.ts";
+import { libraryDir, libraryVersion } from "./library.ts";
 import { ROOTS } from "./paths.ts";
 import { currentVersion } from "./store.ts";
 
 export type StudioEvent =
   | { event: "changed"; data: { id: string; version: string } }
   | { event: "code"; data: { id: string; version: string } }
+  | { event: "library"; data: { version: string } }
   | { event: "agents"; data: ReturnType<typeof listAgents> }
   | { event: "agent"; data: AgentChange };
 
@@ -82,6 +84,28 @@ export function startEvents(): () => void {
     } catch {
       // Not watchable here; the studio still reloads on focus.
     }
+  }
+
+  // Watch the workspace shared library so all open tabs refresh when cast/sets are saved or updated.
+  try {
+    const lib = libraryDir();
+    mkdirSync(lib, { recursive: true });
+    let libTimer: ReturnType<typeof setTimeout> | undefined;
+    watchers.push(
+      watch(lib, (_event, file) => {
+        if (file && basename(file) !== "library.json") return;
+        clearTimeout(libTimer);
+        libTimer = setTimeout(() => {
+          try {
+            emit({ event: "library", data: { version: libraryVersion() } });
+          } catch {
+            // Mid-write; next event reports it.
+          }
+        }, 120);
+      }),
+    );
+  } catch {
+    // Not watchable here.
   }
 
   // The agent the studio hosts streams every change.

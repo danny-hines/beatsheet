@@ -113,6 +113,14 @@ export type State = {
   settingsOpen: boolean;
   /** Which pane Settings opens on, when something asked for one (e.g. "voices"). */
   settingsPane?: string;
+  /** The workspace Shared Library & cross-project import modal. */
+  libraryOpen: boolean;
+  /** Initial tab for the Shared Library modal ("shared" or "projects"). */
+  libraryTab?: "shared" | "projects";
+  /** Version hash of workspace library.json, bumped on SSE "library" events and local library writes. */
+  libraryVersion: string;
+  /** Number of entries in the workspace shared library (for Home badge). */
+  libraryCount: number;
   /** Bumped when the open project's scene code changes, so the player reloads its scenes. */
   codeVersion?: string;
   /** The note being written (or edited), and where on screen its editor sits. */
@@ -152,6 +160,9 @@ let state: State = {
   newProjectOpen: false,
   settingsLoaded: false,
   settingsOpen: false,
+  libraryOpen: false,
+  libraryVersion: "init",
+  libraryCount: 0,
   agentDrafts: {},
 };
 const listeners = new Set<() => void>();
@@ -389,6 +400,19 @@ export const actions = {
   },
   setNewProjectOpen(open: boolean, start?: State["newProjectStart"]) {
     setState({ newProjectOpen: open, newProjectStart: open ? start : undefined });
+  },
+  setLibraryOpen(open: boolean, tab?: "shared" | "projects") {
+    setState({ libraryOpen: open, libraryTab: open ? tab : undefined });
+  },
+  async loadLibraryCount() {
+    const res = await fetch("/api/library").catch(() => undefined);
+    if (!res?.ok) return;
+    const j = (await res.json()) as { entries?: unknown[]; version?: string };
+    setState({ libraryCount: j.entries?.length ?? 0, ...(j.version ? { libraryVersion: j.version } : {}) });
+  },
+  setLibraryVersion(version: string) {
+    setState({ libraryVersion: version });
+    void actions.loadLibraryCount();
   },
   /** Saves now instead of waiting for the debounce, so the server sees every edit before acting on the project. */
   async flushSave() {

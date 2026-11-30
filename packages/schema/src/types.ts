@@ -12,6 +12,8 @@ import { z } from "zod";
 export const SCHEMA_VERSION = "beatsheet/0.2";
 /** The first format: one cut, one media folder. Still read, and upgraded when written. */
 export const SCHEMA_V1 = "beatsheet/0.1";
+/** Shared workspace cast/sets/wardrobe library stored alongside projects. */
+export const LIBRARY_SCHEMA_VERSION = "beatsheet-library/0.1";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Anchors
@@ -1256,6 +1258,14 @@ const LookSteps = {
   sheets: z.array(z.string()).optional().describe("The other combined sheets made for this look"),
 };
 
+/** Link connecting a project's local copy of a cast member to its shared entry in the workspace library. */
+export const CastLibraryLink = z.object({
+  id: z.string().describe("Id of the shared entry in the workspace library"),
+  version: z.string().describe("Content fingerprint of the library entry when this copy was last imported or synced"),
+  syncedAt: z.string().optional().describe("ISO 8601 timestamp when this copy was last imported or synced with the library"),
+});
+export type CastLibraryLink = z.infer<typeof CastLibraryLink>;
+
 /**
  * A character, shared wardrobe, place, prop or style that made shots keep the same from shot to shot: who or what it
  * is, in words that go into every prompt that names it (@cat), and pictures that models are given to match. Shared by
@@ -1318,8 +1328,30 @@ export const CastMember = z.object({
   scaleVideo: z.string().optional().describe("For a prop: chosen two-panel prop scale reference video clip"),
   scaleVideos: z.array(z.string()).optional().describe("For a prop: other prop scale reference videos made for this prop"),
   style: z.string().optional().describe("For one drawn unlike the rest (a cartoon cat in a photographed street): the id of a style in the cast. Default the look's"),
+  library: CastLibraryLink.optional().describe("Shared workspace library entry this copy was imported from or saved to, for optional push/pull sync"),
 });
 export type CastMember = z.infer<typeof CastMember>;
+
+/** One reusable character, wardrobe, set, prop or style stored in the workspace-level shared library. */
+export const LibraryEntry = CastMember.extend({
+  version: z.string().describe("Content fingerprint of this library entry (metadata + media bytes), used to detect updates"),
+  updatedAt: z.string().describe("ISO 8601 timestamp when this entry was last saved or updated"),
+  fromProject: z
+    .object({ id: z.string(), title: z.string().optional() })
+    .optional()
+    .describe("Project this entry was most recently saved from"),
+  tags: z.array(z.string()).optional().describe("Optional tags for grouping entries in the shared library (e.g. series or universe name)"),
+});
+export type LibraryEntry = z.infer<typeof LibraryEntry>;
+
+/** The workspace-level shared library file on disk (<workspace>/library/library.json). */
+export const LibraryFile = z.object({
+  schema: z.literal(LIBRARY_SCHEMA_VERSION),
+  assets: z.array(Asset).default([]),
+  cast: z.array(LibraryEntry).default([]),
+});
+export type LibraryFile = z.infer<typeof LibraryFile>;
+export type LibraryFileInput = z.input<typeof LibraryFile>;
 
 /** What every cut shares. */
 const shared = {

@@ -17,6 +17,10 @@ export const assetMap = (p: Project) => new Map<string, Asset>(p.assets.map((a) 
 
 /** Thumbnail URLs, served from the project's .cache (missing for projects that were never imported). */
 export const posterUrl = (projectId: string, assetId: string) => `/media/${projectId}/asset/${assetId}/poster`;
+/** Thumbnail URL for an asset in the workspace shared library. */
+export const libraryPosterUrl = (assetId: string) => `/media/_library/asset/${assetId}/poster`;
+/** Screen-size image URL for an asset in the workspace shared library. */
+export const libraryImageUrl = (assetId: string) => `/media/_library/asset/${assetId}/image`;
 /** A file in the project's folder (a look's preview the agent made, say). */
 export const projectFileUrl = (projectId: string, path: string) => `/media/${projectId}/project-file/${path.split("/").map(encodeURIComponent).join("/")}`;
 export const stripUrl = (projectId: string, assetId: string) => `/media/${projectId}/asset/${assetId}/strip`;

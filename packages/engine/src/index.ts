@@ -44,3 +44,23 @@ export { designVoicePreviews, saveDesignedVoice, stripAudioTags, type DesignedVo
 export { computeAudioMarkers, wrapAudioAsBlackVideo } from "./audio.ts";
 export { sceneEventsForProject } from "./scenes.ts";
 export { timelineMusicBrief } from "./generate.ts";
+export {
+  deleteLibraryEntry,
+  getLibraryEntry,
+  importCastFromProject,
+  importFromLibrary,
+  libraryDir,
+  librarySyncStatus,
+  libraryVersion,
+  listLibrary,
+  listProjectCast,
+  loadLibrary,
+  saveToLibrary,
+  updateLibraryEntry,
+  type CastLibrarySyncStatus,
+  type ImportCastResult,
+  type LibrarySummary,
+  type LibrarySyncState,
+  type ProjectCastSummary,
+  type SaveToLibraryResult,
+} from "./library.ts";

@@ -210,8 +210,8 @@ export function trashPlan(id: string): TrashPlan {
   const inside = (p: string) => p === dir || p.startsWith(dir + sep);
   const where = (a: RawAsset) => (a.path ? mediaPath({ sources }, dir, a.path, a.source) : "");
   const assets = raw.assets ?? [];
-  // Songs are copied into music/ when they're added; the originals stay where they were.
-  const copy = (p: string) => p.startsWith(join(dir, "music") + sep);
+  // Songs and imported shared-library cast media are copies inside the project; the originals stay where they were.
+  const copy = (p: string) => p.startsWith(join(dir, "music") + sep) || p.startsWith(join(dir, "made", "library") + sep);
   const stuck = assets.filter((a) => isFootage(a) && !isRecording(a) && inside(where(a)) && !copy(where(a))).length;
   return {
     folder: dir,
