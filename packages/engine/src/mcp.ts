@@ -2584,6 +2584,65 @@ server.registerTool(
 );
 
 server.registerTool(
+  "render_blender",
+  {
+    description:
+      "Local Blender CGI backend ($0 local hardware): render a `.blend` file and/or a Blender Python `.py` script in three disciplined passes — `animatic` (fast low-res EEVEE or Workbench matte-clay MP4), `proof` (1-frame Cycles/EEVEE render measuring exact per-frame seconds and full sequence ETA before committing), or `final` (full-resolution Cycles GPU/CPU or EEVEE sequence MP4, with optional `pack: true` self-contained `.blend` for a render farm). Set `clay: true` + `shot` + `attachAs: \"blockout\"` + `extractFirstFrame: true` to feed lit Blender clay geometry directly into beatsheet's Realism Route (Blender clay → image/still restyle → Seedance 2.5 / MAGI-2). Call with `status: true` first to check local Blender availability and version.",
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      format: z.string().optional(),
+      status: z.boolean().optional().describe("Only check whether local Blender is installed and return its version/path"),
+      blend: z.string().optional().describe("Project-relative or workspace `.blend` file path"),
+      script: z.string().optional().describe("Project-relative or workspace Blender Python `.py` scene script path"),
+      mode: z.enum(["animatic", "proof", "final"]).optional().describe("Render pass: animatic (default), proof (1-frame ETA check), or final"),
+      engine: z.enum(["EEVEE", "CYCLES", "WORKBENCH"]).optional().describe("Render engine override"),
+      clay: z.boolean().optional().describe("Render neutral 18% matte-grey clay shading (great for Realism Route camera blockouts)"),
+      samples: z.number().int().min(1).max(4096).optional().describe("Samples per pixel (default 16 animatic, 64 Cycles proof/final, 32 EEVEE)"),
+      frameStart: z.number().int().min(0).optional().describe("First frame (default 1)"),
+      frameEnd: z.number().int().min(0).optional().describe("Last frame (defaults to shot duration * fps)"),
+      frame: z.number().int().min(0).optional().describe("Single frame number to render in `proof` mode"),
+      scale: z.number().min(0.1).max(2).optional().describe("Resolution multiplier (default 0.5 animatic, 1.0 proof/final)"),
+      width: z.number().int().min(64).max(7680).optional(),
+      height: z.number().int().min(64).max(4320).optional(),
+      fps: z.number().int().min(1).max(120).optional(),
+      device: z.enum(["GPU", "CPU"]).optional().describe("Cycles compute device (default GPU with CPU fallback)"),
+      pack: z.boolean().optional().describe("Also save a self-contained packed `.blend` under made/blender/ for a render farm"),
+      shot: z.string().optional().describe("Optional shot id to attach the rendered clip onto"),
+      attachAs: z.enum(["blockout", "take"]).optional().describe('How to attach to `shot`: "blockout" wires camera ref for Realism Route, "take" puts the CGI clip directly on the timeline'),
+      extractFirstFrame: z.boolean().optional().describe("Also save frame 1 as a PNG asset for Realism Route still restyling"),
+      label: z.string().optional(),
+    },
+  },
+  async ({ project: id, status: checkOnly, ...opts }) => {
+    const { checkBlender, renderBlender } = await import("./blender.ts");
+    if (checkOnly) {
+      const st = await checkBlender();
+      return text(st.ok ? `Blender ${st.version} ready at ${st.path}.` : st.detail);
+    }
+    const r = await renderBlender(id, opts);
+    const etaMin = (r.estimatedTotalSeconds / 60).toFixed(1);
+    const lines = [
+      `Blender ${r.blenderVersion ?? ""} ${r.mode} render (${r.engine}, ${r.width}×${r.height} @ ${r.fps}fps, frames ${r.frameStart}–${r.frameEnd}):`,
+      `- Measured render time: ${r.renderSeconds}s${r.mode === "proof" ? ` · Estimated full ${r.totalFrames}-frame ETA: ${r.estimatedTotalSeconds}s (~${etaMin} min)${r.recommendFarm ? " — exceeds 10 min; consider pack: true for a render farm or lowering samples" : ""}` : ""}`,
+      ...(r.assetId ? [`- Asset: ${r.assetId}${r.file ? ` (${inWorkspace(r.file)})` : ""}`] : []),
+      ...(r.firstFrameAssetId ? [`- Frame 1 keyframe asset: ${r.firstFrameAssetId} (ready for Realism Route image restyling)`] : []),
+      ...(r.packedBlendFile ? [`- Packed render-farm .blend: ${inWorkspace(r.packedBlendFile)}`] : []),
+      ...(r.attached ? [`- Attached to shot ${r.attached.shot} as ${r.attached.as}`] : []),
+    ];
+    if (r.proofImage) {
+      return {
+        content: [
+          { type: "image" as const, data: r.proofImage.toString("base64"), mimeType: "image/png" },
+          { type: "text" as const, text: lines.join("\n") },
+        ],
+      };
+    }
+    return text(lines.join("\n"));
+  },
+);
+
+server.registerTool(
   "comp_takes",
   {
     description:

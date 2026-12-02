@@ -60,6 +60,8 @@ export type Settings = {
   comfy?: { url: string; addedAt: string; detail?: string; ok?: boolean; device?: { type: string; name: string; memoryGb?: number }; workflows?: Record<string, string[]> };
   /** Local sound effects folders indexed alongside beatsheet's built-in CC0 SFX kit and workspace `library/sfx/`. */
   sounds?: { folders?: SoundFolder[] };
+  /** Local Blender installation for procedural/3D CGI renders (`animatic`, `proof`, `final`) and clay blockouts. */
+  blender?: { path?: string; version?: string; ok?: boolean; detail?: string; checkedAt?: string };
 };
 
 export type SoundFolder = {
@@ -98,6 +100,7 @@ function security(args: string[], input?: string): Promise<{ code: number; out: 
     child.stderr.on("data", (d) => (out += d));
     child.on("error", reject);
     child.on("close", (code) => resolve({ code: code ?? 1, out }));
+    child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
   });
 }

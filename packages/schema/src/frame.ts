@@ -92,3 +92,131 @@ export function filmFrames(duration: number): { step: number; count: number } {
 
 /** How many loudness values a waveform has per second. */
 export const PEAK_RATE = 50;
+
+/** Four 2D screen corners in normalized 0..1 frame coordinates: `[topLeft, topRight, bottomRight, bottomLeft]`. */
+export type QuadCorners = [[number, number], [number, number], [number, number], [number, number]];
+
+export type TrackedQuadKey = { t: number; corners: QuadCorners };
+
+/** Solves an 8×8 linear system Ax = b with partial pivoting; returns null if singular/degenerate. */
+function solve8x8(A: number[][], b: number[]): number[] | null {
+  const n = 8;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    let best = Math.abs(M[col]![col]!);
+    for (let r = col + 1; r < n; r++) {
+      const v = Math.abs(M[r]![col]!);
+      if (v > best) {
+        best = v;
+        pivot = r;
+      }
+    }
+    if (best < 1e-10) return null;
+    if (pivot !== col) {
+      const tmp = M[col]!;
+      M[col] = M[pivot]!;
+      M[pivot] = tmp;
+    }
+    const diag = M[col]![col]!;
+    for (let j = col; j <= n; j++) M[col]![j] = M[col]![j]! / diag;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = M[r]![col]!;
+      if (factor === 0) continue;
+      for (let j = col; j <= n; j++) M[r]![j] = M[r]![j]! - factor * M[col]![j]!;
+    }
+  }
+  return M.map((row) => row[n]!);
+}
+
+/**
+ * Solves the exact 8-DOF planar projective homography mapping a `(width x height)` rectangle onto 4 target
+ * pixel-space corners `[TL, TR, BR, BL]`, returning the 8 coefficients `[h0..h7]` (`h8 = 1`), or `null` if degenerate.
+ */
+export function solveHomography(width: number, height: number, dst: QuadCorners): number[] | null {
+  if (!(width > 0) || !(height > 0)) return null;
+  const src: [number, number][] = [
+    [0, 0],
+    [width, 0],
+    [width, height],
+    [0, height],
+  ];
+  const A: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i]!;
+    const [u, v] = dst[i]!;
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
+    b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
+    b.push(v);
+  }
+  return solve8x8(A, b);
+}
+
+/** Formats a CSS `matrix3d(...)` transform (with `transformOrigin: "0 0"`) pinning a `(width x height)` element onto 4 target pixel corners. */
+export function quadMatrix3d(width: number, height: number, dst: QuadCorners): string | undefined {
+  const h = solveHomography(width, height, dst);
+  if (!h) return undefined;
+  const fmt = (v: number) => (Math.abs(v) < 1e-12 ? "0" : Number(v.toFixed(10)).toString());
+  // Column-major 4×4 matrix mapping (x, y, 0, 1) -> (h0*x + h1*y + h2, h3*x + h4*y + h5, 0, h6*x + h7*y + 1)
+  const m = [h[0]!, h[3]!, 0, h[6]!, h[1]!, h[4]!, 0, h[7]!, 0, 0, 1, 0, h[2]!, h[5]!, 0, 1];
+  return `matrix3d(${m.map(fmt).join(",")})`;
+}
+
+/** Linearly interpolates keyframed 4-corner screen tracking points at time `t` (clamped at ends). */
+export function interpolateQuad(keys: TrackedQuadKey[], t: number): QuadCorners | undefined {
+  if (!keys.length) return undefined;
+  const sorted = keys.slice().sort((a, b) => a.t - b.t);
+  if (t <= sorted[0]!.t) return sorted[0]!.corners;
+  const last = sorted[sorted.length - 1]!;
+  if (t >= last.t) return last.corners;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i]!;
+    const b = sorted[i + 1]!;
+    if (t >= a.t && t <= b.t) {
+      const f = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0;
+      const lerpPt = (p: [number, number], q: [number, number]): [number, number] => [
+        p[0] + (q[0] - p[0]) * f,
+        p[1] + (q[1] - p[1]) * f,
+      ];
+      return [
+        lerpPt(a.corners[0], b.corners[0]),
+        lerpPt(a.corners[1], b.corners[1]),
+        lerpPt(a.corners[2], b.corners[2]),
+        lerpPt(a.corners[3], b.corners[3]),
+      ];
+    }
+  }
+  return last.corners;
+}
+
+/** Bounding box and edge lengths of a normalized 0..1 screen quad, plus mobile phone-screen legibility check. */
+export function quadBounds(corners: QuadCorners): { x: number; y: number; w: number; h: number; minHeightFraction: number } {
+  const xs = corners.map((c) => c[0]);
+  const ys = corners.map((c) => c[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const leftH = Math.hypot(corners[3][0] - corners[0][0], corners[3][1] - corners[0][1]);
+  const rightH = Math.hypot(corners[2][0] - corners[1][0], corners[2][1] - corners[1][1]);
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY, minHeightFraction: Math.min(leftH, rightH) };
+}
+
+/**
+ * Checks whether diegetic UI text inside a perspective-pinned screen will remain legible on a phone screen
+ * (Reels / Shorts / TikTok). Returns an effective rendered pixel height (at 1080p equivalent) and a readable flag
+ * (true when effective text height >= 26px on a 1080p canvas, i.e. >= 2.4% of frame height).
+ */
+export function checkScreenLegibility(
+  corners: QuadCorners,
+  textFractionOfScreenHeight: number,
+  frameHeight = 1080,
+): { readable: boolean; effectivePx: number; minRecommendedPx: number } {
+  const { minHeightFraction } = quadBounds(corners);
+  const effectivePx = Math.round(minHeightFraction * textFractionOfScreenHeight * frameHeight * 10) / 10;
+  const minRecommendedPx = Math.round(frameHeight * 0.024);
+  return { readable: effectivePx >= minRecommendedPx, effectivePx, minRecommendedPx };
+}

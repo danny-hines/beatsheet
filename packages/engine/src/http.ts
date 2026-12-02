@@ -593,6 +593,18 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
         return json(res, 200, view(await checkComfy(undefined)));
       }
     }
+    // Local Blender CGI backend detection & optional custom executable path.
+    if (id === "blender") {
+      const { checkBlender, configureBlender } = await import("./blender.ts");
+      if (req.method === "GET") return json(res, 200, await checkBlender());
+      if (req.method === "POST") {
+        const p = (body as { path?: string | null }).path;
+        return json(res, 200, await configureBlender(p));
+      }
+      if (req.method === "DELETE") {
+        return json(res, 200, await configureBlender(null));
+      }
+    }
     if (id === "service" && action && req.method === "POST") return json(res, 200, body.key ? await addServiceKey(action, body.key) : await recheckService(action));
     if (id === "service" && action && req.method === "DELETE") {
       await removeServiceKey(action);

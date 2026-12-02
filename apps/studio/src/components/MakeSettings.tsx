@@ -3,7 +3,7 @@
  * takes alike), what the agent may spend in a turn before it asks, the services connected for stills and video (with
  * an optional preferred service for Auto and shared models), and ComfyUI for the person's own graphics card.
  */
-import type { ComfyCheck, InstallStatus, ProviderRow } from "@beatsheet/engine";
+import type { BlenderStatus, ComfyCheck, InstallStatus, ProviderRow } from "@beatsheet/engine";
 import type { MakeOp, ServiceState } from "@beatsheet/schema";
 import { useEffect, useState } from "react";
 import { OS, WINDOWS } from "../lib";
@@ -72,6 +72,7 @@ export function MakeSection() {
       </section>
       {s.providers && <ProvidersSection providers={s.providers} onChange={setS} />}
       <ComfySection />
+      <BlenderSection />
     </div>
   );
 }
@@ -382,6 +383,78 @@ function ComfySection() {
       <p className="dim small">
         ComfyUI on another computer works too: start it with --listen and put its address here (http://192.168.1.50:8188). It has no sign-in of its own, so keep it to your home network. Your own exports from ComfyUI (File → Export (API)) go in {c.folder}, named like scail2-animation.full.api.json, and take the place of the ones beatsheet comes with.
       </p>
+    </section>
+  );
+}
+
+/** Local Blender detection and optional path override for 3D CGI renders and Realism Route clay blockouts. */
+function BlenderSection() {
+  const [st, setSt] = useState<BlenderStatus>();
+  const [path, setPath] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = () =>
+    fetch("/api/settings/blender")
+      .then((r) => r.json() as Promise<BlenderStatus>)
+      .then((d) => {
+        setSt(d);
+        setPath(d.savedPath ?? d.path ?? "");
+      });
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const save = async (nextPath: string | null) => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/settings/blender", {
+        method: nextPath === null ? "DELETE" : "POST",
+        headers: { "content-type": "application/json" },
+        body: nextPath === null ? undefined : JSON.stringify({ path: nextPath }),
+      });
+      const d = (await res.json()) as BlenderStatus;
+      setSt(d);
+      setPath(d.savedPath ?? d.path ?? "");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section>
+      <h4>Blender (local 3D CGI)</h4>
+      <p className="dim small">
+        Optional local Blender installation for deterministic 3D product shots, stylized CGI, and lit clay blockouts (`render_blender`: fast EEVEE animatics, 1-frame Cycles ETA proofs, and packed `.blend` files for render farms).
+      </p>
+      <div className="make-row">
+        <input
+          type="text"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder={st?.suggested ?? "/Applications/Blender.app/Contents/MacOS/Blender"}
+          style={{ flex: 1 }}
+        />
+        <button className={st?.ok ? "" : "primary"} disabled={busy} onClick={() => void save(path.trim() || "")}>
+          {busy ? "Checking…" : st?.ok ? "Check" : "Connect"}
+        </button>
+        {st?.savedPath && (
+          <button className="link small" disabled={busy} onClick={() => void save(null)}>
+            Auto-detect
+          </button>
+        )}
+      </div>
+      {st && (
+        <p className="small">
+          {st.ok ? (
+            <>
+              <span className="good"><Icon name="check" size={12} /></span> {st.detail}
+            </>
+          ) : (
+            <span className="dim">{st.detail}</span>
+          )}
+        </p>
+      )}
     </section>
   );
 }

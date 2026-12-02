@@ -17,6 +17,7 @@ import {
   adjacentContinuityPairs,
   auditLayoutBoxes,
   checkContinuityToneJump,
+  checkScreenLegibility,
   formatReviewReport,
   formatTime,
   resolveTimeline,
@@ -25,6 +26,7 @@ import {
   type FrameTone,
   type LayoutBox,
   type Project,
+  type QuadCorners,
   type ReviewCheck,
   type Shot,
   type Timeline,
@@ -644,6 +646,28 @@ export function projectChecks(
     }
   }
   if (!aspectBad) checks.push({ id: "aspect-reframe", category: "media", status: "PASS", summary: "All clip orientations match or reframe cleanly" });
+
+  // Diegetic screen mobile legibility check for kit:ScreenInsert shots with built-in UI text.
+  for (const r of tl.shots) {
+    if (range && (r.end <= range.from || r.start >= range.to)) continue;
+    const s = shots.get(r.id);
+    if (!s || s.content.kind !== "coded" || s.content.component !== "kit:ScreenInsert") continue;
+    const props = s.content.props ?? {};
+    const mode = typeof props.mode === "string" ? props.mode : props.asset ? "asset" : "progress";
+    if (mode === "asset") continue;
+    const corners = Array.isArray(props.corners) && props.corners.length === 4 ? (props.corners as QuadCorners) : undefined;
+    const tracked = Array.isArray(props.trackCorners) && props.trackCorners.length
+      ? ((props.trackCorners[0] as { corners?: QuadCorners })?.corners)
+      : undefined;
+    const quad = corners ?? tracked;
+    if (!quad) continue;
+    const leg = checkScreenLegibility(quad, 0.055, height);
+    if (!leg.readable) {
+      const msg = `${r.id} (kit:ScreenInsert) may be hard to read on phones (~${leg.effectivePx}px effective text height; aim for >= ${leg.minRecommendedPx}px — punch in closer or enlarge the screen quad).`;
+      notes.push(msg);
+      checks.push({ id: "screen-legibility", category: "design", status: "WARN", shot: r.id, at: r.start, summary: `${r.id} diegetic screen text may be too small on phones`, detail: msg });
+    }
+  }
 
   const designed = p.shots.filter((s) => s.content.kind === "coded").length;
   if (!range && tl.duration > 20 && designed === 0) notes.push("Every shot is footage: a designed scene or two (a title, a stat, a before/after, labelled parts) would lift it.");

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { centreOn, cover, subjectAt, subjectFocus } from "../src/index.ts";
+import {
+  centreOn,
+  checkScreenLegibility,
+  cover,
+  interpolateQuad,
+  quadBounds,
+  quadMatrix3d,
+  solveHomography,
+  subjectAt,
+  subjectFocus,
+  type QuadCorners,
+} from "../src/index.ts";
 
 const track = {
   samples: [
@@ -52,5 +63,63 @@ describe("cover", () => {
     expect(cover(src, out, pos).point(0.3, 0.5).x).toBeCloseTo(540);
     expect(centreOn(src, out, { x: 0.02, y: 0.5 }).x).toBe(0);
     expect(centreOn(src, out, { x: 0.3, y: 0.9 }).y).toBe(0.5);
+  });
+});
+
+describe("diegetic ScreenInsert homography & legibility", () => {
+  const projectPoint = (h: number[], x: number, y: number): [number, number] => {
+    const w = h[6]! * x + h[7]! * y + 1;
+    return [(h[0]! * x + h[1]! * y + h[2]!) / w, (h[3]! * x + h[4]! * y + h[5]!) / w];
+  };
+
+  it("maps rectangle corners exactly onto arbitrary perspective trapezoids", () => {
+    const dst: QuadCorners = [
+      [320, 180],
+      [1480, 230],
+      [1420, 860],
+      [280, 910],
+    ];
+    const h = solveHomography(960, 600, dst);
+    expect(h).not.toBeNull();
+    const srcCorners: [number, number][] = [
+      [0, 0],
+      [960, 0],
+      [960, 600],
+      [0, 600],
+    ];
+    srcCorners.forEach(([sx, sy], i) => {
+      const [px, py] = projectPoint(h!, sx, sy);
+      expect(px).toBeCloseTo(dst[i]![0], 4);
+      expect(py).toBeCloseTo(dst[i]![1], 4);
+    });
+    const css = quadMatrix3d(960, 600, dst);
+    expect(css).toMatch(/^matrix3d\(/);
+  });
+
+  it("interpolates keyframed quad corners and flags tiny phone-unreadable screen text", () => {
+    const k0: QuadCorners = [
+      [0.2, 0.2],
+      [0.8, 0.2],
+      [0.8, 0.8],
+      [0.2, 0.8],
+    ];
+    const k1: QuadCorners = [
+      [0.4, 0.4],
+      [0.6, 0.4],
+      [0.6, 0.6],
+      [0.4, 0.6],
+    ];
+    const mid = interpolateQuad([{ t: 0, corners: k0 }, { t: 2, corners: k1 }], 1)!;
+    expect(mid[0][0]).toBeCloseTo(0.3);
+    expect(quadBounds(k0).minHeightFraction).toBeCloseTo(0.6);
+    expect(checkScreenLegibility(k0, 0.06, 1080).readable).toBe(true);
+    // Tiny distant laptop screen (12% of frame height) -> unreadable on mobile Reels/Shorts!
+    const tiny: QuadCorners = [
+      [0.4, 0.4],
+      [0.6, 0.4],
+      [0.6, 0.52],
+      [0.4, 0.52],
+    ];
+    expect(checkScreenLegibility(tiny, 0.06, 1080).readable).toBe(false);
   });
 });

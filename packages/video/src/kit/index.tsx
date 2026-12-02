@@ -7,12 +7,13 @@ import { Background, Blueprint, Chip, Counter, Flash, Glitch, Grain, GridLines, 
 import { Callouts, Cards, Code, Grid, Media, Phone, Polaroids, Quote, readable, Split, ThreeCanvas } from "./media.tsx";
 import { ClayHead, type ClayHeadProps } from "./clayhead.tsx";
 import { Previs, type PrevisProps } from "./previs.tsx";
+import { ScreenInsert, type ScreenInsertMode, type ScreenInsertProps } from "./screen.tsx";
 import { useLook, useScene } from "./scene.tsx";
 
 export * from "./scene.tsx";
-export { Background, Blueprint, Callouts, Cards, Chip, ClayHead, Code, Counter, Flash, Glitch, Grain, Grid, GridLines, Ink, isLight, Kicker, Media, Paper, Phone, Polaroids, Pop, Previs, Quote, readable, Rise, ScanLine, Shake, Slam, Solid, Split, Stamp, ThreeCanvas, Title, Typewriter, Viewfinder };
+export { Background, Blueprint, Callouts, Cards, Chip, ClayHead, Code, Counter, Flash, Glitch, Grain, Grid, GridLines, Ink, isLight, Kicker, Media, Paper, Phone, Polaroids, Pop, Previs, Quote, readable, Rise, ScanLine, ScreenInsert, Shake, Slam, Solid, Split, Stamp, ThreeCanvas, Title, Typewriter, Viewfinder };
 export type { CalloutPoint, CardItem, ThreeContext } from "./media.tsx";
-export type { ClayHeadProps, PrevisProps };
+export type { ClayHeadProps, PrevisProps, ScreenInsertMode, ScreenInsertProps };
 export { GradeDefs, gradeFilter, Vignette } from "../grade.tsx";
 
 /** A big number counting up with a label: "60 SHARED PHOTOS", "30 STYLES". */
@@ -88,6 +89,7 @@ export const KIT: Record<string, React.FC<any>> = {
   Blueprint: () => <Blueprint />,
   Previs,
   ClayHead,
+  ScreenInsert,
   ...Overlay,
 };
 

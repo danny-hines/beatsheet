@@ -29,6 +29,19 @@ export type { PerformOpts, TrackFaceOpts } from "./perform.ts";
 export { reangleClip, reanglePlan, type ReangleOpts } from "./reangle.ts";
 export { restyleClip, restylePlan, type RestyleOpts } from "./restyle.ts";
 export {
+  BLENDER_SUGGESTED,
+  buildBlenderDriverScript,
+  checkBlender,
+  configureBlender,
+  findBlender,
+  renderBlender,
+  type BlenderEngine,
+  type BlenderRenderMode,
+  type BlenderRenderOpts,
+  type BlenderRenderResult,
+  type BlenderStatus,
+} from "./blender.ts";
+export {
   buildTaggedPangram,
   makePropScaleVideo,
   makeVoiceSheet,
