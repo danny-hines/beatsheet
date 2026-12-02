@@ -425,18 +425,27 @@ function BlenderSection() {
     <section>
       <h4>Blender (local 3D CGI)</h4>
       <p className="dim small">
-        Optional local Blender installation for deterministic 3D product shots, stylized CGI, and lit clay blockouts (`render_blender`: fast EEVEE animatics, 1-frame Cycles ETA proofs, and packed `.blend` files for render farms).
+        Optional local Blender installation for deterministic 3D product shots, stylized CGI, and lit clay blockouts — fast EEVEE animatics, 1-frame Cycles ETA proofs, and packed <code>.blend</code> files for render farms.
       </p>
+      {st && !st.ok && (
+        <p className="dim small">
+          Install Blender from{" "}
+          <a href="https://www.blender.org/download/" target="_blank" rel="noreferrer">
+            blender.org <Icon name="external" size={12} />
+          </a>
+          {WINDOWS ? " into Program Files" : <> into <code>/Applications/Blender.app</code> (or run <code>brew install --cask blender</code>)</>}, then click <strong>Check</strong> — beatsheet detects it automatically. Or paste a custom path below.
+        </p>
+      )}
       <div className="make-row">
         <input
           type="text"
           value={path}
           onChange={(e) => setPath(e.target.value)}
-          placeholder={st?.suggested ?? "/Applications/Blender.app/Contents/MacOS/Blender"}
+          placeholder={WINDOWS ? st?.suggested ?? "C:\\Program Files\\Blender Foundation\\Blender 4.3\\blender.exe" : "/Applications/Blender.app (auto-detected)"}
           style={{ flex: 1 }}
         />
         <button className={st?.ok ? "" : "primary"} disabled={busy} onClick={() => void save(path.trim() || "")}>
-          {busy ? "Checking…" : st?.ok ? "Check" : "Connect"}
+          {busy ? "Checking…" : path.trim() && path.trim() !== st?.path ? "Save & check" : "Check"}
         </button>
         {st?.savedPath && (
           <button className="link small" disabled={busy} onClick={() => void save(null)}>

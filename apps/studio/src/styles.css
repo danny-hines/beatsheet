@@ -2123,10 +2123,13 @@ button.model-row.on { background: var(--accent-bg); color: var(--text); box-shad
 /* Settings → Sounds and the Studio Sound Browser modal. */
 .sound-settings { display: flex; flex-direction: column; gap: 16px; }
 .sound-builtin-card { padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--r-2); background: var(--panel); }
-.sound-card-head, .sound-folders-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.sound-card-head, .sound-folders-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.sound-card-head > div, .sound-folders-head > div { flex: 1; min-width: 0; }
+.sound-card-head > button { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; }
 .sound-card-head h4, .sound-folders-head h4 { margin: 0 0 4px; }
 .sound-card-head p, .sound-folders-head p { margin: 0; }
 .sound-folders-actions { display: flex; gap: 6px; flex: none; }
+.sound-folders-actions button { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; }
 .sound-folder-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
 .sound-folder-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--panel); }
 .sound-folder-row.missing { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
