@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { lookColorsFrom, oklab, oklchHex, paletteOf } from "../src/color.ts";
+import {
+  applyGradeToPixels,
+  formatTonalTable,
+  lookColorsFrom,
+  matchGradeFromTones,
+  oklab,
+  oklchHex,
+  paletteOf,
+  tonalProfileOf,
+} from "../src/color.ts";
 
 /** Pixels in the given proportions, as RGB triples. */
 function pixels(parts: [number, [number, number, number]][]): Uint8Array {
@@ -55,5 +64,59 @@ describe("a palette from footage", () => {
   it("keeps colours it lifts inside sRGB", () => {
     expect(oklchHex(0.7, 0.4, 145)).toMatch(/^#[0-9a-f]{6}$/);
     expect(oklchHex(1, 0, 0)).toBe("#ffffff");
+  });
+});
+
+describe("tonal measurement & quantitative grade matching", () => {
+  // Deep warm camera footage: real black floor (~18), warm midtones, bright highlights.
+  const cameraFootage = pixels([
+    [0.08, [18, 16, 14]],
+    [0.12, [42, 36, 30]],
+    [0.45, [126, 114, 96]],
+    [0.25, [186, 174, 154]],
+    [0.10, [228, 220, 206]],
+  ]);
+
+  // Milky cool CG/AI render: lifted black floor (~50), cool shadows/mids, compressed highlights.
+  const milkyCg = pixels([
+    [0.08, [44, 50, 62]],
+    [0.12, [68, 76, 90]],
+    [0.45, [118, 128, 146]],
+    [0.25, [160, 170, 186]],
+    [0.10, [190, 198, 210]],
+  ]);
+
+  it("measures black floor (p05), shadows (p10), midtones (p50), highlights (p95), and color cast", () => {
+    const ref = tonalProfileOf(cameraFootage);
+    const src = tonalProfileOf(milkyCg);
+    expect(ref.luma.p05).toBeLessThan(22);
+    expect(src.luma.p05).toBeGreaterThan(45);
+    expect(ref.warmth).toBeGreaterThan(0);
+    expect(src.warmth).toBeLessThan(0);
+    expect(ref.luma.p95).toBeGreaterThan(215);
+  });
+
+  it("preserves pixels under an empty grade and pulls lifted cool CG toward deep warm footage", () => {
+    const untouched = applyGradeToPixels(milkyCg, {});
+    expect(Array.from(untouched.slice(0, 12))).toEqual(Array.from(milkyCg.slice(0, 12)));
+
+    const before = tonalProfileOf(milkyCg);
+    const ref = tonalProfileOf(cameraFootage);
+    const grade = matchGradeFromTones(before, ref, { strength: 1 });
+    const matchedPixels = applyGradeToPixels(milkyCg, grade);
+    const after = tonalProfileOf(matchedPixels);
+
+    // Black floor drops significantly toward the camera reference.
+    expect(Math.abs(after.luma.p05 - ref.luma.p05)).toBeLessThan(Math.abs(before.luma.p05 - ref.luma.p05) * 0.4);
+    expect(after.luma.p05).toBeLessThan(30);
+    // Warmth shifts from cool (negative) toward warm (positive).
+    expect(after.warmth).toBeGreaterThan(before.warmth + 0.03);
+    // Highlights expand toward reference ceiling.
+    expect(after.luma.p95).toBeGreaterThan(before.luma.p95 + 10);
+
+    const table = formatTonalTable(before, after, ref);
+    expect(table).toContain("Black floor (p05)");
+    expect(table).toContain("Midtones (p50)");
+    expect(table).toContain("Highlights (p95)");
   });
 });

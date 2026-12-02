@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import sharp, { type OverlayOptions } from "sharp";
 import {
-  adjacentGeneratedPairs,
+  adjacentContinuityPairs,
   auditLayoutBoxes,
   checkContinuityToneJump,
   formatReviewReport,
@@ -28,6 +28,7 @@ import {
   type ReviewCheck,
   type Timeline,
 } from "@beatsheet/schema";
+import { measureImageTone } from "./grade.ts";
 import { replaceFile } from "./platform.ts";
 import { loadProject } from "./store.ts";
 
@@ -227,17 +228,25 @@ const MAX_CONTINUITY_PAIRS = 16;
 const escapeXml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 async function frameTone(file: string): Promise<FrameTone> {
-  const stats = await sharp(file).stats();
-  const r = stats.channels[0]?.mean ?? 0;
-  const g = stats.channels[1]?.mean ?? r;
-  const b = stats.channels[2]?.mean ?? r;
-  return { r, g, b, luma: 0.2126 * r + 0.7152 * g + 0.0722 * b };
+  const p = await measureImageTone(file);
+  return {
+    r: p.r.mean,
+    g: p.g.mean,
+    b: p.b.mean,
+    luma: p.luma.mean,
+    blackFloor: p.luma.p05,
+    shadows: p.luma.p10,
+    midtones: p.luma.p50,
+    highlights: p.luma.p95,
+    profile: p,
+  };
 }
 
 /**
- * Extracts outgoing (`OUT`) and incoming (`IN`) boundary frames for adjacent AI-generated shot pairs from an already-
- * rendered review MP4, composites them side-by-side with clear cut labels into a continuity contact sheet, and flags
- * sharp exposure or color-cast jumps across cuts sharing the same `@place`.
+ * Extracts outgoing (`OUT`) and incoming (`IN`) boundary frames for adjacent generated and hybrid shot pairs
+ * (`generated <-> generated`, `clip <-> generated`, `clip <-> coded`, `generated <-> coded`) from an already-rendered
+ * review MP4, composites them side-by-side with clear cut labels into a continuity contact sheet, and flags sharp
+ * black-floor, exposure, highlight, or color-cast jumps across same-place and hybrid cuts.
  */
 export async function buildContinuitySheet(
   video: string,
@@ -264,20 +273,27 @@ export async function buildContinuitySheet(
   const rows: string[] = [];
   const notes: string[] = [];
   const checks: ReviewCheck[] = [];
-  let samePlaceChecked = 0;
+  let auditedCuts = 0;
   let lightingWarns = 0;
 
   for (const [idx, pair] of shown.entries()) {
     const outFile = join(framesDir, `p${idx}-out.jpg`);
     const inFile = join(framesDir, `p${idx}-in.jpg`);
+    // Measure tonal distributions on unpadded frames so letterbox padding never corrupts black floor (p05).
+    const outRaw = join(framesDir, `p${idx}-out-raw.jpg`);
+    const inRaw = join(framesDir, `p${idx}-in-raw.jpg`);
     const outSeek = Math.max(0, pair.outAt - opts.from).toFixed(3);
     const inSeek = Math.max(0, pair.inAt - opts.from).toFixed(3);
     await Promise.all([
-      run("ffmpeg", ["-v", "error", "-y", "-ss", outSeek, "-i", video, "-frames:v", "1", "-vf", scalePad, "-q:v", "3", outFile]),
-      run("ffmpeg", ["-v", "error", "-y", "-ss", inSeek, "-i", video, "-frames:v", "1", "-vf", scalePad, "-q:v", "3", inFile]),
+      run("ffmpeg", ["-v", "error", "-y", "-ss", outSeek, "-i", video, "-frames:v", "1", "-q:v", "3", outRaw]),
+      run("ffmpeg", ["-v", "error", "-y", "-ss", inSeek, "-i", video, "-frames:v", "1", "-q:v", "3", inRaw]),
     ]);
-    const [outTone, inTone] = await Promise.all([frameTone(outFile), frameTone(inFile)]);
-    if (pair.sharedPlaces.length) samePlaceChecked++;
+    await Promise.all([
+      run("ffmpeg", ["-v", "error", "-y", "-i", outRaw, "-vf", scalePad, "-q:v", "3", outFile]),
+      run("ffmpeg", ["-v", "error", "-y", "-i", inRaw, "-vf", scalePad, "-q:v", "3", inFile]),
+    ]);
+    const [outTone, inTone] = await Promise.all([frameTone(outRaw), frameTone(inRaw)]);
+    if (pair.sharedPlaces.length || pair.hybrid) auditedCuts++;
     const jump = checkContinuityToneJump(pair, outTone, inTone);
     if (jump) {
       lightingWarns++;
@@ -289,10 +305,16 @@ export async function buildContinuitySheet(
     const row = Math.floor(idx / pairCols);
     const left = pairGap + col * (cellW + pairGap);
     const top = pairGap + row * (cellH + pairGap);
-    const rawTitle = `#${idx + 1}  ${pair.from} OUT → ${pair.to} IN  ·  ${formatTime(pair.cutAt)}`;
+    const shortKind = (k: string) => (k === "generated" ? "gen" : k);
+    const kindTag = pair.hybrid && pair.kinds ? `  [${shortKind(pair.kinds[0])}→${shortKind(pair.kinds[1])}]` : "";
+    const p05Tag =
+      outTone.blackFloor !== undefined && inTone.blackFloor !== undefined
+        ? `  p05 ${Math.round(outTone.blackFloor)}→${Math.round(inTone.blackFloor)}`
+        : "";
+    const rawTitle = `#${idx + 1}  ${pair.from} OUT → ${pair.to} IN  ·  ${formatTime(pair.cutAt)}${kindTag}${p05Tag}`;
     const maxChars = Math.max(22, Math.floor((cellW - 20) / 7));
     const label = rawTitle.length > maxChars ? `${rawTitle.slice(0, maxChars - 1)}…` : rawTitle;
-    const accent = jump ? "#f59e0b" : "#3f3f46";
+    const accent = jump ? "#f59e0b" : pair.hybrid ? "#38bdf8" : "#3f3f46";
     const headerSvg = Buffer.from(
       `<svg width="${cellW}" height="${headerH}" xmlns="http://www.w3.org/2000/svg">` +
         `<rect width="${cellW}" height="${headerH}" fill="#27272a"/>` +
@@ -307,21 +329,25 @@ export async function buildContinuitySheet(
     );
 
     const ctxParts: string[] = [];
+    if (pair.hybrid && pair.kinds) ctxParts.push(`hybrid: ${pair.kinds[0]} → ${pair.kinds[1]}`);
     if (pair.sharedPlaces.length) ctxParts.push(`same place: ${pair.sharedPlaces.map((id) => `@${id}`).join(", ")}`);
     if (pair.sharedCast.length) ctxParts.push(`shared: ${pair.sharedCast.map((id) => `@${id}`).join(", ")}`);
+    if (outTone.blackFloor !== undefined && inTone.blackFloor !== undefined) {
+      ctxParts.push(`p05 ${Math.round(outTone.blackFloor)}→${Math.round(inTone.blackFloor)}`);
+    }
     rows.push(`${pair.from} → ${pair.to} at ${formatTime(pair.cutAt)}${ctxParts.length ? ` (${ctxParts.join("; ")})` : ""}${jump ? " [lighting/color WARN]" : ""}`);
   }
 
-  if (samePlaceChecked > 0 && lightingWarns === 0) {
+  if (auditedCuts > 0 && lightingWarns === 0) {
     checks.push({
       id: "continuity-lighting",
       category: "continuity",
       status: "PASS",
-      summary: `No sharp lighting/color jumps across ${samePlaceChecked} same-place generated cut${samePlaceChecked === 1 ? "" : "s"}`,
+      summary: `No sharp lighting, black-floor, or color jumps across ${auditedCuts} audited cut${auditedCuts === 1 ? "" : "s"}`,
     });
   }
   if (pairs.length > MAX_CONTINUITY_PAIRS) {
-    notes.push(`Showing the first ${MAX_CONTINUITY_PAIRS} of ${pairs.length} generated cut pairs — pass shots or from/to to audit the rest scene by scene.`);
+    notes.push(`Showing the first ${MAX_CONTINUITY_PAIRS} of ${pairs.length} cut pairs — pass shots or from/to to audit the rest scene by scene.`);
   }
 
   const outPath = join(opts.dir, "continuity.jpg");
@@ -458,8 +484,9 @@ export async function reviewCut(projectId: string, opts: { cut?: string; format?
     const designNotes = designChecks(project);
     for (const dn of designNotes) allChecks.push({ id: "design-polish", category: "design", status: "WARN", summary: dn.split(":")[0] ?? dn, detail: dn });
 
-    // Continuity pass for cuts with adjacent AI-generated shots: side-by-side OUT → IN cut-pairs sheet + same-place lighting jump check.
-    const genPairs = adjacentGeneratedPairs(project, tl, ranged ? { from, to } : undefined);
+    // Continuity pass for cuts with adjacent AI-generated or hybrid shots (clip <-> generated, clip <-> coded, generated <-> coded):
+    // side-by-side OUT → IN cut-pairs sheet + black-floor/exposure/color jump audit.
+    const genPairs = adjacentContinuityPairs(project, tl, ranged ? { from, to } : undefined);
     let continuity: Buffer | undefined;
     let continuityFile: string | undefined;
     let continuityRows: string[] | undefined;

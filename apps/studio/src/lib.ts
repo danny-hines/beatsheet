@@ -252,6 +252,7 @@ const TOOL_WORDS: Record<string, string> = {
   get_batch: "reading your notes",
   resolve_note: "closing a note",
   frame: "checking a frame",
+  match_grade: "matching color grade",
   review_cut: "reviewing the cut",
   render: "rendering",
   create_cut: "making a new cut",

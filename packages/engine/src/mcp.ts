@@ -642,7 +642,7 @@ server.registerTool(
       content.push({
         type: "text",
         text: [
-          `Continuity pass: adjacent AI-generated shot boundaries, OUT (left) → IN (right)${contRel ? ` (saved at ${contRel})` : ""}:`,
+          `Continuity pass: adjacent generated & hybrid shot boundaries, OUT (left) → IN (right)${contRel ? ` (saved at ${contRel})` : ""}:`,
           ...(r.continuityRows ?? []).map((row, i) => `${i + 1}. ${row}`),
           ...r.continuityNotes.map((n) => `- ${n}`),
           CONTINUITY_CRITIQUE,
@@ -653,15 +653,16 @@ server.registerTool(
   },
 );
 
-/** How to audit shot-to-shot continuity on AI-generated cuts before handing off. */
-const CONTINUITY_CRITIQUE = `Audit each OUT → IN cut pair above like a script supervisor (only flag breaks between shots meant to be in the same scene/moment; ignore intentional location or time jumps):
+/** How to audit shot-to-shot continuity on generated and hybrid (clip/generated/coded) cuts before handing off. */
+const CONTINUITY_CRITIQUE = `Audit each OUT → IN cut pair above like a script supervisor (only flag breaks between shots meant to be in the same scene/moment or hybrid footage ↔ CG/AI cuts; ignore intentional location or time jumps):
+- Black floor & tonal curve: do CG/3D coded or AI-generated shots have milky/lifted blacks (higher p05) or cooler/warmer tint than adjacent camera footage?
 - Props & objects: did a key object change color, shape, open/closed/damaged state, or switch hands across the cut?
 - Background & set: did wall/sky colors, key landmarks, doors/windows, or weather/time-of-day shift unexpectedly?
 - Wardrobe & hair: did jackets, hats, dirt/blood/wetness, or character likeness drift?
-- Lighting & palette: did color temperature, key-light direction, or exposure jump between same-location shots?
+- Lighting & palette: did color temperature, key-light direction, or exposure jump between same-location or hybrid shots?
 - Screen direction & eyelines (180° rule): do movement direction and gaze line up across shot/reverse-shot?
 - Action handoff: does body position/momentum connect cleanly from OUT to IN?
-If you spot a real break, fix or suggest the cheapest surgical repair first: targeted board edit (refs: [badBoard, anchorBoard], includeCastRefs: true) if still on boards; relight_clip (with extract_light_sphere from the neighbor) for lighting-only jumps; swap_character for face/wardrobe-only drift; trimming onto a clean handle ($0) for brief head/tail drift; or fixing the board and re-rolling just the drifting shot with refs: [fixedBoard, prevClipFrame] + includeCastRefs: true (proposing paid re-rolls via hand_off choose with make rather than silently burning credits).`;
+If you spot a real break, fix or suggest the cheapest surgical repair first: match_grade ($0, instant) for black-floor, contrast, saturation, or color-temperature mismatches on clips, generated takes, or 3D/coded scenes; targeted board edit (refs: [badBoard, anchorBoard], includeCastRefs: true) if still on boards; relight_clip (with extract_light_sphere from the neighbor) for directional lighting mismatches; swap_character for face/wardrobe-only drift; trimming onto a clean handle ($0) for brief head/tail drift; or fixing the board and re-rolling just the drifting shot with refs: [fixedBoard, prevClipFrame] + includeCastRefs: true (proposing paid re-rolls via hand_off choose with make rather than silently burning credits).`;
 
 /** How to judge the designed shots: what a design lead looks for before a client sees them. */
 const DESIGN_CRITIQUE = `Critique these as a design lead would before a client sees them, row by row:
@@ -2366,6 +2367,55 @@ server.registerTool(
         ...(jobs.length ? [`Started jobs: ${jobs.map((j) => j.id).join(", ")}. Call jobs with wait.`] : []),
       ].join("\n"),
     );
+  },
+);
+
+const sampleAtArg = z
+  .union([z.enum(["start", "mid", "end"]), z.number().nonnegative()])
+  .optional()
+  .describe('Where in the shot or asset to sample ("start" | "mid" | "end" | seconds). Auto-samples the exact cut boundary when matching adjacent shots, else "mid"');
+
+server.registerTool(
+  "match_grade",
+  {
+    description:
+      "Quantitative Color Grade Matcher ($0, instant): measures full 256-bin tonal distributions (black floor p05, shadows p10, midtones p50, highlights p95, warmth, tint, chroma) of a target shot (clip, generated, or coded 3D scene) or asset against a reference shot or asset, solves a beatsheet 3-wheel Grade (lift/gamma/gain + exposure/contrast/saturation), renders a 3-panel BEFORE | MATCHED | REFERENCE comparison image, returns the exact numeric tonal delta table, and optionally saves the grade onto targetShot.content.grade (idempotent: strips any prior targetShot grade before solving while respecting look.grade and the reference's grade). Great for fixing milky CG/AI black floors or cool/warm mismatches across hybrid clip ↔ generated / clip ↔ coded cuts.",
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      format: z.string().optional().describe("Format id (default the cut's first format)"),
+      targetShot: z.string().optional().describe("Shot id to match and grade (clip, generated, or coded)"),
+      targetAsset: z.string().optional().describe("Or standalone asset id to measure & match (without modifying a shot)"),
+      referenceShot: z.string().optional().describe("Reference shot id whose on-screen tonal curve to match"),
+      referenceAsset: z.string().optional().describe("Or standalone reference asset id (e.g. a film still or hero clip)"),
+      targetAt: sampleAtArg,
+      referenceAt: sampleAtArg,
+      strength: z.number().min(0).max(1).optional().describe("Match blend strength 0..1 (default 0.85)"),
+      matchColor: z.boolean().optional().describe("Match RGB color temperature & shadow/mid/highlight tint (default true)"),
+      matchSaturation: z.boolean().optional().describe("Match chroma/saturation level (default true)"),
+      apply: z.boolean().optional().describe("Save the solved Grade onto targetShot.content.grade (default true when targetShot is given)"),
+    },
+  },
+  async ({ project: id, ...opts }) => {
+    const { matchGrade } = await import("./grade.ts");
+    const r = await matchGrade(id, opts);
+    const sheetRel = inWorkspace(r.sheetFile);
+    return {
+      content: [
+        { type: "image" as const, data: r.sheet.toString("base64"), mimeType: "image/jpeg" },
+        {
+          type: "text" as const,
+          text: [
+            `Matched grade for ${r.target} → ${r.reference}${r.applied ? " (saved to shot.content.grade)" : " (preview only, not saved)"}.`,
+            `Comparison sheet: ${sheetRel}`,
+            "",
+            r.table,
+            "",
+            `Grade: ${JSON.stringify(r.grade)}`,
+          ].join("\n"),
+        },
+      ],
+    };
   },
 );
 

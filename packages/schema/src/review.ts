@@ -6,7 +6,8 @@
  */
 
 import { castOf } from "./make.ts";
-import type { Project } from "./types.ts";
+import type { TonalProfile } from "./color.ts";
+import type { Project, ShotKind } from "./types.ts";
 import type { Timeline } from "./resolve.ts";
 
 export type ReviewStatus = "PASS" | "WARN" | "FAIL";
@@ -233,7 +234,7 @@ export function formatReviewReport(checks: ReviewCheck[]): string {
   return lines.join("\n");
 }
 
-/** One adjacent cut boundary between two AI-generated shots on a picture track. */
+/** One adjacent cut boundary audited for visual/color continuity on a picture track. */
 export type ContinuityPair = {
   /** Outgoing shot id. */
   from: string;
@@ -249,22 +250,65 @@ export type ContinuityPair = {
   sharedPlaces: string[];
   /** Shared character/prop/wardrobe cast ids present in both shots. */
   sharedCast: string[];
+  /** True when the cut crosses media kinds (e.g. clip ↔ generated, clip ↔ coded, generated ↔ coded). */
+  hybrid?: boolean;
+  /** Shot kinds on each side of the cut (`[from, to]`), populated by `adjacentContinuityPairs`. */
+  kinds?: [ShotKind, ShotKind];
 };
 
-/** Average brightness and RGB channel means (0..255) of a rendered frame. */
-export type FrameTone = { luma: number; r: number; g: number; b: number };
+/** Average brightness, RGB channel means, and optional percentile tone stats (0..255) of a rendered frame. */
+export type FrameTone = {
+  luma: number;
+  r: number;
+  g: number;
+  b: number;
+  /** Darkest 5% luma percentile (p05) — catches milky/lifted CG or AI black floors. */
+  blackFloor?: number;
+  /** Lower-shadow luma percentile (p10). */
+  shadows?: number;
+  /** Median midtone luma (p50). */
+  midtones?: number;
+  /** Upper-highlight luma percentile (p95). */
+  highlights?: number;
+  /** Full per-channel tonal distribution when computed via `tonalProfileOf`. */
+  profile?: TonalProfile;
+};
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 
-/**
- * Finds adjacent AI-generated shot pairs on picture tracks (skipping footage-only cuts, empty placeholders with no
- * take yet, and gaps > 0.5s) along with their shared `@place` and `@cast` entries so `review_cut` can render a
- * side-by-side `OUT -> IN` continuity contact sheet and audit same-location lighting/color jumps.
- */
-export function adjacentGeneratedPairs(
+const GRAPHIC_CARD_KIT_COMPONENTS = new Set([
+  "kit:Title",
+  "kit:Words",
+  "kit:Stat",
+  "kit:Cards",
+  "kit:Quote",
+  "kit:Code",
+  "kit:Callouts",
+  "kit:Viewfinder",
+  "kit:Flash",
+  "kit:Stamp",
+  "kit:ScanLine",
+  "kit:Paper",
+  "kit:Ink",
+  "kit:Blueprint",
+]);
+
+function isVisualShot(shot: Project["shots"][number] | undefined): boolean {
+  if (!shot) return false;
+  if (shot.content.kind === "clip") return Boolean(shot.content.asset);
+  if (shot.content.kind === "generated") return Boolean(shot.content.take);
+  if (shot.content.kind === "coded") {
+    if (shot.content.grade) return true;
+    return !GRAPHIC_CARD_KIT_COMPONENTS.has(shot.content.component);
+  }
+  return false;
+}
+
+function collectContinuityPairs(
   project: Pick<Project, "tracks" | "shots" | "cast">,
   tl: Timeline,
-  range?: { from: number; to: number },
+  range: { from: number; to: number } | undefined,
+  includeHybrid: boolean,
 ): ContinuityPair[] {
   const pictureTracks = new Set(project.tracks.filter((t) => t.kind === "picture").map((t) => t.id));
   const shotsById = new Map(project.shots.map((s) => [s.id, s]));
@@ -279,14 +323,19 @@ export function adjacentGeneratedPairs(
 
   const castIdsOf = (shotId: string) => {
     const s = shotsById.get(shotId);
-    if (!s || s.content.kind !== "generated") return { places: new Set<string>(), other: new Set<string>() };
-    const text = [s.content.prompt, s.content.clipPrompt].filter(Boolean).join(" ");
-    const uses = castOf(text, project.cast, s.content.cast ?? []);
     const places = new Set<string>();
     const other = new Set<string>();
-    for (const u of uses) {
-      if (u.member.kind === "place") places.add(u.member.id);
-      else if (u.member.kind !== "style") other.add(u.member.id);
+    if (!s) return { places, other };
+    if (s.content.kind === "generated") {
+      const text = [s.content.prompt, s.content.clipPrompt].filter(Boolean).join(" ");
+      const uses = castOf(text, project.cast, s.content.cast ?? []);
+      for (const u of uses) {
+        if (u.member.kind === "place") places.add(u.member.id);
+        else if (u.member.kind !== "style") other.add(u.member.id);
+      }
+    } else if (s.content.kind === "coded") {
+      const place = typeof s.content.props?.place === "string" ? s.content.props.place : undefined;
+      if (place && project.cast?.some((c) => c.id === place && c.kind === "place")) places.add(place);
     }
     return { places, other };
   };
@@ -300,8 +349,11 @@ export function adjacentGeneratedPairs(
       if (b.start - a.end > 0.5) continue;
       const sa = shotsById.get(a.id);
       const sb = shotsById.get(b.id);
-      if (sa?.content.kind !== "generated" || sb?.content.kind !== "generated") continue;
-      if (!sa.content.take || !sb.content.take) continue;
+      if (!sa || !sb) continue;
+      const bothGenerated = sa.content.kind === "generated" && sb.content.kind === "generated" && Boolean(sa.content.take && sb.content.take);
+      const isHybrid = sa.content.kind !== sb.content.kind && isVisualShot(sa) && isVisualShot(sb);
+      if (!bothGenerated && !(includeHybrid && isHybrid)) continue;
+
       const durA = a.end - a.start;
       const durB = b.end - b.start;
       const insetA = Math.min(0.15, durA * 0.2);
@@ -314,24 +366,90 @@ export function adjacentGeneratedPairs(
       const cb = castIdsOf(b.id);
       const sharedPlaces = [...ca.places].filter((id) => cb.places.has(id));
       const sharedCast = [...ca.other].filter((id) => cb.other.has(id));
-      pairs.push({ from: a.id, to: b.id, cutAt: r3(b.start), outAt, inAt, sharedPlaces, sharedCast });
+      const pair: ContinuityPair = { from: a.id, to: b.id, cutAt: r3(b.start), outAt, inAt, sharedPlaces, sharedCast };
+      if (includeHybrid) {
+        pair.hybrid = isHybrid;
+        pair.kinds = [sa.content.kind, sb.content.kind];
+      }
+      pairs.push(pair);
     }
   }
   return pairs.sort((x, y) => x.cutAt - y.cutAt);
 }
 
 /**
- * Flags sharp brightness or color-temperature/tint jumps across a cut between two generated shots that share the same
- * `@place` location. Leaves intentional location changes alone so scene transitions don't produce false positives.
+ * Finds adjacent AI-generated shot pairs on picture tracks (skipping footage-only cuts, empty placeholders with no
+ * take yet, and gaps > 0.5s) along with their shared `@place` and `@cast` entries.
+ */
+export function adjacentGeneratedPairs(
+  project: Pick<Project, "tracks" | "shots" | "cast">,
+  tl: Timeline,
+  range?: { from: number; to: number },
+): ContinuityPair[] {
+  return collectContinuityPairs(project, tl, range, false);
+}
+
+/**
+ * Finds adjacent visual continuity boundaries on picture tracks: both `generated <-> generated` cuts and hybrid cuts
+ * crossing media kinds (`clip <-> generated`, `clip <-> coded`, `generated <-> coded`, skipping flat graphic kit cards
+ * unless explicitly graded), so `review_cut` can render a side-by-side `OUT -> IN` contact sheet and audit black-floor,
+ * exposure, and color-cast continuity across mixed footage, AI video, and 3D/coded scenes.
+ */
+export function adjacentContinuityPairs(
+  project: Pick<Project, "tracks" | "shots" | "cast">,
+  tl: Timeline,
+  range?: { from: number; to: number },
+): ContinuityPair[] {
+  return collectContinuityPairs(project, tl, range, true);
+}
+
+/**
+ * Flags sharp black-floor, highlight, brightness, or color-temperature/tint jumps across a cut between two shots
+ * that share the same `@place` location or cross media kinds (`pair.hybrid`: e.g. `clip <-> generated`,
+ * `clip <-> coded`, `generated <-> coded`). Leaves intentional location changes between same-kind generated shots
+ * alone so scene transitions don't produce false positives.
  */
 export function checkContinuityToneJump(pair: ContinuityPair, outTone: FrameTone, inTone: FrameTone): ReviewCheck | undefined {
-  if (!pair.sharedPlaces.length) return undefined;
+  const isSamePlace = pair.sharedPlaces.length > 0;
+  const isHybrid = Boolean(pair.hybrid);
+  if (!isSamePlace && !isHybrid) return undefined;
+
+  // Light-mode graphic cards (darkest 5% of pixels still bright, >= 140) aren't meant to match dark footage floors.
+  if (
+    isHybrid
+    && !isSamePlace
+    && ((outTone.blackFloor !== undefined && outTone.blackFloor >= 140)
+      || (inTone.blackFloor !== undefined && inTone.blackFloor >= 140))
+  ) {
+    return undefined;
+  }
+
   const reasons: string[] = [];
+
+  // Black-floor (p05) continuity: catches milky/lifted CG or AI blacks next to real footage even when mean luma matches.
+  if (outTone.blackFloor !== undefined && inTone.blackFloor !== undefined) {
+    const blackDiff = Math.abs(inTone.blackFloor - outTone.blackFloor);
+    if (blackDiff >= 18 && Math.min(outTone.blackFloor, inTone.blackFloor) < 95) {
+      const dir = inTone.blackFloor > outTone.blackFloor ? "lifted" : "crushed";
+      reasons.push(`black floor ${dir} (${Math.round(outTone.blackFloor)} → ${Math.round(inTone.blackFloor)} p05)`);
+    }
+  }
+
+  // Highlight ceiling (p95) continuity.
+  if (outTone.highlights !== undefined && inTone.highlights !== undefined) {
+    const hiDiff = Math.abs(inTone.highlights - outTone.highlights);
+    if (hiDiff >= (isSamePlace ? 55 : 70)) {
+      const dir = inTone.highlights > outTone.highlights ? "brighter" : "dimmer";
+      reasons.push(`highlights ${dir} (${Math.round(outTone.highlights)} → ${Math.round(inTone.highlights)} p95)`);
+    }
+  }
+
   const lumaDiff = Math.abs(outTone.luma - inTone.luma);
-  if (lumaDiff >= 48) {
+  if (lumaDiff >= (isSamePlace ? 48 : 55)) {
     const dir = inTone.luma > outTone.luma ? "brighter" : "darker";
     reasons.push(`exposure jumps ${Math.round(lumaDiff)} luma (${dir})`);
   }
+
   const sumOut = outTone.r + outTone.g + outTone.b;
   const sumIn = inTone.r + inTone.g + inTone.b;
   // Skip chromaticity comparison on very dark frames where channel ratios are noisy.
@@ -350,14 +468,18 @@ export function checkContinuityToneJump(pair: ContinuityPair, outTone: FrameTone
     }
   }
   if (!reasons.length) return undefined;
-  const places = pair.sharedPlaces.map((id) => `@${id}`).join(", ");
+  const context = isSamePlace
+    ? `both in ${pair.sharedPlaces.map((id) => `@${id}`).join(", ")}`
+    : pair.kinds
+      ? `${pair.kinds[0]} → ${pair.kinds[1]} hybrid cut`
+      : "hybrid cut";
   return {
     id: "continuity-lighting",
     category: "continuity",
     status: "WARN",
     shot: pair.to,
     at: pair.cutAt,
-    summary: `Lighting/color jump across ${pair.from} → ${pair.to} (both in ${places})`,
-    detail: `${reasons.join("; ")} — inspect cut pair and consider relight_clip or matching board lighting`,
+    summary: `Lighting/color jump across ${pair.from} → ${pair.to} (${context})`,
+    detail: `${reasons.join("; ")} — run match_grade to align black floor & tonal curve, or relight_clip`,
   };
 }

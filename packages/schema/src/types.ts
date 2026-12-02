@@ -821,6 +821,7 @@ export const ShotContent = z.discriminatedUnion("kind", [
       .string()
       .describe("A scene written for this project, file#export relative to the project's code folder (scenes/Hook.tsx#Hook), or a ready-made one: kit:Slam, kit:Split, kit:Callouts…"),
     props: z.record(z.string(), z.unknown()).optional(),
+    grade: Grade.optional().describe("Optional per-shot grade for 3D/CG coded scenes to match adjacent footage (never auto-inherits look.grade unless set)"),
   }),
   z.object({ kind: z.literal("text"), text: z.string(), style: z.string().optional().describe("title-bold, title-huge (big enough to tuck behind a cut-out) or handwritten") }),
 ]);

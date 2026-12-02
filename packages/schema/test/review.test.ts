@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  adjacentContinuityPairs,
   adjacentGeneratedPairs,
   auditLayoutBoxes,
   checkContinuityToneJump,
@@ -142,5 +143,56 @@ describe("AI-generated shot-to-shot continuity helpers", () => {
     expect(checkContinuityToneJump(diffPlace, { luma: 180, r: 180, g: 120, b: 70 }, { luma: 60, r: 40, g: 60, b: 110 })).toBeUndefined();
     // Unused constant check kept clean
     expect(SCHEMA_VERSION).toBeTruthy();
+  });
+
+  it("audits hybrid boundaries (clip <-> generated, clip <-> coded 3D) while skipping flat kit title cards and clip-to-clip cuts", () => {
+    const p = proj([
+      { id: "c1", track: "pic", fidelity: "rough", start: { kind: "time", t: 0 }, duration: 2, content: { kind: "clip", asset: "real1" } },
+      { id: "c2", track: "pic", fidelity: "rough", start: { kind: "time", t: 2 }, duration: 2, content: { kind: "clip", asset: "real2" } },
+      { id: "g1", track: "pic", fidelity: "rough", start: { kind: "time", t: 4 }, duration: 2, content: { kind: "generated", prompt: "@cat in @kitchen", take: "a1" } },
+      { id: "k1", track: "pic", fidelity: "rough", start: { kind: "time", t: 6 }, duration: 2, content: { kind: "coded", component: "kit:Title", props: { text: "Hello" } } },
+      { id: "c3", track: "pic", fidelity: "rough", start: { kind: "time", t: 8 }, duration: 2, content: { kind: "clip", asset: "real3" } },
+      { id: "d1", track: "pic", fidelity: "rough", start: { kind: "time", t: 10 }, duration: 2, content: { kind: "coded", component: "scenes/Car3D.tsx#Car3D" } },
+    ]);
+    const tl = resolveTimeline(p);
+    const pairs = adjacentContinuityPairs(p, tl);
+    expect(pairs.map((x) => `${x.from}->${x.to}:${x.hybrid ? "hybrid" : "gen"}`)).toEqual([
+      "c2->g1:hybrid",
+      "c3->d1:hybrid",
+    ]);
+    expect(pairs[0]!.kinds).toEqual(["clip", "generated"]);
+    expect(pairs[1]!.kinds).toEqual(["clip", "coded"]);
+  });
+
+  it("flags lifted black floors (p05) on hybrid cuts even when mean luma matches, while skipping light-mode title cards", () => {
+    const hybrid = {
+      from: "c3",
+      to: "d1",
+      cutAt: 10,
+      outAt: 9.85,
+      inAt: 10.15,
+      sharedPlaces: [],
+      sharedCast: [],
+      hybrid: true,
+      kinds: ["clip", "coded"] as ["clip", "coded"],
+    };
+    // Identical mean luma (115), neutral RGB, but black floor lifted from 18 -> 48 -> WARN!
+    const blackWarn = checkContinuityToneJump(
+      hybrid,
+      { luma: 115, r: 115, g: 115, b: 115, blackFloor: 18, highlights: 210 },
+      { luma: 115, r: 115, g: 115, b: 115, blackFloor: 48, highlights: 205 },
+    );
+    expect(blackWarn).toMatchObject({ id: "continuity-lighting", status: "WARN", shot: "d1" });
+    expect(blackWarn?.detail).toContain("black floor lifted");
+    expect(blackWarn?.detail).toContain("match_grade");
+
+    // Light-mode paper card (p05 = 235) next to footage (p05 = 18) -> no false positive.
+    expect(
+      checkContinuityToneJump(
+        hybrid,
+        { luma: 115, r: 115, g: 115, b: 115, blackFloor: 18, highlights: 210 },
+        { luma: 242, r: 242, g: 242, b: 242, blackFloor: 235, highlights: 250 },
+      ),
+    ).toBeUndefined();
   });
 });

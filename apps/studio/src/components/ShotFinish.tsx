@@ -3,7 +3,8 @@
  * position, rotation, opacity, volume), where it sits in the frame (picture in picture, opacity, blend, corners, a
  * mask, a green screen keyed out), and its own grade on top of the look's.
  */
-import { addKeyAt, BLENDS, formatTime, KEY_DEFAULTS, keyed, keyValue, removeKey, setKey, type Keyed, type Layout, type Shot } from "@beatsheet/schema";
+import { useEffect, useMemo, useState } from "react";
+import { addKeyAt, BLENDS, formatTime, KEY_DEFAULTS, keyed, keyValue, removeKey, setKey, type Grade, type Keyed, type Layout, type Shot, type TonalProfile } from "@beatsheet/schema";
 import { actions, useProject, useStore, useTimeline } from "../store";
 import { GradeControls } from "./GradeControls";
 import { Icon } from "./Icon";
@@ -221,21 +222,179 @@ export function ShotFrame({ shot }: { shot: Shot }) {
   );
 }
 
+type MatchSummary = {
+  shotId: string;
+  before: TonalProfile;
+  after: TonalProfile;
+  referenceTone: TonalProfile;
+  sheetUrl: string;
+  at: number;
+};
+
+function isMatchableReference(s: Shot): boolean {
+  if (s.content.kind === "clip") return Boolean(s.content.asset);
+  if (s.content.kind === "generated") return Boolean(s.content.take || s.content.start || s.content.takes?.length);
+  if (s.content.kind === "coded") return true;
+  return false;
+}
+
 export function ShotGrade({ shot }: { shot: Shot }) {
+  const project = useProject();
+  const tl = useTimeline();
+  const projectId = useStore((s) => s.projectId);
+  const format = useStore((s) => s.format);
   const c = shot.content;
-  if (c.kind !== "clip" && c.kind !== "generated") return null;
+  const [refId, setRefId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [match, setMatch] = useState<MatchSummary>();
+  const [showCompare, setShowCompare] = useState(false);
+
+  const candidates = useMemo(() => {
+    const order = new Map(tl.shots.map((r, i) => [r.id, i]));
+    return project.shots
+      .filter((s) => s.id !== shot.id && isMatchableReference(s))
+      .sort((a, b) => (order.get(a.id) ?? 9999) - (order.get(b.id) ?? 9999));
+  }, [project.shots, tl.shots, shot.id]);
+
+  const defaultRef = useMemo(() => {
+    const cur = tl.shots.find((r) => r.id === shot.id);
+    if (cur) {
+      const sameTrack = tl.shots
+        .filter((r) => r.track === cur.track && Number.isFinite(r.start))
+        .sort((a, b) => a.start - b.start);
+      const idx = sameTrack.findIndex((r) => r.id === cur.id);
+      const neighbors = [sameTrack[idx - 1], sameTrack[idx + 1]]
+        .map((r) => (r ? candidates.find((s) => s.id === r.id) : undefined))
+        .filter((s): s is Shot => Boolean(s));
+      const adjClip = neighbors.find((s) => s.content.kind === "clip");
+      if (adjClip) return adjClip.id;
+      if (neighbors[0]) return neighbors[0].id;
+    }
+    return candidates.find((s) => s.content.kind === "clip")?.id ?? candidates[0]?.id ?? "";
+  }, [candidates, tl.shots, shot.id]);
+
+  useEffect(() => {
+    setRefId(defaultRef);
+    setError(undefined);
+    setShowCompare(false);
+    setMatch((m) => (m?.shotId === shot.id ? m : undefined));
+  }, [shot.id, defaultRef]);
+
+  if (c.kind !== "clip" && c.kind !== "generated" && c.kind !== "coded") return null;
+
+  const canMatchTarget =
+    c.kind === "clip" || c.kind === "coded" || Boolean(c.take || c.start || c.takes?.length);
+
+  const runMatch = async () => {
+    if (!projectId || !refId || busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/match-grade`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          cut: project.cut.id,
+          format,
+          targetShot: shot.id,
+          referenceShot: refId,
+          apply: false,
+        }),
+      });
+      const data = (await res.json()) as {
+        grade?: Grade;
+        before?: TonalProfile;
+        after?: TonalProfile;
+        referenceTone?: TonalProfile;
+        sheetUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.grade) throw new Error(data.error ?? "Could not match color");
+      const grade = data.grade;
+      actions.edit((d) => {
+        const s = d.shots.find((x) => x.id === shot.id);
+        if (!s) return;
+        if (s.content.kind !== "clip" && s.content.kind !== "generated" && s.content.kind !== "coded") return;
+        s.content.grade = grade;
+      });
+      if (data.before && data.after && data.referenceTone && data.sheetUrl) {
+        setMatch({
+          shotId: shot.id,
+          before: data.before,
+          after: data.after,
+          referenceTone: data.referenceTone,
+          sheetUrl: data.sheetUrl,
+          at: Date.now(),
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const kindLabel = (s: Shot) => (s.content.kind === "generated" ? "gen" : s.content.kind);
+
   return (
     <div className="shot-look">
       <h4>
-        Color <span className="dim small">on top of the look's grade</span>
+        Color <span className="dim small">{c.kind === "coded" ? "applied to this scene" : "on top of the look's grade"}</span>
       </h4>
+      {candidates.length > 0 && canMatchTarget && (
+        <div className="grade-match">
+          <div className="grade-match-row">
+            <select
+              aria-label="Reference shot for color match"
+              value={refId}
+              onChange={(e) => setRefId(e.target.value)}
+              disabled={busy}
+            >
+              {candidates.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label ? `${s.id} · ${s.label}` : s.id} ({kindLabel(s)})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={busy || !refId}
+              onClick={runMatch}
+              title="Match black floor, midtones, highlights, and color cast to the chosen shot"
+            >
+              {busy ? "Matching…" : "Match color"}
+            </button>
+          </div>
+          {error && <div className="dim small grade-match-err">{error}</div>}
+          {match && match.shotId === shot.id && (
+            <div className="grade-match-stats">
+              <span className="dim small">
+                Blacks {Math.round(match.before.luma.p05)} → {Math.round(match.after.luma.p05)} (ref {Math.round(match.referenceTone.luma.p05)})
+                {" · "}Mids {Math.round(match.before.luma.p50)} → {Math.round(match.after.luma.p50)}
+              </span>
+              <button type="button" className="btn-ghost small" onClick={() => setShowCompare((v) => !v)}>
+                {showCompare ? "Hide" : "Compare"}
+              </button>
+            </div>
+          )}
+          {match && match.shotId === shot.id && showCompare && (
+            <img
+              className="grade-match-sheet"
+              src={`${match.sheetUrl}?t=${match.at}`}
+              alt="Before, matched, and reference color comparison"
+            />
+          )}
+        </div>
+      )}
       <GradeControls
         grade={c.grade}
         vignette={false}
         onChange={(g) =>
           actions.edit((d) => {
             const s = d.shots.find((x) => x.id === shot.id)!;
-            if (s.content.kind !== "clip" && s.content.kind !== "generated") return;
+            if (s.content.kind !== "clip" && s.content.kind !== "generated" && s.content.kind !== "coded") return;
             if (g) s.content.grade = g;
             else delete s.content.grade;
           })

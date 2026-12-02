@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_CATALOG, SFX_CATEGORIES, slugify, type Brief, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
 import { createHash } from "node:crypto";
@@ -937,6 +937,27 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
     const { evenOut } = await import("./multicam.ts");
     return json(res, 200, await evenOut(id, new URL(req.url ?? "", "http://local").searchParams.get("cut") ?? undefined));
   }
+  // Quantitative color-grade matching across clips, AI-generated takes, and coded/3D shots.
+  if (section === "projects" && id && action === "match-grade" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as import("./grade.ts").MatchGradeRequest;
+    const { matchGrade } = await import("./grade.ts");
+    try {
+      const r = await matchGrade(id, body);
+      return json(res, 200, {
+        grade: r.grade,
+        applied: r.applied,
+        target: r.target,
+        reference: r.reference,
+        before: r.before,
+        after: r.after,
+        referenceTone: r.referenceTone,
+        table: r.table,
+        sheetUrl: r.sheetUrl,
+      });
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
   if (section === "projects" && id && action === "angles" && req.method === "GET") {
     const group = new URL(req.url ?? "", "http://local").searchParams.get("group") ?? "";
     const { speakersOfGroup } = await import("./multicam.ts");
@@ -1775,6 +1796,12 @@ async function media(req: IncomingMessage, res: ServerResponse, parts: string[])
     return sendFile(req, res, path);
   }
   if (what === "out") return sendFile(req, res, join(dir, "out", rest.join("/")));
+  if (what === "grade") {
+    const name = basename(rest[0] ?? "");
+    if (!name || name === "." || name === "..") return json(res, 404, { error: "not found" });
+    res.setHeader("cache-control", "no-cache");
+    return sendFile(req, res, join(dir, ".cache", "grade", name));
+  }
   // The waveform of a file the cut plays from its folders (a voiced line, say), with the same limits as playing it.
   if (what === "peaks") {
     const path = mediaPath(project, dir, rest.join("/"));

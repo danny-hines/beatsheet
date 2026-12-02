@@ -372,7 +372,7 @@ function ShotView(props: {
   const { shot, r, track, assets } = props;
   const c = shot.content;
   if (c.kind === "text") return <TextOverlay text={c.text} style={c.style} duration={r.end - r.start} look={props.scene.project.look} />;
-  if (c.kind === "coded") return <CodedShot component={c.component} props={c.props ?? {}} r={r} env={props.scene} fallback={track.kind === "picture" ? <Card shot={shot} /> : undefined} />;
+  if (c.kind === "coded") return <CodedShot component={c.component} props={c.props ?? {}} grade={c.grade} r={r} env={props.scene} fallback={track.kind === "picture" ? <Card shot={shot} /> : undefined} />;
   const assetId = c.kind === "clip" ? c.asset : c.kind === "generated" ? c.take : undefined;
   const a = assetId ? assets.get(assetId) : undefined;
   if (!a || (a.kind !== "video" && a.kind !== "image")) return track.kind === "picture" ? <Card shot={shot} /> : <Chip shot={shot} />;
@@ -381,7 +381,7 @@ function ShotView(props: {
 }
 
 /** A designed scene: what it knows about its shot (time, words, beats, look, assets), then the scene itself. */
-function CodedShot({ component, props, r, env, fallback }: { component: string; props: Record<string, unknown>; r: ResolvedShot; env: SceneEnv; fallback?: ReactNode }) {
+function CodedShot({ component, props, grade, r, env, fallback }: { component: string; props: Record<string, unknown>; grade?: Grade; r: ResolvedShot; env: SceneEnv; fallback?: ReactNode }) {
   const info = useMemo<SceneInfo>(() => {
     const words = env.tl.lines.flatMap((l) => l.words.map((w) => ({ w: w.w, s: w.s - r.start, e: w.e - r.start, line: l.id })));
     const beats = env.tl.beats.map((b) => ({ t: b.t - r.start, bar: b.bar }));
@@ -401,9 +401,19 @@ function CodedShot({ component, props, r, env, fallback }: { component: string; 
       props,
     };
   }, [r.start, r.end, env, props]);
+  const filter = gradeFilter(grade);
+  const sceneEl = <SceneComponent component={component} codeBase={`${env.base}/code`} codeVersion={env.codeVersion} props={props} fallback={fallback} />;
   return (
     <SceneContext.Provider value={info}>
-      <SceneComponent component={component} codeBase={`${env.base}/code`} codeVersion={env.codeVersion} props={props} fallback={fallback} />
+      {grade ? (
+        <>
+          <GradeDefs grade={grade} />
+          <AbsoluteFill style={filter ? { filter } : undefined}>{sceneEl}</AbsoluteFill>
+          <Vignette amount={grade.vignette} />
+        </>
+      ) : (
+        sceneEl
+      )}
     </SceneContext.Provider>
   );
 }

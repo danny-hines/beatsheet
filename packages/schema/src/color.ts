@@ -4,6 +4,8 @@
  * than a hundred near-identical blues.
  */
 
+import type { Grade } from "./types.ts";
+
 export type Swatch = {
   hex: string;
   /** How much of the picture is this colour, 0..1. */
@@ -186,4 +188,306 @@ export function lookColorsFrom({ swatches, vivid }: Pick<Palette, "swatches" | "
     accent2: accent(hues[1]!, 0.62),
     accent3: accent(hues[2]!, 0.7),
   };
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Quantitative tonal measurement & 3-wheel grade matching
+// ---------------------------------------------------------------------------------------------------------------
+
+/** 0..255 sRGB summary statistics for one channel (or Rec.709 luma). */
+export type ChannelStats = {
+  mean: number;
+  /** 5th percentile — black floor. */
+  p05: number;
+  /** 10th percentile — deep shadows. */
+  p10: number;
+  /** 50th percentile — midtones (median). */
+  p50: number;
+  /** 90th percentile — brights. */
+  p90: number;
+  /** 95th percentile — highlight ceiling. */
+  p95: number;
+};
+
+/** Full tonal & color-balance fingerprint of a frame (0..255 sRGB scale). */
+export type TonalProfile = {
+  luma: ChannelStats;
+  r: ChannelStats;
+  g: ChannelStats;
+  b: ChannelStats;
+  /** Color temperature balance `(R - B) / (R + G + B)`: positive = warm, negative = cool. */
+  warmth: number;
+  /** Green–magenta tint `(G - (R + B)/2) / (R + G + B)`: positive = green, negative = magenta. */
+  tint: number;
+  /** Mean chroma `(max(r,g,b) - min(r,g,b)) / 255` in 0..1. */
+  chroma: number;
+};
+
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const clamp = (lo: number, hi: number, x: number) => (x < lo ? lo : x > hi ? hi : x);
+const r1 = (x: number) => Math.round(x * 10) / 10;
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+function statsFromHist(hist: Uint32Array, total: number, sum: number): ChannelStats {
+  if (total <= 0) return { mean: 0, p05: 0, p10: 0, p50: 0, p90: 0, p95: 0 };
+  const pct = (q: number) => {
+    const target = q * total;
+    let acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v]!;
+      if (acc >= target) return v;
+    }
+    return 255;
+  };
+  return {
+    mean: r1(sum / total),
+    p05: pct(0.05),
+    p10: pct(0.1),
+    p50: pct(0.5),
+    p90: pct(0.9),
+    p95: pct(0.95),
+  };
+}
+
+/**
+ * Measures a frame's 0..255 tonal distribution (black floor `p05`, shadows `p10`, midtones `p50`, brights `p90`,
+ * highlights `p95`, RGB means, warmth, tint, and chroma) from tightly packed 3-byte RGB pixels.
+ */
+export function tonalProfileOf(pixels: Uint8Array): TonalProfile {
+  const n = Math.floor(pixels.length / 3);
+  const hR = new Uint32Array(256);
+  const hG = new Uint32Array(256);
+  const hB = new Uint32Array(256);
+  const hY = new Uint32Array(256);
+  let sumR = 0, sumG = 0, sumB = 0, sumY = 0, sumChroma = 0;
+  for (let i = 0; i < n; i++) {
+    const r = pixels[i * 3]!;
+    const g = pixels[i * 3 + 1]!;
+    const b = pixels[i * 3 + 2]!;
+    const y = Math.min(255, Math.max(0, Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b)));
+    hR[r]!++;
+    hG[g]!++;
+    hB[b]!++;
+    hY[y]!++;
+    sumR += r;
+    sumG += g;
+    sumB += b;
+    sumY += y;
+    const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+    const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+    sumChroma += (mx - mn) / 255;
+  }
+  const rStats = statsFromHist(hR, n, sumR);
+  const gStats = statsFromHist(hG, n, sumG);
+  const bStats = statsFromHist(hB, n, sumB);
+  const lumaStats = statsFromHist(hY, n, sumY);
+  const denom = rStats.mean + gStats.mean + bStats.mean;
+  const warmth = denom >= 15 ? r3((rStats.mean - bStats.mean) / denom) : 0;
+  const tint = denom >= 15 ? r3((gStats.mean - (rStats.mean + bStats.mean) / 2) / denom) : 0;
+  const chroma = n > 0 ? r3(sumChroma / n) : 0;
+  return { luma: lumaStats, r: rStats, g: gStats, b: bStats, warmth, tint, chroma };
+}
+
+/** Evaluates beatsheet's 3-wheel curve (`packages/video/src/grade.tsx`) on one channel value `x` in `0..1`. */
+export function evalWheelChannel(x: number, lift = 0, gamma = 1, gain = 1): number {
+  const lifted = x + lift * (1 - x);
+  const gained = clamp01(lifted * gain);
+  return Math.pow(gained, 1 / Math.max(0.1, gamma));
+}
+
+/**
+ * Applies a `Grade` (in the exact order `packages/video/src/grade.tsx` renders it: color matrix → 3-wheel curves →
+ * brightness → contrast → saturation) to tightly packed 3-byte RGB pixels, returning a new `Uint8Array`.
+ */
+export function applyGradeToPixels(pixels: Uint8Array, grade: Grade | undefined): Uint8Array {
+  if (!grade) return new Uint8Array(pixels);
+  const w = grade.warmth ?? 0;
+  const t = grade.tint ?? 0;
+  const f = grade.fade ?? 0;
+  const hasMat = !!(w || t || f);
+  const fadeLift = 0.2 * f;
+  const matScale = [
+    (1 + 0.1 * w + 0.03 * t) * (1 - fadeLift),
+    (1 + 0.02 * w - 0.07 * t) * (1 - fadeLift),
+    (1 - 0.16 * w + 0.03 * t) * (1 - fadeLift),
+  ] as const;
+  const matOff = [0.025 * w + fadeLift, fadeLift, -0.03 * w + fadeLift] as const;
+
+  const lift = grade.wheels?.lift ?? [0, 0, 0];
+  const gamma = grade.wheels?.gamma ?? [1, 1, 1];
+  const gain = grade.wheels?.gain ?? [1, 1, 1];
+  const hasWheels = !!(
+    grade.wheels &&
+    (lift.some((v) => Math.abs(v) > 1e-6) || gamma.some((v) => Math.abs(v - 1) > 1e-6) || gain.some((v) => Math.abs(v - 1) > 1e-6))
+  );
+  const bright = grade.brightness ?? 1;
+  const contrast = grade.contrast ?? 1;
+  const sat = grade.saturation ?? 1;
+
+  // Precompute 256-entry per-channel LUT for matrix + wheels + brightness + contrast.
+  const lut = [new Float32Array(256), new Float32Array(256), new Float32Array(256)] as const;
+  for (let c = 0; c < 3; c++) {
+    for (let i = 0; i < 256; i++) {
+      let x = i / 255;
+      if (hasMat) x = clamp01(matScale[c]! * x + matOff[c]!);
+      if (hasWheels) x = evalWheelChannel(x, lift[c], gamma[c], gain[c]);
+      if (bright !== 1) x = clamp01(x * bright);
+      if (contrast !== 1) x = clamp01((x - 0.5) * contrast + 0.5);
+      lut[c]![i] = x;
+    }
+  }
+
+  const out = new Uint8Array(pixels.length);
+  const n = Math.floor(pixels.length / 3);
+  const doSat = Math.abs(sat - 1) > 1e-6;
+  for (let i = 0; i < n; i++) {
+    let r = lut[0]![pixels[i * 3]!]!;
+    let g = lut[1]![pixels[i * 3 + 1]!]!;
+    let b = lut[2]![pixels[i * 3 + 2]!]!;
+    if (doSat) {
+      const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = clamp01(y + (r - y) * sat);
+      g = clamp01(y + (g - y) * sat);
+      b = clamp01(y + (b - y) * sat);
+    }
+    out[i * 3] = Math.round(r * 255);
+    out[i * 3 + 1] = Math.round(g * 255);
+    out[i * 3 + 2] = Math.round(b * 255);
+  }
+  return out;
+}
+
+function solveChannelWheels(
+  s05: number,
+  s50: number,
+  s95: number,
+  d05: number,
+  d50: number,
+  d95: number,
+): { lift: number; gamma: number; gain: number } {
+  const x0 = clamp01(s05 / 255);
+  const x1 = clamp01(s50 / 255);
+  const x2 = clamp01(s95 / 255);
+  const y0 = clamp(0.004, 0.96, d05 / 255);
+  const y1 = clamp(0.02, 0.98, d50 / 255);
+  const y2 = clamp(0.08, 0.996, d95 / 255);
+
+  // Degenerate near-flat source frame: simple lift/gain adjustment.
+  if (x2 - x0 < 0.05) {
+    const lift = clamp(-0.2, 0.2, y1 - x1);
+    return { lift: r3(lift), gamma: 1, gain: 1 };
+  }
+
+  let best = { lift: 0, gamma: 1, gain: 1, err: Infinity };
+  const evaluate = (gamma: number) => {
+    const u0 = Math.pow(y0, gamma);
+    const u2 = Math.pow(y2, gamma);
+    const a = (u2 - u0) / Math.max(0.06, x2 - x0);
+    const b = u0 - a * x0;
+    const gain = clamp(0.55, 1.85, a + b);
+    const lift = clamp(-0.2, 0.2, b / Math.max(0.1, gain));
+    const e0 = evalWheelChannel(x0, lift, gamma, gain) - y0;
+    const e1 = evalWheelChannel(x1, lift, gamma, gain) - y1;
+    const e2 = evalWheelChannel(x2, lift, gamma, gain) - y2;
+    // Shadows/black floor and midtones dominate perceived match at a cut boundary.
+    const err = 2.2 * e0 * e0 + 1.8 * e1 * e1 + 1.0 * e2 * e2;
+    if (err < best.err) best = { lift, gamma, gain, err };
+  };
+
+  // Coarse sweep then fine search around best gamma.
+  for (let i = 0; i <= 32; i++) evaluate(0.55 + (i / 32) * 1.3);
+  const center = best.gamma;
+  for (let i = -10; i <= 10; i++) evaluate(clamp(0.55, 1.85, center + i * 0.006));
+
+  return { lift: r3(best.lift), gamma: r3(best.gamma), gain: r3(best.gain) };
+}
+
+export type MatchGradeOpts = {
+  /** Blend factor toward reference (0..1; default 0.85 so shadows/highlights keep natural headroom). */
+  strength?: number;
+  /** Match per-channel color cast in addition to tonal curve (default true; false matches luminance only). */
+  matchColor?: boolean;
+  /** Match saturation/chroma when chroma diverges (default true). */
+  matchSaturation?: boolean;
+};
+
+/**
+ * Computes a 3-wheel `Grade` (`wheels.lift`, `wheels.gamma`, `wheels.gain`, plus optional `saturation`) that brings
+ * `source`'s black floor, shadows, midtones, highlights and color balance onto `reference`.
+ */
+export function matchGradeFromTones(source: TonalProfile, reference: TonalProfile, opts: MatchGradeOpts = {}): Grade {
+  const k = clamp(0, 1, opts.strength ?? 0.85);
+  const matchColor = opts.matchColor !== false;
+  const matchSat = opts.matchSaturation !== false;
+  const blend = (a: number, b: number) => a + k * (b - a);
+
+  const lumaW = solveChannelWheels(
+    source.luma.p05,
+    source.luma.p50,
+    source.luma.p95,
+    blend(source.luma.p05, reference.luma.p05),
+    blend(source.luma.p50, reference.luma.p50),
+    blend(source.luma.p95, reference.luma.p95),
+  );
+
+  let lift: [number, number, number] = [lumaW.lift, lumaW.lift, lumaW.lift];
+  let gamma: [number, number, number] = [lumaW.gamma, lumaW.gamma, lumaW.gamma];
+  let gain: [number, number, number] = [lumaW.gain, lumaW.gain, lumaW.gain];
+
+  if (matchColor) {
+    const chSrc = [source.r, source.g, source.b] as const;
+    const chRef = [reference.r, reference.g, reference.b] as const;
+    const solved = chSrc.map((s, idx) => {
+      const ref = chRef[idx]!;
+      return solveChannelWheels(s.p05, s.p50, s.p95, blend(s.p05, ref.p05), blend(s.p50, ref.p50), blend(s.p95, ref.p95));
+    });
+    // Clamp per-channel deviation around neutral luma curve so a brightly colored prop in one shot doesn't skew tint wildly.
+    const cap = (vals: [number, number, number], center: number, maxDev: number, lo: number, hi: number): [number, number, number] =>
+      vals.map((v) => r3(clamp(lo, hi, center + clamp(-maxDev, maxDev, v - center)))) as [number, number, number];
+    lift = cap([solved[0]!.lift, solved[1]!.lift, solved[2]!.lift], lumaW.lift, 0.06, -0.2, 0.2);
+    gamma = cap([solved[0]!.gamma, solved[1]!.gamma, solved[2]!.gamma], lumaW.gamma, 0.22, 0.55, 1.85);
+    gain = cap([solved[0]!.gain, solved[1]!.gain, solved[2]!.gain], lumaW.gain, 0.22, 0.55, 1.85);
+  }
+
+  const wheels: NonNullable<Grade["wheels"]> = {};
+  if (lift.some((v) => Math.abs(v) >= 0.005)) wheels.lift = lift;
+  if (gamma.some((v) => Math.abs(v - 1) >= 0.01)) wheels.gamma = gamma;
+  if (gain.some((v) => Math.abs(v - 1) >= 0.01)) wheels.gain = gain;
+
+  const out: Grade = {};
+  if (Object.keys(wheels).length) out.wheels = wheels;
+
+  if (matchSat && source.chroma >= 0.035 && reference.chroma >= 0.02) {
+    const ratio = reference.chroma / source.chroma;
+    if (Math.abs(ratio - 1) >= 0.14) {
+      const sat = r3(clamp(0.7, 1.35, 1 + (ratio - 1) * k * 0.7));
+      if (Math.abs(sat - 1) >= 0.03) out.saturation = sat;
+    }
+  }
+  return out;
+}
+
+/** Formats a readable numeric comparison table of black floor, shadows, midtones, highlights and color balance. */
+export function formatTonalTable(before: TonalProfile, after: TonalProfile, reference: TonalProfile): string {
+  const pad = (s: string, w: number, right = false) => (right ? s.padStart(w) : s.padEnd(w));
+  const row = (label: string, b: number, a: number, r: number, decimals = 0, signed = false) => {
+    const fmt = (n: number) => `${signed && n > 0 ? "+" : ""}${n.toFixed(decimals)}`;
+    const delta = a - r;
+    const dStr = `${delta >= 0 ? "+" : ""}${delta.toFixed(decimals)}`;
+    return `${pad(label, 18)} ${pad(fmt(b), 10, true)} ${pad(fmt(a), 10, true)} ${pad(fmt(r), 10, true)} ${pad(dStr, 8, true)}`;
+  };
+  return [
+    `${pad("Metric", 18)} ${pad("Before", 10, true)} ${pad("Matched", 10, true)} ${pad("Reference", 10, true)} ${pad("Delta", 8, true)}`,
+    `${"-".repeat(18)} ${"-".repeat(10)} ${"-".repeat(10)} ${"-".repeat(10)} ${"-".repeat(8)}`,
+    row("Black floor (p05)", before.luma.p05, after.luma.p05, reference.luma.p05),
+    row("Shadows (p10)", before.luma.p10, after.luma.p10, reference.luma.p10),
+    row("Midtones (p50)", before.luma.p50, after.luma.p50, reference.luma.p50),
+    row("Brights (p90)", before.luma.p90, after.luma.p90, reference.luma.p90),
+    row("Highlights (p95)", before.luma.p95, after.luma.p95, reference.luma.p95),
+    row("Mean luma", before.luma.mean, after.luma.mean, reference.luma.mean, 1),
+    row("Warmth (R-B)", before.warmth, after.warmth, reference.warmth, 3, true),
+    row("Tint (G-M)", before.tint, after.tint, reference.tint, 3, true),
+    row("Chroma", before.chroma, after.chroma, reference.chroma, 3),
+  ].join("\n");
 }

@@ -40,6 +40,13 @@ export {
   type VoiceSheetLang,
 } from "./voicesheet.ts";
 export { extractLook, type ExtractLookOpts, type ExtractLookResult } from "./look.ts";
+export {
+  matchGrade,
+  measureImageTone,
+  type MatchGradeRequest,
+  type MatchGradeResult,
+  type SampleAt,
+} from "./grade.ts";
 export { designVoicePreviews, saveDesignedVoice, stripAudioTags, type DesignedVoicePreview } from "./voices.ts";
 export { computeAudioMarkers, wrapAudioAsBlackVideo } from "./audio.ts";
 export { sceneEventsForProject } from "./scenes.ts";
