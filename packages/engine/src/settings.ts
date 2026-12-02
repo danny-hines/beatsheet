@@ -108,10 +108,16 @@ function security(args: string[], input?: string): Promise<{ code: number; out: 
 /** Keys are opaque tokens; refuse anything that could break out of the quoted command below. */
 const SAFE_KEY = /^[\w\-.:+/=~]+$/;
 const SAFE_NAME = /^[a-z0-9-]+$/;
+/** Under Vitest, isolate secrets in memory so unit tests never touch or overwrite the person's real Keychain. */
+const testSecrets = process.env.VITEST ? new Map<string, string>() : undefined;
 
 export async function setSecret(name: string, value: string) {
   if (!SAFE_NAME.test(name)) throw new Error(`Bad key name "${name}"`);
   if (!SAFE_KEY.test(value)) throw new Error("That doesn't look like an API key (unexpected characters)");
+  if (testSecrets) {
+    testSecrets.set(name, value);
+    return;
+  }
   if (process.platform === "win32") {
     const r = await credentials(["set", name], value);
     if (r.code !== 0) throw new Error(`Couldn't save the key in Credential Manager: ${r.err}`);
@@ -124,6 +130,7 @@ export async function setSecret(name: string, value: string) {
 
 export async function getSecret(name: string): Promise<string | undefined> {
   if (!SAFE_NAME.test(name)) return undefined;
+  if (testSecrets) return testSecrets.get(name);
   if (process.platform === "win32") {
     const r = await credentials(["get", name]);
     return r.code === 0 ? r.out.trim() || undefined : undefined;
@@ -134,6 +141,10 @@ export async function getSecret(name: string): Promise<string | undefined> {
 
 export async function deleteSecret(name: string) {
   if (!SAFE_NAME.test(name)) return;
+  if (testSecrets) {
+    testSecrets.delete(name);
+    return;
+  }
   if (process.platform === "win32") {
     await credentials(["delete", name]);
     return;

@@ -2126,6 +2126,15 @@ describe("OpenRouter as a provider", () => {
         { type: "video_url", video_url: { url: "v" } },
       ],
     });
+    // Video-editing modes (restyle/relight/swap) on Seedance 2.5 via OpenRouter must send duration -1 and omit aspect_ratio.
+    expect(openrouterVideoInput("openrouter-seedance-2.5", "bytedance/seedance-2.5", { prompt: "x", quality: "rough", seconds: 5, aspect: "16:9", camera: { url: "v", blockout: false, kind: "restyle" } })).toMatchObject({
+      model: "bytedance/seedance-2.5",
+      duration: -1,
+      resolution: "480p",
+      generate_audio: true,
+      input_references: [{ type: "video_url", video_url: { url: "v" } }],
+    });
+    expect(openrouterVideoInput("openrouter-seedance-2.5", "bytedance/seedance-2.5", { prompt: "x", quality: "rough", seconds: 5, aspect: "16:9", camera: { url: "v", blockout: false, kind: "restyle" } })).not.toHaveProperty("aspect_ratio");
     expect(openrouterVideoInput("openrouter-gemini-omni", "google/gemini-omni-1.2-flash", { prompt: "x", quality: "final", seconds: 12, start: "u", end: "v", aspect: "4:5" })).toEqual({
       model: "google/gemini-omni-1.2-flash",
       prompt: "x",

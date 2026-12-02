@@ -198,17 +198,20 @@ export function openrouterVideoInput(shape: string, model: string, ask: FalAsk):
     case "openrouter-seedance-2.5-flash": {
       // Seedance 2.5 (480p rough / 1080p final) and 2.5 Flash (480p rough / 720p final): whole seconds, native sound,
       // references, optional reference video(s) for blockouts / voiceSheets / reangling, and optional reference audio.
+      // When editing an existing clip (restyle/relight/swap), ByteDance Seedance requires `duration: -1` and
+      // omitted `aspect_ratio` (so OpenRouter defaults ratio to `"adaptive"`) matching the edited source clip (4..30s).
       const vids = allVideoUrls(ask);
       const vidNotes = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n, total) => (total === 1 ? "The reference video" : `Video ${n}`));
       const videoRefs = vids.map((url) => ({ type: "video_url", video_url: { url } }));
       const allRefs = [...imgRefs, ...videoRefs, ...audioInputs];
+      const isEdit = ask.camera?.kind === "restyle" || ask.camera?.kind === "relight" || ask.camera?.kind === "swap";
       return {
         model,
         prompt: `${ask.prompt}${shown}${cameraLine(ask.camera, ask.videoRefs?.length ? "Video 1" : "The reference video")}${vidNotes}${audio}`,
-        duration: whole(ask.seconds),
+        duration: isEdit ? -1 : whole(ask.seconds),
         resolution: shape === "openrouter-seedance-2.5-flash" ? (final ? "720p" : "480p") : final ? "1080p" : "480p",
         generate_audio: true,
-        ...shaped,
+        ...(isEdit ? {} : shaped),
         ...(ask.seed !== undefined ? { seed: ask.seed } : {}),
         ...(frames ? { frame_images: frames } : allRefs.length ? { input_references: allRefs } : {}),
       };
