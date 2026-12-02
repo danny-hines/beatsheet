@@ -441,87 +441,9 @@ export const Music = z.object({
 });
 export type Music = z.infer<typeof Music>;
 
-/** The sounds that come with beatsheet (synthesized for it at 48 kHz stereo, free to use). */
-export const SFX_SOUNDS = [
-  "whoosh",
-  "whoosh-short",
-  "swish",
-  "pop",
-  "pop-high",
-  "pop-low",
-  "tick",
-  "click",
-  "typing",
-  "impact",
-  "boom",
-  "riser",
-  "shimmer",
-  "glitch",
-  "shutter",
-  "success",
-  "ding",
-  "sub-hit",
-  "ui-pop-soft",
-  "marimba-click",
-  "suction",
-  "air-bed",
-  "pad-warm",
-] as const;
-export type SfxSoundName = (typeof SFX_SOUNDS)[number];
-/** How long each built-in sound lasts, in seconds (packages/engine/sfx; make_sfx.py makes them). */
-export const SFX_SECONDS: Record<SfxSoundName, number> = {
-  whoosh: 0.7,
-  "whoosh-short": 0.32,
-  swish: 0.22,
-  pop: 0.12,
-  "pop-high": 0.09,
-  "pop-low": 0.16,
-  tick: 0.035,
-  click: 0.06,
-  typing: 1.1,
-  impact: 0.7,
-  boom: 1.4,
-  riser: 1.6,
-  shimmer: 1.3,
-  glitch: 0.35,
-  shutter: 0.185,
-  success: 0.95,
-  ding: 1.1,
-  "sub-hit": 0.55,
-  "ui-pop-soft": 0.11,
-  "marimba-click": 0.14,
-  suction: 0.24,
-  "air-bed": 4.0,
-  "pad-warm": 4.0,
-};
-/** Precomputed 10ms envelope alignment markers (onset > 8%, peak argmax, tail > 5%) for built-in sounds, in seconds. */
-export const SFX_MARKERS: Record<SfxSoundName, { onset: number; peak: number; tailEnd: number }> = {
-  whoosh: { onset: 0.1173, peak: 0.3936, tailEnd: 0.64 },
-  "whoosh-short": { onset: 0.0485, peak: 0.1545, tailEnd: 0.2962 },
-  swish: { onset: 0.0235, peak: 0.0877, tailEnd: 0.1951 },
-  pop: { onset: 0, peak: 0.0066, tailEnd: 0.0736 },
-  "pop-high": { onset: 0, peak: 0.007, tailEnd: 0.0592 },
-  "pop-low": { onset: 0, peak: 0.0075, tailEnd: 0.0932 },
-  tick: { onset: 0, peak: 0.0053, tailEnd: 0.0228 },
-  click: { onset: 0, peak: 0.005, tailEnd: 0.0445 },
-  typing: { onset: 0.011, peak: 0.4636, tailEnd: 0.9782 },
-  impact: { onset: 0, peak: 0.0066, tailEnd: 0.4465 },
-  boom: { onset: 0, peak: 0.0157, tailEnd: 1.0582 },
-  riser: { onset: 0.5504, peak: 1.583, tailEnd: 1.6 },
-  shimmer: { onset: 0, peak: 0.0287, tailEnd: 0.8758 },
-  glitch: { onset: 0, peak: 0.0089, tailEnd: 0.3191 },
-  shutter: { onset: 0, peak: 0.005, tailEnd: 0.1046 },
-  success: { onset: 0, peak: 0.0079, tailEnd: 0.4753 },
-  ding: { onset: 0, peak: 0.008, tailEnd: 0.7025 },
-  "sub-hit": { onset: 0, peak: 0.0116, tailEnd: 0.3699 },
-  "ui-pop-soft": { onset: 0, peak: 0.0082, tailEnd: 0.0638 },
-  "marimba-click": { onset: 0, peak: 0.0067, tailEnd: 0.0736 },
-  suction: { onset: 0.0643, peak: 0.2128, tailEnd: 0.24 },
-  "air-bed": { onset: 0, peak: 3.4163, tailEnd: 4.0 },
-  "pad-warm": { onset: 0, peak: 0.4412, tailEnd: 4.0 },
-};
+export { SFX_MARKERS, SFX_SECONDS, SFX_SOUNDS, type SfxSoundName } from "./sfx.ts";
 
-export const SFX_ALIGN = ["start", "peak", "end"] as const;
+export const SFX_ALIGN = ["start", "peak", "end", "sync"] as const;
 export type SfxAlign = (typeof SFX_ALIGN)[number];
 
 /** One breakpoint in a bed cue's volume automation envelope (in dB relative to the cue's gain). */
@@ -538,10 +460,10 @@ export type SfxEnvPoint = z.infer<typeof SfxEnvPoint>;
  */
 export const SfxCue = z.object({
   id: z.string(),
-  sound: z.string().describe("A built-in sound (whoosh, whoosh-short, swish, pop, pop-high, pop-low, tick, click, typing, impact, boom, riser, shimmer, glitch, shutter, success, ding, sub-hit, ui-pop-soft, marimba-click, suction, air-bed, pad-warm) or an asset id"),
+  sound: z.string().describe("A built-in sound id from search_sfx (327 studio CC0 sounds & ambient beds, plus legacy aliases like whoosh, impact, boom, pop, click, riser) or an asset id"),
   at: Anchor,
   gain: z.number().optional().describe("Default 0.5"),
-  align: z.enum(SFX_ALIGN).optional().describe('Which envelope point lands on `at`: "start" (default, sample 0 / onset), "peak" (argmax energy, ideal for whooshes/hits), or "end" (tail end, ideal for risers)'),
+  align: z.enum(SFX_ALIGN).optional().describe('Which point lands on `at`: "start" (onset), "peak" (argmax energy), "end" (tail end, ideal for risers), or "sync" (curated sync point for built-in sounds — the hit, move peak, or first event)'),
   pitch: z.number().min(0.25).max(4).optional().describe("Playback pitch/rate multiplier (e.g. 0.90 -> 1.30 for rising card-flip clicks)"),
   pan: z.number().min(-1).max(1).optional().describe("Stereo pan (-1 left .. 0 center .. +1 right)"),
   lp: z.number().positive().optional().describe("Optional low-pass filter cutoff in Hz (e.g. 1800 to soften harsh highs)"),
@@ -625,6 +547,14 @@ export const VideoRef = z.discriminatedUnion("kind", [
     kind: z.literal("prop-scale"),
     cast: z.string().describe("Prop cast id whose scale reference video (`scaleVideo`) is attached"),
     asset: z.string().describe("Asset id of the prop scale reference clip"),
+    from: z.number().min(0).optional(),
+    to: z.number().min(0).optional(),
+    label: z.string().optional(),
+  }),
+  z.object({
+    kind: z.literal("set-tour"),
+    cast: z.string().describe("Set cast id (or id/variant) whose walkthrough video reference (`tour`) is attached"),
+    asset: z.string().describe("Asset id of the empty-set walkthrough video clip"),
     from: z.number().min(0).optional(),
     to: z.number().min(0).optional(),
     label: z.string().optional(),
@@ -1211,11 +1141,137 @@ export const HEADLESS_CUT_MODES = ["hollow-collar", "neck-cut"] as const;
 export const HeadlessCutMode = z.enum(HEADLESS_CUT_MODES);
 export type HeadlessCutMode = z.infer<typeof HeadlessCutMode>;
 
+/** Compass direction a set camera view faces (in 3D stage space: north = -Z, east = +X, south = +Z, west = -X). */
+export const SET_FACINGS = [
+  "north",
+  "north-east",
+  "east",
+  "south-east",
+  "south",
+  "south-west",
+  "west",
+  "north-west",
+  "overhead",
+  "custom",
+] as const;
+export const SetFacing = z.enum(SET_FACINGS);
+export type SetFacing = z.infer<typeof SetFacing>;
+
+/** Where the dominant key light sits relative to the camera for a given set view. */
+export const SET_LIGHT_SIDES = ["left", "right", "front", "back", "overhead", "even"] as const;
+export const SetLightSide = z.enum(SET_LIGHT_SIDES);
+export type SetLightSide = z.infer<typeof SetLightSide>;
+
+/** Perimeter walls of a parametric 3D room stage. */
+export const SET_WALL_SIDES = ["north", "east", "south", "west"] as const;
+export const SetWallSide = z.enum(SET_WALL_SIDES);
+export type SetWallSide = z.infer<typeof SetWallSide>;
+
+/** How a set variant (`@office/night` vs `@office/modern`) derives from the base set: pixel-locked relighting vs full architectural-shell era/decor redress. */
+export const SET_VARIANT_MODES = ["relight", "redress"] as const;
+export const SetVariantMode = z.enum(SET_VARIANT_MODES);
+export type SetVariantMode = z.infer<typeof SetVariantMode>;
+
+/** Invariant architectural materials, per-wall landmarks, and primary light motivation for a set (`kind: "place"`). */
+export const SetSpatial = z.object({
+  surfaces: z.string().optional().describe("Architectural materials & palette shared across every angle (floor, walls, ceiling, trim)"),
+  zones: z
+    .object({
+      north: z.string().optional(),
+      east: z.string().optional(),
+      south: z.string().optional(),
+      west: z.string().optional(),
+      center: z.string().optional(),
+    })
+    .optional()
+    .describe("What sits on each wall or area so opposite and adjacent angles never contradict each other"),
+  light: z.string().optional().describe("Primary light sources and direction, e.g. 'afternoon sun from north window; warm brass desk lamp'"),
+});
+export type SetSpatial = z.infer<typeof SetSpatial>;
+
+/** An opening (window, door, archway) cut cleanly into one of the four perimeter walls of a 3D set stage. */
+export const SetStageOpening = z.object({
+  id: z.string(),
+  kind: z.enum(["window", "door", "arch"]),
+  wall: SetWallSide,
+  at: z.number().describe("Position along the wall from room center in metres (+X on north/south walls, +Z on east/west walls)"),
+  width: z.number().positive(),
+  height: z.number().positive(),
+  sill: z.number().min(0).optional().describe("Height from floor to bottom of opening in metres (0 for doors, ~0.85 for windows)"),
+  label: z.string().optional(),
+});
+export type SetStageOpening = z.infer<typeof SetStageOpening>;
+
+export const SET_STAGE_ITEM_KINDS = ["desk", "table", "chair", "sofa", "shelf", "bed", "cabinet", "screen", "lamp", "plant", "rug", "wall", "prop"] as const;
+export const SetStageItemKind = z.enum(SET_STAGE_ITEM_KINDS);
+export type SetStageItemKind = z.infer<typeof SetStageItemKind>;
+
+/** A coarse 3D furniture or architectural block inside a set stage (desk, chair, bookshelf, monitor, lamp, rug…). */
+export const SetStageItem = z.object({
+  id: z.string(),
+  label: z.string(),
+  kind: SetStageItemKind.optional(),
+  x: z.number().describe("Center X position on floor in metres (+X = east)"),
+  z: z.number().describe("Center Z position on floor in metres (-Z = north, +Z = south)"),
+  y: z.number().min(0).optional().describe("Bottom elevation off floor in metres (default 0; e.g. 0.75 for a monitor on a desk)"),
+  w: z.number().positive().describe("Width along local X in metres"),
+  h: z.number().positive().describe("Height along Y in metres"),
+  d: z.number().positive().describe("Depth along local Z in metres"),
+  rot: z.number().optional().describe("Yaw rotation around vertical Y axis in degrees"),
+});
+export type SetStageItem = z.infer<typeof SetStageItem>;
+
+/** Primary light marker inside a 3D set stage used to light clay renders and auto-compute camera-relative lightSide. */
+export const SetStageLight = z.object({
+  id: z.string(),
+  label: z.string().optional(),
+  kind: z.enum(["window", "lamp", "overhead", "practical"]),
+  pos: z.tuple([z.number(), z.number(), z.number()]).describe("Light position [x, y, z] in metres"),
+  intensity: z.number().positive().optional().describe("Relative weight (default 1); strongest light sets camera-relative lightSide"),
+});
+export type SetStageLight = z.infer<typeof SetStageLight>;
+
+/** Lightweight parametric 3D room geometry used for clay-guide rendering and automatic kit:Previs shot blockouts. */
+export const SetStage = z.object({
+  preset: z.string().optional().describe("Template id this stage started from, e.g. home-office, living-room, kitchen"),
+  width: z.number().positive().describe("Interior width west-to-east (X) in metres"),
+  depth: z.number().positive().describe("Interior depth north-to-south (Z) in metres"),
+  height: z.number().positive().describe("Ceiling height (Y) in metres"),
+  openTop: z.boolean().optional().describe("Omit ceiling slab for overhead/cutaway camera views (default true)"),
+  openings: z.array(SetStageOpening).default([]),
+  items: z.array(SetStageItem).default([]),
+  lights: z.array(SetStageLight).optional(),
+});
+export type SetStage = z.infer<typeof SetStage>;
+
+/** A 3D camera pin inside a set's parametric stage. */
+export const SetCamera = z.object({
+  pos: z.tuple([z.number(), z.number(), z.number()]).describe("Camera position [x, y, z] in metres (room center floor = [0,0,0], -Z north, +X east)"),
+  target: z.tuple([z.number(), z.number(), z.number()]).describe("Camera look-at point [x, y, z] in metres"),
+  lens: z.number().min(12).max(200).optional().describe("35mm-equivalent focal length in mm (default 35)"),
+});
+export type SetCamera = z.infer<typeof SetCamera>;
+
+/** One named camera angle of a set (`@office:desk-reverse`), with its chosen plate, takes, facing, lightSide and optional 3D clay guide. */
+export const SetView = z.object({
+  id: z.string().describe("Short lowercase angle id used after a colon: @office:desk-reverse"),
+  label: z.string().describe("Human-readable angle name, e.g. 'Reverse from desk toward door'"),
+  anchor: z.boolean().optional().describe("True for the hero/master establishing angle that other views anchor onto"),
+  about: z.string().optional().describe("Framing, foreground/background landmarks and composition notes for this angle"),
+  facing: SetFacing.optional().describe("Compass direction this camera faces"),
+  lightSide: SetLightSide.optional().describe("Where the primary key light sits relative to this camera (auto-computed when omitted)"),
+  camera: SetCamera.optional().describe("Optional 3D camera pin inside this set's stage"),
+  guide: z.string().optional().describe("Optional asset id of a rendered 3D clay/layout guide for this angle"),
+  asset: z.string().optional().describe("Chosen image asset id for this angle"),
+  takes: z.array(z.string()).optional().describe("Other generated or imported takes for this angle to choose between"),
+});
+export type SetView = z.infer<typeof SetView>;
+
 /**
- * How a character's (or shared wardrobe's) look is settled, step by step: raw face photos, a chosen portrait, an
+ * How a character's (or shared wardrobe's, or multi-angle set's) look is settled, step by step: raw face photos, a chosen portrait, an
  * optional 360° 6-panel bare face turnaround, wardrobe references + a headless (or ghost-mannequin) outfit turnaround
  * (or a link to a reusable `wardrobe` cast entry), an optional speaking two-panel video character reference (`voiceSheet`),
- * plus legacy combined sheets for backwards compatibility.
+ * multi-angle set views (`views`, `cutaway`, `tour`), plus legacy combined sheets for backwards compatibility.
  * beatsheet packages these canonical ingredients procedurally to match each target model.
  */
 const LookSteps = {
@@ -1254,6 +1310,20 @@ const LookSteps = {
     .optional()
     .describe("Chosen two-panel Seedance 2.5 speaking video character reference locking face in motion, outfit, voice timbre and emotional acting range"),
   voiceSheets: z.array(z.string()).optional().describe("Other speaking video character references made for this look"),
+  cutaway: z
+    .string()
+    .optional()
+    .describe("For a set: chosen isometric open-top dollhouse cutaway / floorplan layout reference anchoring spatial continuity"),
+  cutaways: z.array(z.string()).optional().describe("For a set: other dollhouse cutaway / floorplan takes"),
+  views: z
+    .array(SetView)
+    .optional()
+    .describe("For a set: named camera angles (@set:angle), each with its chosen plate, takes, facing, lightSide and optional 3D camera pin / clay guide"),
+  tour: z
+    .string()
+    .optional()
+    .describe("For a set: chosen empty-set walkthrough video reference clip for continuous 3D spatial grounding"),
+  tours: z.array(z.string()).optional().describe("For a set: other empty-set walkthrough video takes"),
   sheet: z.string().optional().describe("Legacy or manual combined character sheet (face + front/back body in one image); used when separate face and outfit sheets aren't set"),
   sheets: z.array(z.string()).optional().describe("The other combined sheets made for this look"),
 };
@@ -1311,6 +1381,9 @@ export const CastMember = z.object({
           .string()
           .optional()
           .describe("For a character variant: what changes on the face or hair in this look (e.g. stage blood on brow and cheek, bruised eye, wet hair) — used for this variant's portrait and 360° face sheet without pulling in wardrobe text"),
+        setMode: SetVariantMode
+          .optional()
+          .describe('For a set variant: "relight" (default — keep walls, furniture & objects pixel-locked, change only lighting/time of day) or "redress" (keep only the room shell & camera geometry while replacing furniture, era, decor & lighting)'),
         images: z.array(z.string()).optional().describe("The pictures models are given for this look, in order; with none, the plain one's"),
         kept: z.array(z.string()).optional(),
         ...LookSteps,
@@ -1327,6 +1400,8 @@ export const CastMember = z.object({
   realSize: z.string().optional().describe("For a prop: exact size in cm and body-part scale comparison, e.g. '60cm, reaching from hand to elbow'"),
   scaleVideo: z.string().optional().describe("For a prop: chosen two-panel prop scale reference video clip"),
   scaleVideos: z.array(z.string()).optional().describe("For a prop: other prop scale reference videos made for this prop"),
+  spatial: SetSpatial.optional().describe("For a set: invariant surfaces, per-wall/zone landmarks and primary light motivation shared across every angle"),
+  stage: SetStage.optional().describe("For a set: optional parametric 3D room stage (walls, openings, furniture blocks, light markers) for exact clay-guide rendering and automatic kit:Previs blockouts"),
   style: z.string().optional().describe("For one drawn unlike the rest (a cartoon cat in a photographed street): the id of a style in the cast. Default the look's"),
   library: CastLibraryLink.optional().describe("Shared workspace library entry this copy was imported from or saved to, for optional push/pull sync"),
 });

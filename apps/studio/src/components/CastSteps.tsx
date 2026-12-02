@@ -15,7 +15,7 @@ import { PopMenu, TextField } from "./ui";
 import { Viewer } from "./Viewer";
 import { Icon } from "./Icon";
 
-export type CastPhotoRole = "faces" | "wardrobe" | "images";
+export type CastPhotoRole = "faces" | "wardrobe" | "images" | "cutaway" | "view" | "view-guide";
 
 const IMAGE_FILE_RE = /\.(jpe?g|png|webp|heic|heif)$/i;
 
@@ -33,7 +33,7 @@ function fileToBase64(file: File): Promise<string> {
 export async function uploadCastPhotos(
   projectId: string,
   memberId: string,
-  opts: { paths?: string[]; files?: File[]; look?: string; role: CastPhotoRole },
+  opts: { paths?: string[]; files?: File[]; look?: string; role: CastPhotoRole; view?: string },
 ): Promise<{ assets?: string[]; error?: string }> {
   let paths = opts.paths?.filter(Boolean);
   let filesPayload: { name: string; data: string }[] | undefined;
@@ -54,6 +54,7 @@ export async function uploadCastPhotos(
     body: JSON.stringify({
       ...(paths?.length ? { paths } : { files: filesPayload }),
       ...(opts.look ? { look: opts.look } : {}),
+      ...(opts.view ? { view: opts.view } : {}),
       role: opts.role,
     }),
   }).catch(() => undefined);
@@ -75,6 +76,7 @@ export function AddPhotoTile({
   memberId,
   variantId,
   role,
+  view,
   existing,
   onPickAsset,
   label = "Add photo",
@@ -84,6 +86,7 @@ export function AddPhotoTile({
   memberId: string;
   variantId?: string;
   role: CastPhotoRole;
+  view?: string;
   existing: string[];
   onPickAsset: (assetId: string) => void;
   label?: string;
@@ -133,14 +136,14 @@ export function AddPhotoTile({
       const paths = await desktop.pickImages();
       if (!paths?.length) return;
       setBusy(true);
-      const r = await uploadCastPhotos(projectId, memberId, { paths, look: variantId, role });
+      const r = await uploadCastPhotos(projectId, memberId, { paths, look: variantId, role, ...(view ? { view } : {}) });
       setBusy(false);
       if (r.error) setErr(r.error);
     } else if (desktop?.pickFootage) {
       const paths = await desktop.pickFootage("files");
       if (!paths?.length) return;
       setBusy(true);
-      const r = await uploadCastPhotos(projectId, memberId, { paths, look: variantId, role });
+      const r = await uploadCastPhotos(projectId, memberId, { paths, look: variantId, role, ...(view ? { view } : {}) });
       setBusy(false);
       if (r.error) setErr(r.error);
     } else {
@@ -154,7 +157,7 @@ export function AddPhotoTile({
     if (!files.length) return;
     setErr("");
     setBusy(true);
-    const r = await uploadCastPhotos(projectId, memberId, { files, look: variantId, role });
+    const r = await uploadCastPhotos(projectId, memberId, { files, look: variantId, role, ...(view ? { view } : {}) });
     setBusy(false);
     if (r.error) setErr(r.error);
   };

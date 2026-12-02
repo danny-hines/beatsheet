@@ -115,6 +115,8 @@ export type State = {
   settingsPane?: string;
   /** The workspace Shared Library & cross-project import modal. */
   libraryOpen: boolean;
+  /** The Sound effects browser & audition modal. */
+  soundsOpen: boolean;
   /** Initial tab for the Shared Library modal ("shared" or "projects"). */
   libraryTab?: "shared" | "projects";
   /** Version hash of workspace library.json, bumped on SSE "library" events and local library writes. */
@@ -161,6 +163,7 @@ let state: State = {
   settingsLoaded: false,
   settingsOpen: false,
   libraryOpen: false,
+  soundsOpen: false,
   libraryVersion: "init",
   libraryCount: 0,
   agentDrafts: {},
@@ -403,6 +406,9 @@ export const actions = {
   },
   setLibraryOpen(open: boolean, tab?: "shared" | "projects") {
     setState({ libraryOpen: open, libraryTab: open ? tab : undefined });
+  },
+  setSoundsOpen(open: boolean) {
+    setState({ soundsOpen: open });
   },
   async loadLibraryCount() {
     const res = await fetch("/api/library").catch(() => undefined);

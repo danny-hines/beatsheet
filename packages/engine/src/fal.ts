@@ -113,7 +113,7 @@ export type FalAudioRef = { url: string; role?: AudioRefRole; label?: string };
 /** An additional multimodal reference video sent alongside any primary `camera` guide (speaking character voiceSheet, prop scale clip, voice MP4, extension tail). */
 export type FalVideoRef = {
   url: string;
-  role: "cast-video" | "prop-scale" | "extend" | "voice-video" | "reangle" | "reference";
+  role: "cast-video" | "prop-scale" | "set-tour" | "extend" | "voice-video" | "reangle" | "reference";
   label?: string;
 };
 
@@ -197,6 +197,8 @@ export const videoRefLines = (refs: FalAsk["videoRefs"], startIndex: number, nam
       return `${tag}${who} is a speaking video character reference: match the character's face in motion, outfit, voice timbre and emotional performance identically; never reproduce its split-panel layout, gray backdrop or pangram words.`;
     if (v.role === "prop-scale")
       return `${tag}${who} is a prop scale reference: keep this exact item design and real-world size relative to the character's hands and body; never reproduce its gray backdrop or panel layout.`;
+    if (v.role === "set-tour")
+      return `${tag}${who} is an empty-set walkthrough reference video: match this room's exact 3D spatial layout, walls, openings, furniture placement, materials and lighting across camera angles.`;
     if (v.role === "voice-video")
       return `${tag}${who} is strictly an audio voice reference on a black frame: match its speaker's voice timbre, accent and cadence when speaking, and ignore its black picture completely.`;
     if (v.role === "extend")

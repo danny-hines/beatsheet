@@ -7,6 +7,7 @@ import { refreshVoices, useVoices, voiceLabel, VoicesSection } from "./Voices";
 import { MakeSection, ProvidersSetup, useMakeSummary } from "./MakeSettings";
 import { TranscribeSection, useTranscribeSummary } from "./TranscribeSettings";
 import { RestoreSection, useRestoreSummary } from "./RestoreSettings";
+import { SoundSection, useSoundSummary } from "./SoundSettings";
 import { Icon, type IconName } from "./Icon";
 
 type SetupInfo = NonNullable<State["setup"]>;
@@ -25,6 +26,7 @@ const ABOUT = {
   services: WINDOWS ? "Each key you add gives the agent more to work with. Keys are checked, then kept in Windows Credential Manager." : "Each key you add gives the agent more to work with. Keys are checked, then kept in your Keychain.",
   providers: "For shots that are made rather than filmed. Connect whichever services you use; cutting your own footage needs none.",
   voices: "Who reads narration when a cut has a voiceover. Listen to any voice, and choose the one new narration uses.",
+  sounds: "Built-in studio sound effects and your own local SFX folders, ready for you and your agent to search, audition, and drop into cuts.",
   abilities: "Everything the agent can do with what's set up now.",
   make: "The services that make your stills and video, your local hardware, and what making may spend.",
   transcribe: "Turning what's said in a clip into words with their times: on this computer, or a service with your key.",
@@ -117,6 +119,7 @@ const PANES = [
   { id: "agent", label: "Agent", icon: "talk" },
   { id: "mac", label: "People and cut-outs", icon: "person" },
   { id: "voices", label: "Voices", icon: "mic" },
+  { id: "sounds", label: "Sounds", icon: "music" },
   { id: "services", label: "Media services", icon: "service" },
   { id: "make", label: "Making", icon: "picture" },
   { id: "transcribe", label: "Transcription", icon: "words" },
@@ -135,6 +138,7 @@ export function SettingsDialog() {
   const asked = useStore((s) => s.settingsPane);
   const [pane, setPane] = useState<Pane>(() => (PANES.some((p) => p.id === asked) ? (asked as Pane) : "agent"));
   const voices = useVoices();
+  const soundSummary = useSoundSummary();
   const makeSummary = useMakeSummary();
   const transcribeSummary = useTranscribeSummary();
   const restoreSummary = useRestoreSummary();
@@ -152,6 +156,7 @@ export function SettingsDialog() {
     agent: (chosen && AGENT_NAMES[chosen.id]) ?? "None yet",
     mac: setup.sam?.state === "ready" ? `${samName(setup.sam)} installed` : setup.sam?.state === "installing" ? `Installing ${samName(setup.sam)}…` : setup.vision?.ok ? (WINDOWS ? "Faces and people" : "Apple Vision") : "",
     voices: voiceLabel(voices, voices?.default ?? voices?.fallback),
+    sounds: soundSummary,
     services: added ? `${added} added` : "None added",
     make: makeSummary,
     transcribe: transcribeSummary,
@@ -191,6 +196,8 @@ export function SettingsDialog() {
               <LocalSection setup={setup} />
             ) : pane === "voices" ? (
               <VoicesSection onAddKey={() => setPane("services")} />
+            ) : pane === "sounds" ? (
+              <SoundSection />
             ) : pane === "services" ? (
               <ServicesSection services={setup.services} />
             ) : pane === "make" ? (

@@ -85,13 +85,14 @@ describe("Wave 1 & 2 engine features", () => {
   });
 
   it("measures accurate envelope markers on the 48kHz stereo SFX kit and wraps audio as a whole-second black MP4", async () => {
-    const whoosh = join(soundsMod.SFX_DIR, "whoosh.wav");
+    const whoosh = soundsMod.builtinSfxFile("whoosh")!;
+    expect(whoosh).toBeTruthy();
     const info = await probeMod.probe(whoosh);
     expect(info.kind).toBe("audio");
 
     const markers = await audio.computeAudioMarkers(whoosh);
     expect(markers).toBeDefined();
-    expect(markers!.peak).toBeGreaterThan(0.2);
+    expect(markers!.peak).toBeGreaterThan(0.15);
     expect(markers!.peak).toBeLessThan(0.6);
     expect(Math.abs(markers!.peak - SFX_MARKERS.whoosh.peak)).toBeLessThan(0.05);
     expect(SFX_SOUNDS).toContain("sub-hit");

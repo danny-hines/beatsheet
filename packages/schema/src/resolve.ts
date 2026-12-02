@@ -4,7 +4,8 @@
  * Problems never throw. Each one becomes a diagnostic and the affected item gets NaN times, so the studio can draw
  * everything that does resolve and flag what doesn't.
  */
-import { SFX_MARKERS, type Anchor, type Asset, type Line, type MusicCue, type Project, type SfxAlign, type SfxSoundName, type Shot } from "./types.ts";
+import { builtinSfxEntry, SFX_MARKERS } from "./sfx.ts";
+import type { Anchor, Asset, Line, MusicCue, Project, SfxAlign, SfxSoundName, Shot } from "./types.ts";
 
 export type Diagnostic = { where: string; message: string };
 export type ResolvedWord = { w: string; s: number; e: number };
@@ -391,15 +392,18 @@ export function resolveTimeline(project: Project, formatId?: string, opts?: Reso
     const targetT = attempt(`sound ${c.id}`, () => anchor(c.at));
     const pitch = c.pitch ?? 1;
     const markers = assets.get(c.sound)?.audioMarkers ?? SFX_MARKERS[c.sound as SfxSoundName];
+    const builtin = assets.has(c.sound) ? undefined : builtinSfxEntry(c.sound);
     const align = c.align;
     const shiftRaw =
-      align === "peak"
-        ? (markers?.peak ?? 0)
-        : align === "end"
-          ? (markers?.tailEnd ?? assets.get(c.sound)?.duration ?? 0)
-          : align === "start"
-            ? (markers?.onset ?? 0)
-            : 0;
+      align === "sync"
+        ? (builtin?.syncAt ?? markers?.peak ?? 0)
+        : align === "peak"
+          ? (markers?.peak ?? 0)
+          : align === "end"
+            ? (markers?.tailEnd ?? assets.get(c.sound)?.duration ?? 0)
+            : align === "start"
+              ? (markers?.onset ?? 0)
+              : 0;
     const shift = shiftRaw / pitch;
     const rawStart = Number.isFinite(targetT) ? targetT - shift : targetT;
     const trimStart = Number.isFinite(rawStart) && rawStart < 0 ? Math.round(-rawStart * 10000) / 10000 : undefined;

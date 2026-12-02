@@ -50,7 +50,7 @@ For each pick (the first goes in the existing cut; each further pick gets `creat
 
      Write the hook and the end card as the project's own scenes (`write_scene`); the kit (`kit:Words`, `kit:Stat`, `kit:Split`, `kit:Grid`) is fine for the quick ones. Keep type short and big, and land it on a beat.
    - **Movement**: no picture sits still. Give photos `content.motion` (a push in, a drift), and cut sooner where nothing happens.
-   - **Sound**: `/sfx` cues on the big moments (a `whoosh` into the drop, `impact` on the hit, `tick` on fast cuts, `shutter` on a photo). The built-in sounds are free; `list_kit` lists them.
+   - **Sound**: `/sfx` cues on the big moments (call `search_sfx` to browse the 327 built-in CC0 studio sounds & ambient beds plus any local SFX folders — e.g. `whoosh-fast-hard` into the drop, `cinematic-drum-big` on the hit, `mechanical-shutter-heavy` on a photo; use `align: "sync"` or `"peak"`). Built-in and local folder sounds are free; `import_sfx` brings local files into the project.
    - **New material**: when a shot needs a file the footage doesn't have (a slowed or reversed clip, a still), make it in `projects/<id>/made/` (never in a footage folder) and register it with `add_asset`, saying how it was made (`source`, and `provider`, `model` and `prompt`). Then use it like any other clip. A picture or clip nobody shot (the missing establishing shot, a sky for the title) comes from `generate` on a placeholder shot: see the `make` skill.
    Address shots by id in patches: `/shots/id=s07/start`. Keep timing as anchors (beats, bars, sections, moments).
 4. **A touch of polish** (when it suits the brief; not every cut needs it). `find_subjects` on the clips you're using, then:

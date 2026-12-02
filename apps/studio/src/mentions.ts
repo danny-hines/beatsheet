@@ -3,34 +3,36 @@
  * caret, builds rich candidate rows (including character looks/variants and decoupled outfit thumbnails), ranks matches
  * so a character's looks stay grouped right underneath it, and applies clean text replacement.
  */
-import { characterIngredients, picturesGiven, type CastMember } from "@beatsheet/schema";
+import { characterIngredients, picturesGiven, resolveSetViews, type CastMember } from "@beatsheet/schema";
 
 export type ActiveMention = {
   /** Index of the leading `@` character in `text`. */
   start: number;
-  /** End index of the full `@id` or `@id/variant` token (including any tail past the caret). */
+  /** End index of the full `@id`, `@id/variant`, or `@id:view` token (including any tail past the caret). */
   end: number;
-  /** Text typed after `@` up to the caret (e.g. "", "gal", "galileo/", "galileo/bl"). */
+  /** Text typed after `@` up to the caret (e.g. "", "gal", "galileo/", "office:desk"). */
   query: string;
 };
 
 export type MentionItem = {
-  /** Full mention id without leading `@`, e.g. "galileo" or "galileo/bloodied". */
+  /** Full mention id without leading `@`, e.g. "galileo", "galileo/bloodied", "office:desk-reverse", or "office/night:desk-reverse". */
   id: string;
   /** Parent cast member id, e.g. "galileo". */
   memberId: string;
   /** Variant id when this row is a look/variant, e.g. "bloodied". */
   variantId?: string;
+  /** Set view id when this row is a named angle of a set, e.g. "desk-reverse". */
+  viewId?: string;
   kind: CastMember["kind"];
-  /** Primary display label (the member's name, or the variant id for a look). */
+  /** Primary display label (the member's name, variant id, or angle label). */
   name: string;
-  /** Parent member's display name for variant rows. */
+  /** Parent member's display name for variant / angle rows. */
   parentName?: string;
-  /** Short description (wardrobe / visual summary). */
+  /** Short description (wardrobe / visual / framing summary). */
   detail?: string;
-  /** Short badge shown on the right ("Plain", "Look", "Character", "Wardrobe", "Set", "Prop", "Style"). */
+  /** Short badge shown on the right ("Plain", "Look", "Angle", "Character", "Wardrobe", "Set", "Prop", "Style"). */
   badge: string;
-  /** Primary thumbnail asset id (portrait / face sheet / image). */
+  /** Primary thumbnail asset id (portrait / face sheet / image / view plate). */
   thumb?: string;
   /** Secondary outfit thumbnail asset id for characters with decoupled face + outfit sheets. */
   outfitThumb?: string;
@@ -45,8 +47,8 @@ const KIND_BADGE: Record<CastMember["kind"], string> = {
   style: "Style",
 };
 
-const BEFORE_MENTION = /(?:^|[\s([{"'“‘,:;])@([a-z0-9-]*(?:\/[a-z0-9-]*)?)$/i;
-const MENTION_ALL = /@([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?/g;
+const BEFORE_MENTION = /(?:^|[\s([{"'“‘,:;])@([a-z0-9-]*(?:\/[a-z0-9-]*)?(?::[a-z0-9-]*)?)$/i;
+const MENTION_ALL = /@([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?(?::([a-z0-9][a-z0-9-]*))?/g;
 
 /**
  * Finds the active `@...` mention surrounding `caret`, if any. Requires `@` to start the string or follow whitespace
@@ -60,7 +62,11 @@ export function activeMention(text: string, caret: number): ActiveMention | unde
   const query = m[1] ?? "";
   const start = pos - query.length - 1;
   const after = text.slice(pos);
-  const tailMatch = query.includes("/") ? after.match(/^[a-z0-9-]*/i) : after.match(/^[a-z0-9-]*(?:\/[a-z0-9-]*)?/i);
+  const tailMatch = query.includes(":")
+    ? after.match(/^[a-z0-9-]*/i)
+    : query.includes("/")
+      ? after.match(/^[a-z0-9-]*(?::[a-z0-9-]*)?/i)
+      : after.match(/^[a-z0-9-]*(?:\/[a-z0-9-]*)?(?::[a-z0-9-]*)?/i);
   const tail = tailMatch?.[0] ?? "";
   return { start, end: pos + tail.length, query };
 }
@@ -73,6 +79,9 @@ const hasContent = (m: CastMember): boolean =>
     m.portrait ||
     m.faceSheet ||
     m.outfitSheet ||
+    m.cutaway ||
+    m.views?.length ||
+    m.stage ||
     m.sheet ||
     m.outfit ||
     m.images?.length ||
@@ -117,7 +126,7 @@ export function castMentionItems(cast: CastMember[] | undefined, opts?: { includ
       });
     } else {
       const pics = picturesGiven({ member: m }, cast);
-      const thumb = pics[0] ?? m.wardrobe?.[0] ?? m.seen?.[0]?.asset;
+      const thumb = pics[0] ?? m.cutaway ?? m.wardrobe?.[0] ?? m.seen?.[0]?.asset;
       const detail = (m.about || m.wears)?.trim() || undefined;
       items.push({
         id: m.id,
@@ -128,6 +137,21 @@ export function castMentionItems(cast: CastMember[] | undefined, opts?: { includ
         badge: hasVariants && m.kind === "wardrobe" ? "Clean" : KIND_BADGE[m.kind],
         ...(thumb ? { thumb } : {}),
       });
+      if (m.kind === "place") {
+        for (const vw of resolveSetViews(m)) {
+          items.push({
+            id: `${m.id}:${vw.id}`,
+            memberId: m.id,
+            viewId: vw.id,
+            kind: m.kind,
+            name: vw.label || vw.id,
+            parentName: m.name.trim() || m.id,
+            detail: [vw.facing ? `facing ${vw.facing}` : undefined, vw.about?.trim()].filter(Boolean).join(" · ") || undefined,
+            badge: vw.anchor ? "Master" : "Angle",
+            ...(vw.asset ?? vw.guide ? { thumb: vw.asset ?? vw.guide } : {}),
+          });
+        }
+      }
     }
 
     for (const v of m.variants ?? []) {
@@ -155,7 +179,7 @@ export function castMentionItems(cast: CastMember[] | undefined, opts?: { includ
         });
       } else {
         const pics = picturesGiven({ member: m, variant: v }, cast);
-        const thumb = pics[0] ?? v.wardrobe?.[0] ?? m.outfitSheet ?? m.images?.[0];
+        const thumb = pics[0] ?? v.cutaway ?? v.wardrobe?.[0] ?? m.outfitSheet ?? m.images?.[0];
         items.push({
           id,
           memberId: m.id,
@@ -167,6 +191,22 @@ export function castMentionItems(cast: CastMember[] | undefined, opts?: { includ
           badge: m.kind === "wardrobe" ? "Variant" : "Look",
           ...(thumb ? { thumb } : {}),
         });
+        if (m.kind === "place") {
+          for (const vw of resolveSetViews(m, v)) {
+            items.push({
+              id: `${id}:${vw.id}`,
+              memberId: m.id,
+              variantId: v.id,
+              viewId: vw.id,
+              kind: m.kind,
+              name: `${v.id} · ${vw.label || vw.id}`,
+              parentName: m.name.trim() || m.id,
+              detail: [v.about?.trim(), vw.about?.trim()].filter(Boolean).join(" · ") || undefined,
+              badge: "Angle",
+              ...(vw.asset ?? vw.guide ? { thumb: vw.asset ?? vw.guide } : {}),
+            });
+          }
+        }
       }
     }
   }
@@ -209,6 +249,46 @@ function selfScore(item: MentionItem, q: string): number {
 export function filterMentionItems(items: MentionItem[], query: string): MentionItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return items;
+
+  if (q.includes(":")) {
+    const [leftQ = "", viewQ = ""] = q.split(":");
+    const [baseQ = "", varQ] = leftQ.split("/");
+    return items
+      .map((item, idx) => {
+        if (!item.viewId) return null;
+        const memberId = item.memberId.toLowerCase();
+        const parentName = item.parentName?.toLowerCase() ?? "";
+        const variantId = item.variantId?.toLowerCase() ?? "";
+        const viewId = item.viewId.toLowerCase();
+        const name = item.name.toLowerCase();
+        const detail = item.detail?.toLowerCase() ?? "";
+        let baseScore = 0;
+        if (baseQ) {
+          if (memberId === baseQ) baseScore = 0;
+          else if (memberId.startsWith(baseQ)) baseScore = 1;
+          else if (memberId.includes(baseQ) || parentName.includes(baseQ)) baseScore = 2;
+          else return null;
+        }
+        if (varQ !== undefined) {
+          if (!item.variantId) return null;
+          if (varQ && !variantId.includes(varQ)) return null;
+        } else if (item.variantId) {
+          baseScore += 0.5;
+        }
+        let viewScore = 0;
+        if (viewQ) {
+          if (viewId === viewQ) viewScore = 0;
+          else if (viewId.startsWith(viewQ) || name.startsWith(viewQ)) viewScore = 1;
+          else if (viewId.includes(viewQ) || name.includes(viewQ)) viewScore = 2;
+          else if (detail.includes(viewQ)) viewScore = 3;
+          else return null;
+        }
+        return { item, score: baseScore * 10 + viewScore, idx };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => a.score - b.score || a.idx - b.idx)
+      .map((x) => x.item);
+  }
 
   if (q.includes("/")) {
     const [baseQ = "", varQ = ""] = q.split("/");
@@ -310,16 +390,24 @@ export function insertMentionAt(text: string, caret: number, id: string): { text
   return { text: `${before}${inserted} ${after}`, caret: pos + inserted.length + 1, closedBySpace: true };
 }
 
-/** Lists unique `@id` or `@id/variant` tokens in `prompt` that don't match any cast member or variant. */
+/** Lists unique `@id`, `@id/variant`, or `@id:view` tokens in `prompt` that don't match any cast member, variant, or set view. */
 export function unknownCastMentions(prompt: string, cast: CastMember[] | undefined): string[] {
   const unknown: string[] = [];
   for (const m of prompt.matchAll(MENTION_ALL)) {
     const id = m[1]!;
     const variant = m[2];
+    const view = m[3];
     const member = cast?.find((c) => c.id === id);
-    const key = variant ? `${id}/${variant}` : id;
-    if (!member || (variant && !member.variants?.some((v) => v.id === variant))) {
-      if (!unknown.includes(key)) unknown.push(key);
+    const vObj = variant ? member?.variants?.find((v) => v.id === variant) : undefined;
+    const baseKey = variant ? `${id}/${variant}` : id;
+    if (!member || (variant && !vObj)) {
+      if (!unknown.includes(baseKey)) unknown.push(baseKey);
+      continue;
+    }
+    if (view && member.kind === "place") {
+      const hasView = resolveSetViews(member, vObj).some((x) => x.id === view);
+      const fullKey = `${baseKey}:${view}`;
+      if (!hasView && !unknown.includes(fullKey)) unknown.push(fullKey);
     }
   }
   return unknown;

@@ -21,10 +21,14 @@ const HEIGHT = 864;
 const PAD = 24;
 const GAP = 16;
 
-/** All unique real project asset ids represented by a packed reference list (unpacking composites into face + outfit). */
+/** All unique real project asset ids represented by a packed reference list (unpacking composites & multi-angle set sheets). */
 export function packedRefAssets(packed: PackedRef[] | undefined, fallbackRefs?: string[]): string[] {
   if (!packed?.length) return fallbackRefs ? [...new Set(fallbackRefs)] : [];
-  return [...new Set(packed.flatMap((r) => (r.kind === "composite" ? [r.face, r.outfit] : [r.asset])))];
+  return [
+    ...new Set(
+      packed.flatMap((r) => (r.kind === "composite" ? [r.face, r.outfit] : r.kind === "set-sheet" ? r.views.map((v) => v.asset) : [r.asset])),
+    ),
+  ];
 }
 
 /**
@@ -84,8 +88,66 @@ export async function compositeSheet(
 }
 
 /**
- * Resolves one packed reference slot to a local image path ready for upload: either composites face + outfit via sharp
- * or delegates to `refFile` (which applies SAM background cutouts to a cast member's own raw photos when available).
+ * Composites 2–4 named views of a set (`kind: "place"`) onto a clean 16:9 dark-gutter location reference sheet
+ * (2×1 side-by-side for 2 views, 2×2 grid for 3–4 views), cached by SHA-256 under `.cache/castpack/` so bare `@set`
+ * mentions pack multi-angle spatial context into a single reference slot at zero API cost.
+ */
+export async function compositeSetSheet(
+  project: Pick<Project, "sources" | "assets">,
+  dir: string,
+  views: { asset: string; label: string }[],
+): Promise<string> {
+  const picked = views.slice(0, 4);
+  if (!picked.length) throw new Error("No set views to composite");
+  const resolveFile = (id: string) => {
+    const a = project.assets.find((x) => x.id === id);
+    if (!a) throw new Error(`The picture "${id}" isn't in the project any more`);
+    const cached = cachePaths(dir, a.id).image;
+    return existsSync(cached) ? cached : assetPath(project, dir, a);
+  };
+  const byteList = await Promise.all(picked.map((v) => pictureBytes(resolveFile(v.asset))));
+  const h = createHash("sha256").update("setsheet-v1:");
+  for (const b of byteList) h.update(b).update(":");
+  const hash = h.digest("hex").slice(0, 20);
+  const folder = join(dir, ".cache", "castpack");
+  const out = join(folder, `set-${hash}.jpg`);
+  if (existsSync(out)) return out;
+  mkdirSync(folder, { recursive: true });
+
+  const bg = { r: 24, g: 26, b: 30 };
+  const pad = 12;
+  const gap = 10;
+  const cols = 2;
+  const rows = picked.length <= 2 ? 1 : 2;
+  const cellW = Math.floor((WIDTH - pad * 2 - gap * (cols - 1)) / cols);
+  const cellH = Math.floor((HEIGHT - pad * 2 - gap * (rows - 1)) / rows);
+
+  const tiles = await Promise.all(
+    byteList.map((bytes) =>
+      sharp(bytes)
+        .rotate()
+        .resize(cellW, cellH, { fit: "cover", position: "centre" })
+        .jpeg({ quality: 94 })
+        .toBuffer(),
+    ),
+  );
+  const layers = tiles.map((input, i) => ({
+    input,
+    left: pad + (i % cols) * (cellW + gap),
+    top: pad + Math.floor(i / cols) * (cellH + gap),
+  }));
+  const tmp = `${out}.${process.pid}.tmp`;
+  await sharp({ create: { width: WIDTH, height: HEIGHT, channels: 3, background: bg } })
+    .composite(layers)
+    .jpeg({ quality: 92 })
+    .toFile(tmp);
+  replaceFile(tmp, out);
+  return out;
+}
+
+/**
+ * Resolves one packed reference slot to a local image path ready for upload: composites face + outfit or multi-angle
+ * set sheets via sharp, or delegates to `refFile` (which applies SAM background cutouts to a cast member's own raw photos when available).
  */
 export async function resolvePackedRef(
   project: Pick<Project, "sources" | "assets" | "cast">,
@@ -94,6 +156,7 @@ export async function resolvePackedRef(
   cast?: string[],
 ): Promise<string> {
   if (ref.kind === "composite") return compositeSheet(project, dir, ref);
+  if (ref.kind === "set-sheet") return compositeSetSheet(project, dir, ref.views);
   return refFile(project, dir, ref.asset, cast);
 }
 

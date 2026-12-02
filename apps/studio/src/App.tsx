@@ -2,6 +2,7 @@ import type { AgentChange, Presence } from "@beatsheet/engine";
 import { useEffect } from "react";
 import { TopBar } from "./components/Chrome";
 import { CastLibraryModal } from "./components/CastLibraryModal";
+import { SoundBrowser } from "./components/SoundBrowser";
 import { Home } from "./components/Home";
 import { Library } from "./components/Library";
 import { MakeView } from "./components/Make";
@@ -25,6 +26,7 @@ export function App() {
   const newProjectOpen = useStore((s) => s.newProjectOpen);
   const settingsOpen = useStore((s) => s.settingsOpen);
   const libraryOpen = useStore((s) => s.libraryOpen);
+  const soundsOpen = useStore((s) => s.soundsOpen);
   const setup = useStore((s) => s.setup);
   const settingsLoaded = useStore((s) => s.settingsLoaded);
   const mode = useStore((s) => s.mode);
@@ -114,6 +116,7 @@ export function App() {
       {newProjectOpen && <NewProjectDialog />}
       {settingsOpen && <SettingsDialog />}
       {libraryOpen && <CastLibraryModal />}
+      {soundsOpen && <SoundBrowser />}
       <NotePopover />
       <Shortcuts />
     </>

@@ -183,12 +183,12 @@ export async function castFromSubject(projectId: string, ask: { asset: string; s
   return { member, still: stills[0]!.id, stills: stills.map((x) => x.id), ...(voice ? { voice } : {}) };
 }
 
-export type CastPhotoRole = "faces" | "wardrobe" | "images";
+export type CastPhotoRole = "faces" | "wardrobe" | "images" | "cutaway" | "view" | "view-guide";
 
 /**
  * Brings one or more reference photos (from local file paths or uploaded bytes) into the project and attaches them
- * directly to a cast member (or one of its variant looks): into `faces` (+ `seen`), `wardrobe`, or `images`/`kept`.
- * Photos already in the project are reused rather than duplicated or rejected.
+ * directly to a cast member (or one of its variant looks): into `faces` (+ `seen`), `wardrobe`, `cutaway`, a named
+ * set `view` / `view-guide`, or `images`/`kept`. Photos already in the project are reused rather than duplicated.
  */
 export async function addCastPhotos(
   projectId: string,
@@ -198,6 +198,7 @@ export async function addCastPhotos(
     files?: { name: string; data: string }[];
     look?: string;
     role?: CastPhotoRole;
+    view?: string;
   },
 ): Promise<{ assets: string[] }> {
   const { project } = loadProject(projectId);
@@ -251,6 +252,28 @@ export async function addCastPhotos(
         if (target.faces || ask.look) {
           target.faces = [...new Set([...(target.faces ?? []), ...unique])];
         }
+      } else if (role === "cutaway") {
+        for (const aid of unique) {
+          if (!target.cutaway) target.cutaway = aid;
+          else if (target.cutaway !== aid && !target.cutaways?.includes(aid)) target.cutaways = [...(target.cutaways ?? []), aid];
+        }
+      } else if (role === "view" || role === "view-guide") {
+        const viewId = ask.view?.trim() || "master";
+        const views = (target.views ??= []);
+        let vw = views.find((x) => x.id === viewId);
+        if (!vw) {
+          const base = ask.look ? m.views?.find((x) => x.id === viewId) : undefined;
+          vw = { id: viewId, label: base?.label ?? (viewId === "master" ? "Master corner" : viewId), ...(viewId === "master" && !views.some((x) => x.anchor) ? { anchor: true } : {}) };
+          views.push(vw);
+        }
+        if (role === "view-guide") {
+          vw.guide = unique[0]!;
+        } else {
+          for (const aid of unique) {
+            if (!vw.asset) vw.asset = aid;
+            else if (vw.asset !== aid && !vw.takes?.includes(aid)) vw.takes = [...(vw.takes ?? []), aid];
+          }
+        }
       } else {
         const curImages = [...(target.images ?? [])];
         const curKept = [...(target.kept ?? [])];
@@ -267,4 +290,82 @@ export async function addCastPhotos(
   } finally {
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Saves a locally rendered Three.js clay viewport or 3/4 cutaway JPEG/PNG (as base64 data URL) into the project's
+ * `made/set-guides/` folder as a synthetic asset and attaches it to a set view's `guide` or the set's `cutaway`.
+ */
+export async function saveSetGuide(
+  projectId: string,
+  castId: string,
+  ask: {
+    data: string;
+    view?: string;
+    look?: string;
+    target?: "view-guide" | "cutaway";
+    label?: string;
+  },
+): Promise<{ asset: Asset }> {
+  const { project } = loadProject(projectId);
+  const member = project.cast?.find((m) => m.id === castId);
+  if (!member) throw new Error(`No cast member "${castId}"`);
+  if (member.kind !== "place") throw new Error(`@${castId} is a ${member.kind}; 3D clay guides are for sets`);
+  if (ask.look && !member.variants?.some((v) => v.id === ask.look)) throw new Error(`No look "${ask.look}" on @${castId}`);
+  const match = /^data:image\/(png|jpe?g|webp);base64,(.+)$/i.exec(ask.data.trim());
+  const ext = match ? (match[1]!.toLowerCase() === "png" ? ".png" : match[1]!.toLowerCase() === "webp" ? ".webp" : ".jpg") : ".jpg";
+  const raw = match ? match[2]! : ask.data.replace(/^data:[^;]+;base64,/, "");
+  const buf = Buffer.from(raw, "base64");
+  if (!buf.length) throw new Error("Empty clay guide image");
+
+  const mode = ask.target ?? "view-guide";
+  const viewId = mode === "cutaway" ? "cutaway" : (ask.view?.trim() || "master");
+  const folder = join(projectDir(projectId), "made", "set-guides");
+  mkdirSync(folder, { recursive: true });
+  const stamp = Date.now().toString(36);
+  const file = join(folder, `${slugify(castId)}-${slugify(viewId)}-${stamp}${ext}`);
+  writeFileSync(file, buf);
+
+  const label =
+    ask.label ??
+    (mode === "cutaway"
+      ? `${member.name || castId} · 3D clay cutaway`
+      : `${member.name || castId} · ${member.views?.find((v) => v.id === viewId)?.label ?? viewId} (3D clay guide)`);
+
+  const asset = await addAsset(projectId, file, {
+    id: `${slugify(castId)}-${slugify(viewId)}-guide`,
+    label,
+    tags: ["set-guide"],
+    provenance: {
+      source: "synth",
+      op: "set-guide",
+      cast: [castId],
+      createdAt: new Date().toISOString(),
+      params: { view: viewId, target: mode },
+    },
+  });
+
+  updateFile(projectId, (d) => {
+    const m = d.cast?.find((x) => x.id === castId);
+    if (!m) return;
+    const target = ask.look ? m.variants?.find((v) => v.id === ask.look) : m;
+    if (!target) return;
+    if (mode === "cutaway") {
+      if (target.cutaway && target.cutaway !== asset.id) {
+        target.cutaways = [...new Set([...(target.cutaways ?? []), target.cutaway])];
+      }
+      target.cutaway = asset.id;
+    } else {
+      const views = (target.views ??= []);
+      let vw = views.find((x) => x.id === viewId);
+      if (!vw) {
+        const base = ask.look ? m.views?.find((x) => x.id === viewId) : undefined;
+        vw = { id: viewId, label: base?.label ?? (viewId === "master" ? "Master corner" : viewId), ...(viewId === "master" && !views.some((x) => x.anchor) ? { anchor: true } : {}) };
+        views.push(vw);
+      }
+      vw.guide = asset.id;
+    }
+  });
+
+  return { asset };
 }

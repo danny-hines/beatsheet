@@ -84,10 +84,10 @@ describe("Wave 1 & 2 schema features", () => {
     expect(whoosh.t).toBeCloseTo(4 - SFX_MARKERS.whoosh.peak, 3);
     expect(whoosh.at).toBeCloseTo(4, 3);
 
-    // Riser (tailEnd 1.6s) ending at 0.5s starts at -1.1s -> clamped to t=0 with trimStart=1.1s
+    // Riser ending at 0.5s starts before 0 -> clamped to t=0 with trimStart = tailEnd - 0.5
     const riser = tl.sfx.find((x) => x.id === "x2")!;
     expect(riser.t).toBe(0);
-    expect(riser.trimStart).toBeCloseTo(1.1, 3);
+    expect(riser.trimStart).toBeCloseTo(SFX_MARKERS.riser.tailEnd - 0.5, 3);
 
     // 1.02s quantized up to 12fps grid -> ceil(1.02*12)/12 = 13/12 = 1.0833s; shifted by peak/1.2
     const click = tl.sfx.find((x) => x.id === "x3")!;

@@ -176,4 +176,39 @@ describe("unknownCastMentions", () => {
     expect(unknownCastMentions("@galileo and @galileo/bloodied fight @bellarmine/highland", cast)).toEqual([]);
     expect(unknownCastMentions("@galileo/nope and @stranger", cast)).toEqual(["galileo/nope", "stranger"]);
   });
+
+  it("supports @set:view and @set/variant:view autocomplete and validation", () => {
+    const withSet: CastMember[] = [
+      ...cast,
+      {
+        id: "office",
+        name: "Home Office",
+        kind: "place",
+        about: "warm study",
+        views: [
+          { id: "master", label: "Master corner", anchor: true, asset: "m-img" },
+          { id: "desk-reverse", label: "Desk reverse", asset: "r-img" },
+        ],
+        variants: [
+          {
+            id: "night",
+            about: "desk lamp glowing",
+            views: [{ id: "desk-reverse", label: "Desk reverse", asset: "rn-img" }],
+          },
+        ],
+      },
+    ];
+    expect(activeMention("Shot in @office:desk", 20)).toEqual({ start: 8, end: 20, query: "office:desk" });
+    expect(activeMention("Shot in @office/night:desk", 26)).toEqual({ start: 8, end: 26, query: "office/night:desk" });
+    const items = castMentionItems(withSet);
+    expect(filterMentionItems(items, "office:").map((x) => x.id)).toEqual([
+      "office:master",
+      "office:desk-reverse",
+      "office/night:master",
+      "office/night:desk-reverse",
+    ]);
+    expect(filterMentionItems(items, "office/night:rev").map((x) => x.id)).toEqual(["office/night:desk-reverse"]);
+    expect(unknownCastMentions("Inside @office:desk-reverse and @office/night:master", withSet)).toEqual([]);
+    expect(unknownCastMentions("Inside @office:nope", withSet)).toEqual(["office:nope"]);
+  });
 });

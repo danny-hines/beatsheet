@@ -5,10 +5,10 @@
  * Works both as a video reference blockout (Seedance 2.5) and as a 16-frame storyboard contact sheet (`mode: "sheet"`).
  * Supports five visual styles (`look`): pills, sketch, ink, ghosts and empty (camera-only).
  */
-import { PREVIS_BY_ID, type PrevisLook, type PrevisSet, type PrevisSpeedRamp, type PrevisSubject } from "@beatsheet/schema";
+import { PREVIS_BY_ID, type PrevisLook, type PrevisSet, type PrevisSpeedRamp, type PrevisSubject, type SetCamera, type SetStage } from "@beatsheet/schema";
 import { AbsoluteFill } from "remotion";
 import { ThreeCanvas } from "./media.tsx";
-import { populatePrevisScene, posePrevisScene, previsPaletteFor } from "./previsScene.ts";
+import { populatePrevisScene, posePrevisScene, poseSetCamera, previsPaletteFor } from "./previsScene.ts";
 import { useScene } from "./scene.tsx";
 
 export type PrevisProps = {
@@ -18,6 +18,12 @@ export type PrevisProps = {
   look?: PrevisLook;
   /** Coarse grey set layout: studio, street, room, alley, corridor, clearing. */
   set?: PrevisSet;
+  /** Optional cast id of a set (`kind: "place"`) whose 3D `stage` blockoutProject injects into `stage`. */
+  place?: string;
+  /** Custom parametric 3D room stage (walls, openings, furniture blocks, lights) overriding `set`. */
+  stage?: SetStage;
+  /** Optional fixed 3D camera pin (overrides `move` when framing a still angle inside `stage`). */
+  camera?: SetCamera;
   /** Stand-in figures or props; defaults to the preset's subjects. Pass [] or set cameraOnly: true for no figures. */
   subjects?: PrevisSubject[];
   /** Omit stand-ins so only the camera move and set geometry show. */
@@ -45,15 +51,26 @@ export function Previs(props: PrevisProps) {
   const pal = previsPaletteFor(look);
   const dur = Math.max(0.05, s.duration);
   const u = Math.min(1, Math.max(0, s.t / dur));
-  const moveKey = JSON.stringify([preset.id, look, set, subjects]);
+  const moveKey = JSON.stringify([preset.id, look, set, props.stage, props.camera, subjects]);
 
   return (
     <AbsoluteFill>
       <ThreeCanvas
         key={moveKey}
         background={pal.bg}
-        setup={(ctx) => populatePrevisScene(ctx.THREE, ctx.scene, { set, look, subjects })}
+        setup={(ctx) =>
+          populatePrevisScene(ctx.THREE, ctx.scene, {
+            set,
+            look,
+            subjects,
+            ...(props.stage ? { stage: props.stage, showCeiling: !props.camera || props.camera.pos[1] < props.stage.height - 0.1 } : {}),
+          })
+        }
         draw={(rig, t, ctx) => {
+          if (props.camera) {
+            poseSetCamera(ctx.camera, props.camera);
+            return;
+          }
           posePrevisScene(ctx.camera, rig.nodes, preset.id, t / dur, {
             lens: props.lens,
             distance: props.distance,

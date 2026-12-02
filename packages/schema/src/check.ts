@@ -1,7 +1,8 @@
 /** Loading and integrity checks: schema validation plus the cross-references a schema can't express. */
 import { cutView, upgrade } from "./cuts.ts";
 import { CAST_ID, lookAssets } from "./make.ts";
-import { LibraryFile, noteShots, pictureOf, ProjectFile, SFX_SOUNDS, type Anchor, type Project } from "./types.ts";
+import { isBuiltinSfx } from "./sfx.ts";
+import { LibraryFile, noteShots, pictureOf, ProjectFile, type Anchor, type Project } from "./types.ts";
 
 export type CheckIssue = { path: string; message: string };
 
@@ -90,7 +91,22 @@ export function checkCut(p: Project): CheckIssue[] {
     if (m.scaleVideo && !ids.assets.has(m.scaleVideo)) add(`cast.${i}.scaleVideo`, `unknown asset "${m.scaleVideo}"`);
     m.scaleVideos?.forEach((a, j) => ids.assets.has(a) || add(`cast.${i}.scaleVideos.${j}`, `unknown asset "${a}"`));
     dupes(`cast.${i}.variants`, m.variants ?? []);
-    m.variants?.forEach((v) => castIds.add(`${m.id}/${v.id}`));
+    dupes(`cast.${i}.views`, m.views ?? []);
+    m.views?.forEach((vw, k) => {
+      if (!CAST_ID.test(vw.id)) add(`cast.${i}.views.${k}.id`, `"${vw.id}" can't follow a colon: use lowercase letters, numbers and dashes`);
+      if (m.kind === "place") castIds.add(`${m.id}:${vw.id}`);
+    });
+    m.variants?.forEach((v, j) => {
+      castIds.add(`${m.id}/${v.id}`);
+      dupes(`cast.${i}.variants.${j}.views`, v.views ?? []);
+      v.views?.forEach((vw, k) => {
+        if (!CAST_ID.test(vw.id)) add(`cast.${i}.variants.${j}.views.${k}.id`, `"${vw.id}" can't follow a colon: use lowercase letters, numbers and dashes`);
+        if (m.kind === "place") castIds.add(`${m.id}/${v.id}:${vw.id}`);
+      });
+      if (m.kind === "place") {
+        m.views?.forEach((vw) => castIds.add(`${m.id}/${v.id}:${vw.id}`));
+      }
+    });
   });
   // A style is named by a style entry in the cast: the look's, and any cast member's own.
   const isStyle = (id: string) => p.cast?.some((m) => m.id === id && m.kind === "style");
@@ -175,13 +191,13 @@ export function checkCut(p: Project): CheckIssue[] {
       });
       c.videoRefs?.forEach((v, j) => {
         if (!ids.assets.has(v.asset)) add(`${path}.content.videoRefs.${j}.asset`, `unknown asset "${v.asset}"`);
-        if ((v.kind === "cast-video" || v.kind === "prop-scale") && !castIds.has(v.cast)) add(`${path}.content.videoRefs.${j}.cast`, `no cast member "${v.cast}"`);
+        if ((v.kind === "cast-video" || v.kind === "prop-scale" || v.kind === "set-tour") && !castIds.has(v.cast)) add(`${path}.content.videoRefs.${j}.cast`, `no cast member "${v.cast}"`);
       });
       if (c.extend && !ids.assets.has(c.extend.asset)) add(`${path}.content.extend.asset`, `unknown asset "${c.extend.asset}"`);
     }
   });
   p.sfx?.forEach((c, i) => {
-    if (!(SFX_SOUNDS as readonly string[]).includes(c.sound) && !ids.assets.has(c.sound)) add(`sfx.${i}.sound`, `"${c.sound}" is neither a built-in sound nor an asset`);
+    if (!isBuiltinSfx(c.sound) && !ids.assets.has(c.sound)) add(`sfx.${i}.sound`, `"${c.sound}" is neither a built-in sound nor an asset`);
     formats(`sfx.${i}.only`, c.only);
     anchor(`sfx.${i}.at`, c.at);
     anchor(`sfx.${i}.end`, c.end);

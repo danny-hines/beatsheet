@@ -5,6 +5,7 @@
  */
 import { slugify } from "./formats.ts";
 import { resolveTimeline } from "./resolve.ts";
+import { resolveSetViews, setAnchorAsset, setSpatialSummary, type ResolvedSetView } from "./set.ts";
 import type {
   Asset,
   AudioRef,
@@ -49,15 +50,16 @@ export type RouteTakes = { end?: boolean; refs?: number; audio?: AudioTake | fal
 export type CastPackStrategy = "split-360" | "split-single" | "combined";
 
 /** What a reference picture contributes in a multi-reference prompt. */
-export type CastRefRole = "face-sheet" | "portrait" | "outfit" | "sheet" | "composite" | "picture" | "prop" | "place" | "style";
+export type CastRefRole = "face-sheet" | "portrait" | "outfit" | "sheet" | "composite" | "picture" | "prop" | "place" | "set-view" | "set-sheet" | "style";
 
 /**
- * One packed reference slot prepared for a model: either a direct project asset or a procedural face+outfit composite
- * materialized on disk via sharp before upload.
+ * One packed reference slot prepared for a model: a direct project asset, a procedural face+outfit composite, or a
+ * procedural multi-angle room location sheet materialized on disk via sharp before upload.
  */
 export type PackedRef =
   | { kind: "asset"; asset: string; role?: CastRefRole; label?: string }
-  | { kind: "composite"; face: string; outfit: string; mode: "portrait-outfit" | "face360-outfit"; role: "composite"; label?: string };
+  | { kind: "composite"; face: string; outfit: string; mode: "portrait-outfit" | "face360-outfit"; role: "composite"; label?: string }
+  | { kind: "set-sheet"; views: { asset: string; label: string }[]; role: "set-sheet"; label?: string };
 
 /** Services whose ephemeral upload endpoint returns a public HTTPS URL usable by providers without file uploads (OpenRouter). */
 export const HTTPS_VIDEO_HOSTS = ["fal", "higgsfield", "tein"] as const;
@@ -357,15 +359,26 @@ export function blockoutProject(
     format = { id: `blockout-${want.replace(":", "x")}`, label: want, width, height, fps: best.fps || 30 };
   }
   const duration = blockoutDuration(blockout);
-  const shots: Shot[] = blockout.beats.map((b, i) => ({
-    id: b.id,
-    track: "video",
-    ...(b.label ? { label: b.label } : {}),
-    ...(i === 0 ? { start: { kind: "time" as const, t: 0 } } : {}),
-    duration: b.duration,
-    content: { kind: "coded" as const, component: b.component, ...(b.props ? { props: b.props } : {}) },
-    fidelity: "rough" as const,
-  }));
+  const shots: Shot[] = blockout.beats.map((b, i) => {
+    let beatProps = b.props;
+    // Automatically inject a set's parametric 3D room stage into `kit:Previs` when the beat references `place: "<setId>"`.
+    if (b.component === "kit:Previs" && beatProps && typeof beatProps.place === "string" && !beatProps.stage) {
+      const placeId = beatProps.place.split(/[/:]/)[0];
+      const place = project.cast?.find((m) => m.id === placeId && m.kind === "place");
+      if (place?.stage) {
+        beatProps = { ...beatProps, stage: place.stage };
+      }
+    }
+    return {
+      id: b.id,
+      track: "video",
+      ...(b.label ? { label: b.label } : {}),
+      ...(i === 0 ? { start: { kind: "time" as const, t: 0 } } : {}),
+      duration: b.duration,
+      content: { kind: "coded" as const, component: b.component, ...(beatProps ? { props: beatProps } : {}) },
+      fidelity: "rough" as const,
+    };
+  });
   const virtual: Project = {
     id: project.id,
     title: project.title,
@@ -939,23 +952,42 @@ export function chooseModels(catalog: CatalogModel[], req: MakeRequest, services
 
 // ---- Cast and sets in prompts.
 
-/** A cast member a prompt names, the variant when it names one (@cat/heist), and its own style when it has one. */
-export type CastUse = { id: string; member: CastMember; variant?: NonNullable<CastMember["variants"]>[number]; style?: CastMember };
+/** A cast member a prompt names, its variant (@cat/heist), targeted set angle (@office:reverse or @office/night:reverse), and its own style when it has one. */
+export type CastUse = {
+  id: string;
+  member: CastMember;
+  variant?: NonNullable<CastMember["variants"]>[number];
+  view?: ResolvedSetView;
+  style?: CastMember;
+};
 
-const MENTION = /@([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?/g;
+const MENTION = /@([a-z0-9][a-z0-9-]*)(?:\/([a-z0-9][a-z0-9-]*))?(?::([a-z0-9][a-z0-9-]*))?/g;
 
-/** The cast and sets a prompt names (@cat, @cat/heist), then any others listed (as "cat" or "cat/heist"), each once. */
+/** Splits a cast key like "office/night:desk-reverse" into its member id, optional variant id, and optional set view id. */
+export function parseCastKey(raw: string): { id: string; variant?: string; view?: string } {
+  const [base, view] = raw.split(":") as [string, string?];
+  const [id, variant] = base.split("/") as [string, string?];
+  return { id, ...(variant ? { variant } : {}), ...(view ? { view } : {}) };
+}
+
+/** The cast and sets a prompt names (@cat, @cat/heist, @office:reverse, @office/night:reverse), then any others listed, each once. */
 export function castOf(prompt: string, cast: CastMember[] | undefined, also: string[] = []): CastUse[] {
   const out: CastUse[] = [];
-  const add = (id: string, v?: string) => {
+  const add = (id: string, v?: string, viewId?: string) => {
     const member = cast?.find((m) => m.id === id);
-    const variant = v ? member?.variants?.find((x) => x.id === v) : undefined;
-    const style = member?.style && member.kind !== "style" ? cast?.find((m) => m.id === member.style && m.kind === "style") : undefined;
-    const key = variant ? `${id}/${variant.id}` : id;
-    if (member && !out.some((u) => u.id === key)) out.push({ id: key, member, ...(variant ? { variant } : {}), ...(style ? { style } : {}) });
+    if (!member) return;
+    const variant = v ? member.variants?.find((x) => x.id === v) : undefined;
+    const view = viewId && member.kind === "place" ? resolveSetViews(member, variant).find((x) => x.id === viewId) : undefined;
+    const style = member.style && member.kind !== "style" ? cast?.find((m) => m.id === member.style && m.kind === "style") : undefined;
+    const baseKey = variant ? `${id}/${variant.id}` : id;
+    const key = view ? `${baseKey}:${view.id}` : baseKey;
+    if (!out.some((u) => u.id === key)) out.push({ id: key, member, ...(variant ? { variant } : {}), ...(view ? { view } : {}), ...(style ? { style } : {}) });
   };
-  for (const m of prompt.matchAll(MENTION)) add(m[1]!, m[2]);
-  for (const x of also) add(...(x.split("/") as [string, string?]));
+  for (const m of prompt.matchAll(MENTION)) add(m[1]!, m[2], m[3]);
+  for (const x of also) {
+    const { id, variant, view } = parseCastKey(x);
+    add(id, variant, view);
+  }
   return out;
 }
 
@@ -1127,21 +1159,30 @@ export function characterIngredients(use: Pick<CastUse, "member" | "variant">, c
   };
 }
 
-/** One reference picture prepared for a model: either a single project asset or a procedural face+outfit composite. */
+/** One reference picture prepared for a model: a single project asset, a face+outfit composite, or a multi-angle set sheet. */
 export type PackedCastRef = {
   use: CastUse;
   asset: string;
   role: CastRefRole;
   composite?: { face: string; outfit: string; mode: "portrait-outfit" | "face360-outfit" };
+  setSheet?: { views: { asset: string; label: string }[] };
+  viewLabel?: string;
   wardrobeUse?: CastUse;
   headwear?: HeadwearMode;
 };
 
-/** A cast member as the model reads it: its name, then what it looks like (including any linked wardrobe), and its own style unless the prompt names that style anyway. */
+/** A cast member as the model reads it: its name, then what it looks like (including any linked wardrobe or set spatial details), and its own style unless the prompt names that style anyway. */
 const described = (u: CastUse, uses: CastUse[], allCast?: CastMember[]) => {
   const own = u.style && !uses.some((x) => x.id === u.style!.id) ? `in the style of ${u.style.name}${u.style.about ? `: ${u.style.about}` : ""}` : "";
   const linked = u.member.kind === "character" ? resolveWardrobe(u.variant?.outfit ?? u.member.outfit, allCast)?.about : undefined;
-  const about = [u.member.about, u.member.wears, linked, u.variant?.faceAbout, u.variant?.about, own].filter(Boolean).join("; ");
+  // A redressed set variant (e.g. 90s -> modern) replaces the base era's dressing, props, and lighting so base prose never contradicts the new look.
+  if (u.member.kind === "place" && u.variant?.setMode === "redress") {
+    const viewAngle = u.view?.label ? `angle: ${u.view.label}` : undefined;
+    const about = [u.variant.about, viewAngle, own].filter(Boolean).join("; ");
+    return about ? `${u.member.name} (${about})` : u.member.name;
+  }
+  const setDetail = u.member.kind === "place" ? setSpatialSummary(u.member, u.view) : undefined;
+  const about = [u.member.about, u.member.wears, linked, u.variant?.faceAbout, u.variant?.about, setDetail, own].filter(Boolean).join("; ");
   return about ? `${u.member.name} (${about})` : u.member.name;
 };
 
@@ -1190,12 +1231,16 @@ export function castPrompt(
   const sentence = (t: string) => (/[.!?]\s*$/.test(t) ? t.trimEnd() : `${t.trimEnd()}.`);
   let text = opts?.rawPrompt
     ? prompt.trim()
-    : prompt.replace(MENTION, (whole, id: string, v?: string) => {
-        const u = uses.find((x) => x.id === (v ? `${id}/${v}` : id)) ?? uses.find((x) => x.id === id);
+    : prompt.replace(MENTION, (whole, id: string, v?: string, viewId?: string) => {
+        const baseKey = v ? `${id}/${v}` : id;
+        const viewKey = viewId ? `${baseKey}:${viewId}` : undefined;
+        const uView = viewKey ? uses.find((x) => x.id === viewKey) : undefined;
+        const u = uView ?? uses.find((x) => x.id === baseKey) ?? uses.find((x) => x.id === id);
         if (!u) return whole;
+        const tail = viewId && !uView ? `:${viewId}` : "";
         const first = !seen.has(u.id);
         seen.add(u.id);
-        return first ? described(u, uses, allCast) : u.member.name;
+        return `${first ? described(u, uses, allCast) : u.member.name}${tail}`;
       });
   if (!opts?.rawPrompt) {
     const rest = uses.filter((u) => !seen.has(u.id));
@@ -1220,15 +1265,20 @@ export function castPrompt(
             p.role === "face-sheet" ||
             p.role === "outfit" ||
             p.role === "composite" ||
+            p.role === "set-view" ||
+            p.role === "set-sheet" ||
             p.use.member.masked ||
             (p.role === "portrait" && packed.some((q) => q.use.id === p.use.id && q.role === "outfit")),
         ));
-    const hasSheetRef =
+    const hasCharSheetRef =
       !!packed && packed.some((p) => p.role === "face-sheet" || p.role === "outfit" || p.role === "composite" || p.role === "sheet");
+    const hasSetSheetRef = !!packed && packed.some((p) => p.role === "set-sheet");
     const sheetGuard =
-      opts?.video && hasSheetRef
+      opts?.video && hasCharSheetRef
         ? " Only the characters' faces and garments carry over: never reproduce panel layouts, grid dividers, neutral gray studio backdrops, or headless mannequin necks — every person appears whole with their head inside the scene."
-        : "";
+        : opts?.video && hasSetSheetRef
+          ? " Never reproduce grid dividers, split screens, or multi-panel layouts from the location reference sheet — render one continuous single-camera shot inside the space."
+          : "";
     if (decoupled && packed) {
       const refName = opts?.refPrefix ?? ((n: number) => `Image ${n}`);
       const offset = opts?.refOffset ?? 0;
@@ -1264,6 +1314,16 @@ export function castPrompt(
           return `${tag} is ${name}'s character sheet`;
         }
         if (p.role === "style") return `${tag} is the visual style (${name}) to draw it in, not who or what is in it`;
+        if (p.role === "set-view") {
+          const angle = p.viewLabel ?? p.use.view?.label;
+          return `${tag} is the setting (${name}${angle ? ` — ${angle}` : ""}; match its exact architecture, walls, furniture, lighting direction and perspective)`;
+        }
+        if (p.role === "set-sheet") {
+          const views = p.setSheet?.views ?? [];
+          const slots = views.length <= 2 ? ["left", "right"] : ["top-left", "top-right", "bottom-left", "bottom-right"];
+          const panelDesc = views.map((v, idx) => `${slots[idx] ?? `panel ${idx + 1}`}: ${v.label}`).join(", ");
+          return `${tag} is a multi-angle location sheet of ${name} (${panelDesc}) — keep its exact architecture, surfaces, furniture and lighting; render one single camera view, never a grid or panels`;
+        }
         if (p.role === "place") return `${tag} is the setting (${name})`;
         return `${tag} shows ${name}`;
       });
@@ -1309,6 +1369,11 @@ export type CastLook = Pick<
   | "headlessCut"
   | "voiceSheet"
   | "voiceSheets"
+  | "cutaway"
+  | "cutaways"
+  | "views"
+  | "tour"
+  | "tours"
   | "sheet"
   | "sheets"
 >;
@@ -1327,6 +1392,11 @@ export const lookAssets = (l: CastLook): string[] => [
   ...(l.outfitSheets ?? []),
   ...(l.voiceSheet ? [l.voiceSheet] : []),
   ...(l.voiceSheets ?? []),
+  ...(l.cutaway ? [l.cutaway] : []),
+  ...(l.cutaways ?? []),
+  ...(l.views ?? []).flatMap((v) => [...(v.asset ? [v.asset] : []), ...(v.takes ?? []), ...(v.guide ? [v.guide] : [])]),
+  ...(l.tour ? [l.tour] : []),
+  ...(l.tours ?? []),
   ...(l.sheet ? [l.sheet] : []),
   ...(l.sheets ?? []),
 ];
@@ -1390,8 +1460,8 @@ export function castDependencies<T extends CastMember>(id: string, cast: T[] | u
   return out;
 }
 
-const SINGLE_LOOK_ASSET_KEYS = ["portrait", "faceSheet", "outfitSheet", "voiceSheet", "sheet"] as const;
-const ARRAY_LOOK_ASSET_KEYS = ["images", "kept", "faces", "wardrobe", "portraits", "faceSheets", "outfitSheets", "voiceSheets", "sheets"] as const;
+const SINGLE_LOOK_ASSET_KEYS = ["portrait", "faceSheet", "outfitSheet", "voiceSheet", "cutaway", "tour", "sheet"] as const;
+const ARRAY_LOOK_ASSET_KEYS = ["images", "kept", "faces", "wardrobe", "portraits", "faceSheets", "outfitSheets", "voiceSheets", "cutaways", "tours", "sheets"] as const;
 
 /** Remaps every asset id on a cast member (plain look, variants, seen, voiceSample, scaleVideo/s). */
 export function remapCastAssets<T extends CastMember>(
@@ -1421,6 +1491,21 @@ export function remapCastAssets<T extends CastMember>(
       const v = many(l[k]);
       if (v) l[k] = v;
       else delete l[k];
+    }
+    if (l.views?.length) {
+      l.views = l.views.map((view) => {
+        const next = { ...view };
+        const a = one(view.asset);
+        if (a) next.asset = a;
+        else delete next.asset;
+        const g = one(view.guide);
+        if (g) next.guide = g;
+        else delete next.guide;
+        const ts = many(view.takes);
+        if (ts) next.takes = ts;
+        else delete next.takes;
+        return next;
+      });
     }
   };
   remapLook(copy);
@@ -1476,13 +1561,14 @@ export function remapCastRefs<T extends CastMember>(member: T, castIdMap: Readon
   return copy;
 }
 
-/** Representative image asset id for a cast member (portrait → faceSheet → outfitSheet → sheet → images → seen photo). */
+/** Representative image asset id for a cast member (portrait → faceSheet → outfitSheet → set anchor view → sheet → images → seen photo). */
 export const castPictureAsset = (m: CastMember, assets?: Pick<Asset, "id" | "kind">[]): string | undefined =>
   m.portrait ??
   m.variants?.find((v) => v.portrait)?.portrait ??
   m.faceSheet ??
   m.outfitSheet ??
   m.variants?.find((v) => v.outfitSheet)?.outfitSheet ??
+  (m.kind === "place" ? setAnchorAsset(m) ?? m.cutaway ?? m.variants?.find((v) => setAnchorAsset(m, v))?.views?.find((x) => x.asset)?.asset : undefined) ??
   m.sheet ??
   m.images?.[0] ??
   m.variants?.find((v) => v.images?.length)?.images?.[0] ??
@@ -1490,23 +1576,30 @@ export const castPictureAsset = (m: CastMember, assets?: Pick<Asset, "id" | "kin
   m.seen?.find((s) => !assets || assets.find((a) => a.id === s.asset)?.kind === "image")?.asset;
 
 /**
- * What a look gives models: its decoupled face + outfit sheets when set, else its chosen combined sheet, else its
- * chosen portrait, else the pictures it had before there were steps.
+ * What a look gives models: its decoupled face + outfit sheets when set, else its named set views when set, else its
+ * chosen combined sheet, else its chosen portrait, else the pictures it had before there were steps.
  */
 export const lookGiven = (l: CastLook): string[] => {
   if (l.faceSheet || l.outfitSheet) {
     const face = l.faceSheet ?? l.portrait;
     return [...(face ? [face] : []), ...(l.outfitSheet ? [l.outfitSheet] : [])];
   }
+  const viewAssets = (l.views ?? [])
+    .slice()
+    .sort((a, b) => Number(!!b.anchor) - Number(!!a.anchor))
+    .map((v) => v.asset)
+    .filter((a): a is string => !!a);
+  if (viewAssets.length) return viewAssets;
   return l.sheet ? [l.sheet] : l.portrait ? [l.portrait] : (l.images ?? []);
 };
 
 /**
  * The pictures of a cast member a model may be given, in order, up to PICTURES_EACH: a variant's own, or the plain
  * one's when it has none yet. Never mixes a variant's overridden face with the plain one's; a variant that only swaps
- * clothes inherits the character's settled face.
+ * clothes inherits the character's settled face. For a set mentioning a specific view (`@office:reverse`), returns only
+ * that angle's chosen plate.
  */
-export function picturesGiven(use: Pick<CastUse, "member" | "variant">, cast?: CastMember[]): string[] {
+export function picturesGiven(use: Pick<CastUse, "member" | "variant" | "view">, cast?: CastMember[]): string[] {
   if (use.member.kind === "character") {
     const ing = characterIngredients(use, cast);
     if (ing.faceSheet || ing.outfitSheet) {
@@ -1522,6 +1615,15 @@ export function picturesGiven(use: Pick<CastUse, "member" | "variant">, cast?: C
     const own = v ? (v.outfitSheet ? [v.outfitSheet] : v.sheet ? [v.sheet] : (v.images ?? [])) : [];
     const base = use.member.outfitSheet ? [use.member.outfitSheet] : use.member.sheet ? [use.member.sheet] : (use.member.images ?? []);
     return (own.length ? own : base).slice(0, PICTURES_EACH);
+  }
+  if (use.member.kind === "place") {
+    if (use.view) return use.view.asset ? [use.view.asset] : [];
+    const resolved = resolveSetViews(use.member, use.variant)
+      .slice()
+      .sort((a, b) => Number(!!b.anchor) - Number(!!a.anchor))
+      .map((v) => v.asset)
+      .filter((a): a is string => !!a);
+    if (resolved.length) return resolved.slice(0, PICTURES_EACH);
   }
   const own = use.variant ? lookGiven(use.variant) : [];
   return (own.length ? own : lookGiven(use.member)).slice(0, PICTURES_EACH);
@@ -1617,6 +1719,29 @@ export function packCastPictures(
       const hw = use.variant?.headwear ?? use.member.headwear;
       if (assets.length) entries.push({ use, items: assets.map((asset) => ({ use, asset, role: "outfit" as const, ...(hw ? { headwear: hw } : {}) })) });
       continue;
+    }
+    if (use.member.kind === "place") {
+      if (use.view) {
+        if (use.view.asset) {
+          entries.push({ use, items: [{ use, asset: use.view.asset, role: "set-view", viewLabel: use.view.label }] });
+        }
+        continue;
+      }
+      const views = resolveSetViews(use.member, use.variant)
+        .filter((v): v is ResolvedSetView & { asset: string } => !!v.asset)
+        .sort((a, b) => Number(!!b.anchor) - Number(!!a.anchor));
+      if (views.length >= 2 && strategy !== "split-single") {
+        const picked = views.slice(0, 4).map((v) => ({ asset: v.asset, label: v.label }));
+        entries.push({
+          use,
+          items: [{ use, asset: picked[0]!.asset, role: "set-sheet", setSheet: { views: picked } }],
+        });
+        continue;
+      }
+      if (views.length >= 1) {
+        entries.push({ use, items: [{ use, asset: views[0]!.asset, role: "place", viewLabel: views[0]!.label }] });
+        continue;
+      }
     }
     const assets = picturesGiven(use, allCast);
     const role: CastRefRole = use.member.kind === "style" ? "style" : use.member.kind === "place" ? "place" : "prop";
@@ -1765,31 +1890,44 @@ export function keepCast(file: ProjectFile, proposals: CastProposal[], keep: str
 }
 
 /**
- * How the keys ("cat", "cat/heist") and @mentions that name a cast member or a variant change when `from` becomes
- * `to`: for the project (renameCast) and for whatever else holds them, like the jobs still being made.
+ * How the keys ("cat", "cat/heist", "office:reverse", "office/night:reverse") and @mentions that name a cast member or
+ * a variant change when `from` becomes `to`: for the project (renameCast) and for whatever else holds them, like the
+ * jobs still being made.
  */
 export function castRenaming(from: string, to: string): { key: (key: string) => string; text: (text: string) => string } {
   const [id, variant] = from.split("/") as [string, string?];
   const key = variant
-    ? (k: string) => (k === from ? `${id}/${to}` : k)
+    ? (k: string) => {
+        const [base, view] = k.split(":") as [string, string?];
+        return base === from ? `${id}/${to}${view ? `:${view}` : ""}` : k;
+      }
     : (k: string) => {
-        const [a, b] = k.split("/");
-        return a === id ? (b ? `${to}/${b}` : to) : k;
+        const [base, view] = k.split(":") as [string, string?];
+        const [a, b] = base.split("/");
+        if (a !== id) return k;
+        const nextBase = b ? `${to}/${b}` : to;
+        return view ? `${nextBase}:${view}` : nextBase;
       };
   const text = (t: string) =>
-    t.replace(MENTION, (whole, a: string, b?: string) => {
-      const k = b ? `${a}/${b}` : a;
+    t.replace(MENTION, (whole, a: string, b?: string, view?: string) => {
+      const k = `${b ? `${a}/${b}` : a}${view ? `:${view}` : ""}`;
       const next = key(k);
       return next === k ? whole : `@${next}`;
     });
   return { key, text };
 }
 
-/** How the keys and @mentions that name a look ("cat/heist") change when it's merged into the plain one: to "cat". */
+/** How the keys and @mentions that name a look ("cat/heist", "office/night:reverse") change when it's merged into the plain one. */
 export function lookMerging(look: string): { key: (key: string) => string; text: (text: string) => string } {
   const [id] = look.split("/") as [string, string?];
-  const key = (k: string) => (k === look ? id : k);
-  const text = (t: string) => t.replace(MENTION, (whole, a: string, b?: string) => (b && `${a}/${b}` === look ? `@${id}` : whole));
+  const key = (k: string) => {
+    const [base, view] = k.split(":") as [string, string?];
+    return base === look ? `${id}${view ? `:${view}` : ""}` : k;
+  };
+  const text = (t: string) =>
+    t.replace(MENTION, (whole, a: string, b?: string, view?: string) =>
+      b && `${a}/${b}` === look ? `@${id}${view ? `:${view}` : ""}` : whole,
+    );
   return { key, text };
 }
 
@@ -1814,6 +1952,8 @@ export function mergeLook(file: ProjectFile, look: string): boolean {
     ["faceSheet", "faceSheets"],
     ["outfitSheet", "outfitSheets"],
     ["voiceSheet", "voiceSheets"],
+    ["cutaway", "cutaways"],
+    ["tour", "tours"],
     ["sheet", "sheets"],
   ] as const) {
     const chosen = v[one] ?? member[one];
@@ -1821,6 +1961,23 @@ export function mergeLook(file: ProjectFile, look: string): boolean {
     if (chosen) member[one] = chosen;
     if (rest.length) member[many] = rest;
     else delete member[many];
+  }
+  if (v.views?.length) {
+    const merged = (member.views ?? []).map((mv) => ({ ...mv }));
+    for (const vv of v.views) {
+      const hit = merged.find((mv) => mv.id === vv.id);
+      if (hit) {
+        const chosen = vv.asset ?? hit.asset;
+        const rest = [...new Set([...(vv.takes ?? []), ...(hit.asset ? [hit.asset] : []), ...(hit.takes ?? [])])].filter((a) => a !== chosen);
+        if (chosen) hit.asset = chosen;
+        if (rest.length) hit.takes = rest;
+        else delete hit.takes;
+        if (vv.guide) hit.guide = vv.guide;
+      } else {
+        merged.push({ ...vv });
+      }
+    }
+    member.views = merged;
   }
   if (v.faces) member.faces = v.faces;
   if (v.wardrobe?.length) member.wardrobe = v.wardrobe;

@@ -15,8 +15,8 @@ import {
   type SaidWord,
   pictureOf,
   resolveTimeline,
+  isBuiltinSfx,
   SFX_SECONDS,
-  SFX_SOUNDS,
   subjectAt,
   subjectFocus,
   versionAt,
@@ -194,7 +194,7 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
       {tl.sfx.map((x) => {
         if (!Number.isFinite(x.t) || sfx.muted) return null;
         const a = assets.get(x.sound);
-        const src = a ? assetUrl(mediaBase, a, "original") : (SFX_SOUNDS as readonly string[]).includes(x.sound) ? `${mediaBase}/sfx/${x.sound}` : undefined;
+        const src = a ? assetUrl(mediaBase, a, "original") : isBuiltinSfx(x.sound) ? `${mediaBase}/sfx/${x.sound}` : undefined;
         if (!src) return null;
         const pitch = x.pitch && x.pitch > 0 ? x.pitch : 1;
         const natural = (a?.duration ?? SFX_SECONDS[x.sound as keyof typeof SFX_SECONDS] ?? 2) / pitch;

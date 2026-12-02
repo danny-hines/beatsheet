@@ -5,8 +5,8 @@
  * smooth 60fps 2D-canvas blit on whichever preset card is currently hovered or focused — avoiding browser WebGL
  * context limits (~8–16 per page) and automatically releasing the GPU context shortly after idle.
  */
-import { PREVIS_BY_ID, previsThumbAt, type PrevisLook } from "@beatsheet/schema";
-import { populatePrevisScene, posePrevisScene, type ThreeMod } from "./kit/previsScene.ts";
+import { PREVIS_BY_ID, previsThumbAt, type PrevisLook, type SetCamera, type SetStage, type SetWallSide } from "@beatsheet/schema";
+import { populatePrevisScene, posePrevisScene, poseSetCamera, type ThreeMod } from "./kit/previsScene.ts";
 
 const PREVIEW_SIZE = 240;
 const IDLE_RELEASE_MS = 2500;
@@ -101,6 +101,8 @@ function encodeFrame(canvas: HTMLCanvasElement): string {
 function renderOnePoster(gl: SharedGL, moveId: string, look: PrevisLook = "pills"): string | undefined {
   const preset = PREVIS_BY_ID.get(moveId);
   if (!preset) return undefined;
+  gl.renderer.setSize(PREVIEW_SIZE, PREVIEW_SIZE, false);
+  gl.camera.aspect = 1;
   const scene = new gl.THREE.Scene();
   const rig = populatePrevisScene(gl.THREE, scene, {
     set: preset.defaultSet,
@@ -237,6 +239,8 @@ export function startPrevisHoverLoop(
       }
       const elapsed = (now - t0) % cycle;
       const u = elapsed <= startHold ? 0 : elapsed >= startHold + moveDur ? 1 : (elapsed - startHold) / moveDur;
+      gl.renderer.setSize(PREVIEW_SIZE, PREVIEW_SIZE, false);
+      gl.camera.aspect = 1;
       posePrevisScene(gl.camera, rig.nodes, preset.id, u);
       gl.renderer.render(scene, gl.camera);
       ctx2d.drawImage(gl.canvas, 0, 0, target.width, target.height);
@@ -248,4 +252,91 @@ export function startPrevisHoverLoop(
   });
 
   return stop;
+}
+
+/**
+ * Renders a matte-grey architectural clay viewport of a `SetStage` from a `SetCamera` pin using the shared WebGL
+ * renderer, returning a data URL (`image/jpeg` or `image/png`) suitable for live preview or saving as a view's 3D
+ * clay layout guide.
+ */
+export async function renderSetStageView(
+  stage: SetStage,
+  camera: SetCamera,
+  opts: {
+    width?: number;
+    height?: number;
+    look?: PrevisLook;
+    hideWalls?: SetWallSide[];
+    showCeiling?: boolean;
+    format?: "image/jpeg" | "image/png" | "image/webp";
+    quality?: number;
+  } = {},
+): Promise<string | undefined> {
+  const width = Math.max(160, Math.min(1920, Math.round(opts.width ?? 640)));
+  const height = Math.max(90, Math.min(1080, Math.round(opts.height ?? 360)));
+  retainGL();
+  try {
+    const gl = await ensureGL();
+    if (!gl) return undefined;
+    const scene = new gl.THREE.Scene();
+    const showCeiling = opts.showCeiling !== undefined ? opts.showCeiling : !opts.hideWalls?.length && camera.pos[1] < stage.height - 0.12;
+    const rig = populatePrevisScene(gl.THREE, scene, {
+      set: "room",
+      look: opts.look ?? "empty",
+      subjects: [],
+      stage,
+      hideWalls: opts.hideWalls,
+      showCeiling,
+      textureCache: gl.textures,
+    });
+    try {
+      gl.renderer.setSize(width, height, false);
+      gl.camera.aspect = width / height;
+      poseSetCamera(gl.camera, camera);
+      gl.renderer.render(scene, gl.camera);
+      const mime = opts.format ?? "image/jpeg";
+      return gl.canvas.toDataURL(mime, opts.quality ?? 0.92);
+    } finally {
+      rig.dispose();
+      gl.renderer.setSize(PREVIEW_SIZE, PREVIEW_SIZE, false);
+      gl.camera.aspect = 1;
+    }
+  } finally {
+    releaseGL();
+  }
+}
+
+/**
+ * Renders an elevated 3/4 open-top architectural cutaway clay view of a `SetStage` with the two nearest walls hidden
+ * so the entire interior room layout reads cleanly at a glance.
+ */
+export async function renderSetStageCutaway(
+  stage: SetStage,
+  opts: {
+    width?: number;
+    height?: number;
+    yawDeg?: number;
+    look?: PrevisLook;
+    format?: "image/jpeg" | "image/png" | "image/webp";
+  } = {},
+): Promise<string | undefined> {
+  const yawRad = ((opts.yawDeg ?? 42) * Math.PI) / 180;
+  const span = Math.max(stage.width, stage.depth, 2.5);
+  const dist = span * 1.45;
+  const camX = Math.sin(yawRad) * dist;
+  const camZ = Math.cos(yawRad) * dist;
+  const camY = Math.max(stage.height * 1.55, span * 1.05);
+  const hideWalls: SetWallSide[] = [camZ >= 0 ? "south" : "north", camX >= 0 ? "east" : "west"];
+  return renderSetStageView(
+    stage,
+    { pos: [camX, camY, camZ], target: [0, stage.height * 0.28, 0], lens: 38 },
+    {
+      width: opts.width ?? 1024,
+      height: opts.height ?? 576,
+      look: opts.look ?? "empty",
+      hideWalls,
+      showCeiling: false,
+      format: opts.format ?? "image/jpeg",
+    },
+  );
 }

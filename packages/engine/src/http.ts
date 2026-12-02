@@ -7,7 +7,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSyn
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_SOUNDS, slugify, type Brief, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
+import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_CATALOG, SFX_CATEGORIES, slugify, type Brief, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
 import { createHash } from "node:crypto";
 import { makeFrames, makeFullPicture, makePeaks, needsConverting } from "./media.ts";
 import { cancelInstall, checkComfy, COMFY_DEFAULT, comfyUrl, connectComfy, disconnectComfy, installModels, installStatus, OWN_WORKFLOWS, recheckComfy } from "./comfy.ts";
@@ -27,12 +27,13 @@ import { cancelSamInstall, installSam, removeSam, samStatus } from "./sam.ts";
 import { setSamToken } from "./sam-cuda.ts";
 import { cancelKokoroInstall, installKokoro, kokoroStatus, removeKokoro } from "./kokoro.ts";
 import { narrate } from "./narrate.ts";
-import { addCastPhotos, castFromSubject, wardrobeFrom, type CastPhotoRole } from "./castfrom.ts";
+import { addCastPhotos, castFromSubject, saveSetGuide, wardrobeFrom, type CastPhotoRole } from "./castfrom.ts";
 import {
   deleteLibraryEntry,
   getLibraryEntry,
   importCastFromProject,
   importFromLibrary,
+  libraryDir,
   libraryMediaFile,
   librarySyncStatus,
   listLibrary,
@@ -45,7 +46,16 @@ import { describeCast } from "./describe.ts";
 import { cancelJobs, chooseProvider, driveJobs, estimate, listJobs, makeChoices, providerRows, mergeInJobs, renameInJobs, retryJobs, spentSince, startMake, startMakeAll, startPicked, turnBudget, type MakeAsk, type SheetKind } from "./make.ts";
 import { prepareMake } from "./prepare.ts";
 import { codeRoot, compileScene, sceneEventsForProject, sceneFile } from "./scenes.ts";
-import { SFX_DIR } from "./sounds.ts";
+import {
+  addSoundFolder,
+  builtinSfxFile,
+  importSfx,
+  listSoundFolders,
+  refreshSoundIndex,
+  removeSoundFolder,
+  resolveLocalSfxFile,
+  searchSfx,
+} from "./sounds.ts";
 import { addRecording, incomingPath, type RecordingKind } from "./record.ts";
 import { listVoices, previewFile, setVoiceSettings } from "./voices.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject, visionStatus, type CutOutOptions } from "./subjects.ts";
@@ -61,7 +71,7 @@ type Next = (err?: unknown) => void;
 const TYPES: Record<string, string> = {
   ".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4", ".webm": "video/webm",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
-  ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac", ".aiff": "audio/aiff", ".flac": "audio/flac",
+  ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac", ".aiff": "audio/aiff", ".flac": "audio/flac", ".ogg": "audio/ogg",
   ".svg": "image/svg+xml", ".json": "application/json", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".stl": "model/stl", ".obj": "text/plain",
   ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
 };
@@ -365,6 +375,33 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
     if (!id && req.method === "GET") {
       await findSavedKeys();
       return json(res, 200, { settings: readSettings(), services: listServices(), capabilities: capabilities(), vision: await visionStatus(), sam: samStatus() });
+    }
+    if (id === "sounds") {
+      const payload = (force = false) => ({
+        folders: listSoundFolders(force),
+        builtinCount: SFX_CATALOG.length,
+        categories: SFX_CATEGORIES,
+        workspaceDir: join(libraryDir(), "sfx"),
+      });
+      if (!action && req.method === "GET") return json(res, 200, payload());
+      if (action === "refresh" && req.method === "POST") {
+        refreshSoundIndex();
+        return json(res, 200, payload(false));
+      }
+      if (action === "folders" && req.method === "POST") {
+        const reqBody = body as unknown as { path?: string; label?: string };
+        if (!reqBody.path?.trim()) return json(res, 400, { error: "Which folder?" });
+        try {
+          const added = addSoundFolder(reqBody.path, reqBody.label);
+          return json(res, 200, { ...payload(), added });
+        } catch (err) {
+          return json(res, 400, { error: said(err) });
+        }
+      }
+      if (action === "folders" && parts[3] && req.method === "DELETE") {
+        removeSoundFolder(parts[3]);
+        return json(res, 200, payload());
+      }
     }
     // SAM 3 on this Mac: installed in the background; the page follows along by asking for the status.
     if (id === "sam" && req.method === "GET") return json(res, 200, samStatus());
@@ -693,9 +730,17 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
     try {
       const sheetKindRaw = q.get("sheetKind");
       const sheetKind =
-        sheetKindRaw === "portrait" || sheetKindRaw === "face-sheet" || sheetKindRaw === "outfit-sheet" || sheetKindRaw === "sheet"
+        sheetKindRaw === "portrait" ||
+        sheetKindRaw === "face-sheet" ||
+        sheetKindRaw === "outfit-sheet" ||
+        sheetKindRaw === "sheet" ||
+        sheetKindRaw === "set-hero" ||
+        sheetKindRaw === "set-cutaway" ||
+        sheetKindRaw === "set-view" ||
+        sheetKindRaw === "set-tour"
           ? (sheetKindRaw as SheetKind)
           : undefined;
+      const view = q.get("view") ?? undefined;
       const castPackRaw = q.get("castPack");
       const castPack =
         castPackRaw === "split-360" || castPackRaw === "split-single" || castPackRaw === "combined" ? castPackRaw : undefined;
@@ -708,6 +753,7 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
           shot: q.get("shot") ?? undefined,
           sheet: q.get("sheet") ?? undefined,
           ...(sheetKind ? { sheetKind } : {}),
+          ...(view ? { view } : {}),
           ...(q.get("portrait") === "1" ? { portrait: true } : {}),
           ...(q.get("usePortrait") === "0" ? { usePortrait: false } : {}),
           ...(q.get("includeCastRefs") === "1" ? { includeCastRefs: true } : {}),
@@ -1358,9 +1404,25 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       files?: { name: string; data: string }[];
       look?: string;
       role?: CastPhotoRole;
+      view?: string;
     };
     try {
       return json(res, 200, await addCastPhotos(id, parts[3], body));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  if (section === "projects" && id && action === "cast" && parts[3] && parts[4] === "set-guide" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as {
+      data?: string;
+      view?: string;
+      look?: string;
+      target?: "view-guide" | "cutaway";
+      label?: string;
+    };
+    if (!body.data) return json(res, 400, { error: "Provide base64 image data for the clay guide" });
+    try {
+      return json(res, 200, await saveSetGuide(id, parts[3], { data: body.data, view: body.view, look: body.look, target: body.target, label: body.label }));
     } catch (err) {
       return json(res, 400, { error: said(err) });
     }
@@ -1404,6 +1466,53 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       } catch (err) {
         return json(res, 400, { error: said(err) });
       }
+    }
+  }
+  // Unified SFX search & auditioning (built-in 327 CC0 studio kit, local SFX folders, and project SFX assets).
+  if (section === "sounds") {
+    if (id === "search" && req.method === "GET") {
+      const q = new URL(req.url ?? "", "http://local").searchParams;
+      const num = (k: string) => {
+        const raw = q.get(k);
+        if (!raw) return undefined;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : undefined;
+      };
+      const src = q.get("source");
+      const source = src === "builtin" || src === "local" || src === "project" ? src : "all";
+      const loopParam = q.get("loopable");
+      return json(
+        res,
+        200,
+        await searchSfx({
+          query: q.get("q") ?? undefined,
+          category: q.get("category") ?? undefined,
+          source,
+          project: q.get("project") ?? undefined,
+          ...(loopParam === "1" || loopParam === "true" ? { loopable: true } : loopParam === "0" || loopParam === "false" ? { loopable: false } : {}),
+          minSeconds: num("minSeconds"),
+          maxSeconds: num("maxSeconds"),
+          limit: num("limit"),
+        }),
+      );
+    }
+    if (id === "builtin" && action && req.method === "GET") {
+      const file = builtinSfxFile(action);
+      if (!file) return json(res, 404, { error: `no sound "${action}"` });
+      return sendFile(req, res, file);
+    }
+    if (id === "local" && action && req.method === "GET") {
+      const found = resolveLocalSfxFile(action);
+      if (!found) return json(res, 404, { error: `no local sound "${action}"` });
+      return sendFile(req, res, found.file);
+    }
+  }
+  if (section === "projects" && id && action === "sfx" && parts[3] === "import" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { localId?: string; file?: string; id?: string; label?: string; copy?: boolean };
+    try {
+      return json(res, 200, await importSfx(id, body));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
     }
   }
   if (section === "projects" && id && action === "cast" && parts[3] === "library-status" && req.method === "GET") {
@@ -1697,11 +1806,12 @@ async function media(req: IncomingMessage, res: ServerResponse, parts: string[])
     if (!(path + sep).startsWith(dir + sep)) return json(res, 403, { error: "outside the project" });
     return sendFile(req, res, path);
   }
-  // beatsheet's own sound effects.
+  // beatsheet's own sound effects (327 CC0 studio FLACs + legacy short-name aliases).
   if (what === "sfx") {
     const name = rest[0] ?? "";
-    if (!(SFX_SOUNDS as readonly string[]).includes(name)) return json(res, 404, { error: `no sound "${name}"` });
-    return sendFile(req, res, join(SFX_DIR, `${name}.wav`));
+    const file = builtinSfxFile(name);
+    if (!file) return json(res, 404, { error: `no sound "${name}"` });
+    return sendFile(req, res, file);
   }
   json(res, 404, { error: "not found" });
 }

@@ -58,6 +58,15 @@ export type Settings = {
    * what checking it last said: what it runs on, and what each workflow ("scail2-animation.fast") would be missing there.
    */
   comfy?: { url: string; addedAt: string; detail?: string; ok?: boolean; device?: { type: string; name: string; memoryGb?: number }; workflows?: Record<string, string[]> };
+  /** Local sound effects folders indexed alongside beatsheet's built-in CC0 SFX kit and workspace `library/sfx/`. */
+  sounds?: { folders?: SoundFolder[] };
+};
+
+export type SoundFolder = {
+  id: string;
+  path: string;
+  label?: string;
+  addedAt: string;
 };
 
 export function readSettings(): Settings {

@@ -45,6 +45,24 @@ export { computeAudioMarkers, wrapAudioAsBlackVideo } from "./audio.ts";
 export { sceneEventsForProject } from "./scenes.ts";
 export { timelineMusicBrief } from "./generate.ts";
 export {
+  addSoundFolder,
+  builtinSfxFile,
+  generateSfx,
+  importSfx,
+  listSoundFolders,
+  refreshSoundIndex,
+  removeSoundFolder,
+  resolveLocalSfxFile,
+  searchSfx,
+  SFX_DIR,
+  type LocalSfxEntry,
+  type SoundFolderStatus,
+  type UnifiedSfxHit,
+  type UnifiedSfxSearchOpts,
+  type UnifiedSfxSearchResult,
+  type UnifiedSfxSource,
+} from "./sounds.ts";
+export {
   deleteLibraryEntry,
   getLibraryEntry,
   importCastFromProject,

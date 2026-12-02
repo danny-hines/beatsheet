@@ -268,6 +268,24 @@ function castFingerprint(
     headlessCut: l.headlessCut,
     voiceSheet: one(l.voiceSheet),
     voiceSheets: many(l.voiceSheets),
+    cutaway: one(l.cutaway),
+    cutaways: many(l.cutaways),
+    tour: one(l.tour),
+    tours: many(l.tours),
+    views: l.views?.length
+      ? l.views.map((v) => ({
+          id: v.id,
+          label: v.label,
+          anchor: v.anchor || undefined,
+          about: v.about || undefined,
+          facing: v.facing,
+          lightSide: v.lightSide,
+          camera: v.camera,
+          guide: one(v.guide),
+          asset: one(v.asset),
+          takes: many(v.takes),
+        }))
+      : undefined,
     sheet: one(l.sheet),
     sheets: many(l.sheets),
     images: many(l.images),
@@ -283,6 +301,8 @@ function castFingerprint(
     masked: m.masked || undefined,
     about: m.about || undefined,
     wears: m.wears || undefined,
+    spatial: m.spatial || undefined,
+    stage: m.stage || undefined,
     ...lookShape(m),
     seen: seen.length ? seen : undefined,
     variants: m.variants?.length
@@ -290,6 +310,7 @@ function castFingerprint(
           id: v.id,
           about: v.about,
           faceAbout: v.faceAbout || undefined,
+          setMode: v.setMode || undefined,
           ...lookShape(v),
         }))
       : undefined,

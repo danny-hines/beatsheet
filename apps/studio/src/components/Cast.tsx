@@ -4,7 +4,7 @@
  * describe it and make its sheet (clean views that models are given to match).
  */
 import type { MakeJob, SheetKind } from "@beatsheet/engine";
-import { castOf, lookGiven, mergeLook, PICTURES_EACH, renameCast, speakerLabel, type Asset, type CastMember, type Project } from "@beatsheet/schema";
+import { castOf, lookGiven, mergeLook, PICTURES_EACH, renameCast, setAnchorAsset, speakerLabel, type Asset, type CastMember, type Project } from "@beatsheet/schema";
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { hideBroken, posterUrl } from "../lib";
 import { matchesCastQuery, searchTokens } from "../librarySearch";
@@ -13,6 +13,7 @@ import { actions, useProject, useStore } from "../store";
 import { comparePrice, Failed, fitOf, madeWith, modelLabel, MultiModelPicker, pickOf, useChoices, useMake, WhyNot } from "./Takes";
 import { Viewer } from "./Viewer";
 import { AddPhotoTile, CharacterSteps, hasFileDrop, isOwnPhoto, NonHumanSteps, Picture, PICTURE_DRAG, PropScalePanel, uploadCastPhotos, WardrobeSteps } from "./CastSteps";
+import { SetSteps } from "./SetSteps";
 import { pullCastFromLibrary, saveCastToLibrary, useProjectLibraryStatus } from "./CastLibraryModal";
 import { PopMenu, TextField } from "./ui";
 import { VoicePicker } from "./Voices";
@@ -201,6 +202,7 @@ export const castPicture = (p: Project, m: CastMember): string | undefined =>
   m.faceSheet ??
   m.outfitSheet ??
   m.variants?.find((v) => v.outfitSheet)?.outfitSheet ??
+  (m.kind === "place" ? setAnchorAsset(m) ?? m.cutaway : undefined) ??
   m.sheet ??
   m.images?.[0] ??
   m.seen?.find((s) => p.assets.find((a) => a.id === s.asset)?.kind === "image")?.asset;
@@ -489,22 +491,47 @@ function CastPanel({ id }: { id: string }) {
     edit((x) => void delete x.library);
     setLibMsg(undefined);
   };
-  const makeIt = (sheetKind: SheetKind, opts?: { usePortrait?: boolean }) => {
+  const makeIt = (sheetKind: SheetKind, opts?: { usePortrait?: boolean; view?: string; op?: "image" | "video" }) => {
+    const op = opts?.op ?? (sheetKind === "set-tour" ? "video" : "image");
     const ask = {
-      op: "image" as const,
+      op,
       sheet,
       sheetKind,
-      count,
+      count: op === "video" ? 1 : count,
+      ...(opts?.view ? { view: opts.view } : {}),
       ...(sheetKind === "portrait" ? { portrait: true } : {}),
       ...(opts?.usePortrait === false ? { usePortrait: false } : {}),
     };
-    void make(picks?.length ? activePicks.map((x) => ({ ...ask, ...pickOf(x) })) : ask);
+    void make(op === "image" && picks?.length ? activePicks.map((x) => ({ ...ask, ...pickOf(x) })) : ask);
+  };
+  const makeMany = (items: { kind: SheetKind; view?: string }[]) => {
+    if (!items.length) return;
+    const asks = items.flatMap((it) => {
+      const base = { op: "image" as const, sheet, sheetKind: it.kind, ...(it.view ? { view: it.view } : {}), count };
+      return picks?.length ? activePicks.map((x) => ({ ...base, ...pickOf(x) })) : [base];
+    });
+    void make(asks);
   };
 
   const footage = (m.seen ?? []).map((s) => p.assets.find((a) => a.id === s.asset)).filter((a): a is Asset => !!a);
   const photos = footage.filter((a) => a.kind === "image");
   const clips = footage.length - photos.length;
-  const canMake = !!(m.about || m.wears || m.outfit || variant?.about || variant?.outfit || m.outfitSheet || m.faceSheet || photos.length || given.length || borrowed?.length);
+  const canMake = !!(
+    m.about ||
+    m.wears ||
+    m.outfit ||
+    m.spatial?.surfaces ||
+    m.spatial?.zones ||
+    m.stage ||
+    m.views?.length ||
+    variant?.about ||
+    variant?.outfit ||
+    m.outfitSheet ||
+    m.faceSheet ||
+    photos.length ||
+    given.length ||
+    borrowed?.length
+  );
   const nShots = perLook.get(look) ?? 0;
   const lookName = variant ? `@${id}/${variant.id}` : `@${id}`;
   // Where what's made comes from, said once, under the buttons.
@@ -764,6 +791,23 @@ function CastPanel({ id }: { id: string }) {
             edit={edit}
             describe={describeLink}
           />
+        ) : m.kind === "place" ? (
+          <SetSteps
+            key={look}
+            projectId={projectId}
+            member={m}
+            variant={variant}
+            lookName={lookName}
+            plainLabel={PLAIN_LABEL[m.kind]}
+            going={going.filter((j) => j.sheet === sheet)}
+            canMake={!!activePicks.length && !sending && canMake}
+            makeSummary={makeSummary}
+            onMake={makeIt}
+            onMakeMany={makeMany}
+            onSwitchToPlain={() => setLook(PLAIN)}
+            edit={edit}
+            describe={describeLink}
+          />
         ) : (
           <>
             <label>
@@ -805,7 +849,7 @@ function CastPanel({ id }: { id: string }) {
             {m.kind === "prop" && !variant && <PropScalePanel projectId={projectId} member={m} edit={edit} />}
           </>
         )}
-        {m.kind !== "character" && m.kind !== "wardrobe" && (
+        {m.kind !== "character" && m.kind !== "wardrobe" && m.kind !== "place" && (
           <p className="dim small">
             {sources}. New ones wait in Kept until you drag one into a slot{given.length ? "" : " (the first goes into slot 1)"}.
           </p>
@@ -820,9 +864,17 @@ function CastPanel({ id }: { id: string }) {
                 ? "A 360° face sheet"
                 : failed.sheetKind === "outfit-sheet"
                   ? "An outfit sheet"
-                  : failed.sheetKind === "portrait" || failed.portrait
-                    ? "A portrait"
-                    : "A sheet"
+                  : failed.sheetKind === "set-hero"
+                    ? "The master set view"
+                    : failed.sheetKind === "set-cutaway"
+                      ? "A dollhouse cutaway"
+                      : failed.sheetKind === "set-view"
+                        ? `Angle ${failed.view ?? "view"}`
+                        : failed.sheetKind === "set-tour"
+                          ? "A set walkthrough video"
+                          : failed.sheetKind === "portrait" || failed.portrait
+                            ? "A portrait"
+                            : "A sheet"
             }
             retry={(j) => void retry(j)}
             dismiss={dismiss}

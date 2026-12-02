@@ -43,7 +43,7 @@ Distilled craft rules for crisp, agency-grade SaaS, product, and brand motion de
   - Cuts, shape morphs, and UI locks want subtle **`ui-pop-soft`**, **`marimba-click`**, **`tick`**, **`suction`**, or **`sub-hit`** (gain `0.25–0.5`).
   - Avoid cliché cash-register dings or long mechanical typing loops on sleek SaaS videos.
   - **Vary `pitch` (`0.94–1.18`) and `gain`** across repeated UI clicks/staggered cards (e.g. subtle ascending `0.95 → 1.02 → 1.10` ratchet) so lists feel musical instead of robotic.
-  - Layer a quiet looping ambient bed (`type: "bed"`, `sound: "air-bed"` or `"pad-warm"`, `gain: 0.12–0.2`, with `fadeIn`/`fadeOut` and anchor-bound `env` dips) underneath sparse motion sections so silence never feels like an audio drop.
+  - Layer a quiet looping ambient bed (`type: "bed"`, `sound: "bed-room-tone"` or `"bed-pad-warm"` — legacy aliases `"air-bed"`/`"pad-warm"` also work — `gain: 0.12–0.25`, with `fadeIn`/`fadeOut` and anchor-bound `env` dips) underneath sparse motion sections so silence never feels like an audio drop. Call `search_sfx` to find the exact CC0 studio sound or local library match before calling `generate_sfx`.
   - Sit music **8–10 dB below** narration/SFX; pass `fromCut: true` to `generate_music` so beat/section turns match your cut's actual shot cadence.
 
 ## 4. Technical Rendering Pitfalls Checklist

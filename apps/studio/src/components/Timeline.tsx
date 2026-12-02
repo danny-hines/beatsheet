@@ -284,6 +284,9 @@ export function Timeline() {
             {marks.in !== undefined ? formatTime(marks.in) : "…"} → {marks.out !== undefined ? formatTime(marks.out) : "…"} <Icon name="close" size={10} />
           </button>
         )}
+        <button onClick={() => actions.setSoundsOpen(true)} title="Browse, audition and drop built-in & local sound effects">
+          <Icon name="music" size={12} /> Sounds
+        </button>
         <Mixer />
         <button onClick={() => zoomTo(z / 1.5)} title="Zoom out" aria-label="Zoom out"><Icon name="minus" size={12} /></button>
         <button onClick={() => zoomTo(0)}>Fit</button>

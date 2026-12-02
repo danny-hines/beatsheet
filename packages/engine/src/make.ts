@@ -27,6 +27,7 @@ import {
   castPrompt,
   fewestStillRefs,
   chooseModels,
+  describeLightSide,
   draftOf,
   driveWindow,
   extendPromptFor,
@@ -41,16 +42,21 @@ import {
   missingFromFrames,
   OWN_HARDWARE,
   packCastPictures,
+  parseCastKey,
   preferredOf,
   providersOf,
   realPeople,
+  resolveSetViews,
   resolveTimeline,
   resolveWardrobe,
+  setAnchorAsset,
+  setAnchorView,
   shapeOf,
   shotNeeds,
   speechOnShot,
   speechWindow,
   takeLead,
+  visibleZonesForFacing,
   type Asset,
   type AudioRef,
   type AudioRefRole,
@@ -72,6 +78,7 @@ import {
   type Project,
   type PromptLint,
   type Quality,
+  type ResolvedSetView,
   type ServiceState,
   type Shot,
   type ShotContent,
@@ -135,7 +142,17 @@ import { getSecret, readSettings, updateSettings } from "./settings.ts";
 import { listProjects, loadFile, loadProject, updateFile, updateProject } from "./store.ts";
 
 /** Which kind of cast reference still or video a sheet job makes. */
-export type SheetKind = "portrait" | "face-sheet" | "outfit-sheet" | "sheet" | "voice-sheet" | "prop-scale";
+export type SheetKind =
+  | "portrait"
+  | "face-sheet"
+  | "outfit-sheet"
+  | "sheet"
+  | "voice-sheet"
+  | "prop-scale"
+  | "set-hero"
+  | "set-cutaway"
+  | "set-view"
+  | "set-tour";
 
 export type MakeJob = {
   id: string;
@@ -145,8 +162,10 @@ export type MakeJob = {
   shot?: string;
   /** The cast member (or variant) it's a sheet for. */
   sheet?: string;
-  /** Which kind of cast picture it's making (portrait, 360° face sheet, headless outfit turnaround, or legacy combined sheet). */
+  /** Which kind of cast picture or set view it's making. */
   sheetKind?: SheetKind;
+  /** For a set (`kind: "place"`): which named camera angle (`views[].id`) this job generates, e.g. "master" or "desk-reverse". */
+  view?: string;
   /** Legacy flag: true when making a portrait rather than a sheet. */
   portrait?: true;
   op: MakeOp;
@@ -401,10 +420,12 @@ export type MakeAsk = Partial<Omit<MakeRequest, "op" | "draft" | "start" | "end"
   /** A cast member (or variant: cat/heist) it's a sheet for: the stills join its pictures. */
   sheet?: string;
   /**
-   * With `sheet`: which kind of cast sheet to make ("portrait", "face-sheet" for a 360° 6-panel face turnaround,
-   * "outfit-sheet" for a headless/ghost-mannequin front+back outfit turnaround, or "sheet" for a combined sheet).
+   * With `sheet`: which kind of cast sheet or set angle to make ("portrait", "face-sheet", "outfit-sheet", "sheet",
+   * "voice-sheet", "prop-scale", or for sets: "set-hero", "set-cutaway", "set-view", "set-tour").
    */
   sheetKind?: SheetKind;
+  /** With `sheet` on a set (`kind: "place"`): which named camera view id to generate (e.g. "master", "desk-reverse"). */
+  view?: string;
   /**
    * With `sheet`, for a character: a head-and-shoulders portrait instead (shorthand for `sheetKind: "portrait"`).
    */
@@ -464,8 +485,8 @@ export type MakeAsk = Partial<Omit<MakeRequest, "op" | "draft" | "start" | "end"
    * Without it, a generated shot whose takes used audioRefs keeps them unless this take copies movement or lip-syncs; null for none.
    */
   audioRefs?: AudioRefAsk[] | null;
-  /** Additional multimodal reference videos (speaking character voiceSheets, prop scale clips, voice MP4s). Pass null to clear inherited videoRefs. */
-  videoRefs?: (VideoRef | { kind: "cast-video"; cast: string; asset?: string } | { kind: "prop-scale"; cast: string; asset?: string })[] | null;
+  /** Additional multimodal reference videos (speaking character voiceSheets, prop scale clips, set walkthrough tours, voice MP4s). Pass null to clear inherited videoRefs. */
+  videoRefs?: (VideoRef | { kind: "cast-video"; cast: string; asset?: string } | { kind: "prop-scale"; cast: string; asset?: string } | { kind: "set-tour"; cast: string; asset?: string })[] | null;
   /** Seamlessly extend an existing video clip from its final frame and trailing momentum (`"take"` uses the shot's current clip). */
   extend?: { asset: string; from?: number; to?: number; mode?: ExtendMode } | null;
   /** True when intentionally generating a multi-shot 12–30s sequence (skips single-continuous-shot advice). */
@@ -490,12 +511,260 @@ export type FullRequest = MakeRequest & {
   cameraKind?: CameraKind;
 };
 
-/** Resolves which kind of cast reference still a `sheet` request asks for. */
-function effectiveSheetKind(member: CastMember, ask: Pick<MakeAsk, "sheetKind" | "portrait">): SheetKind {
+/** Resolves which kind of cast reference still or video a `sheet` request asks for. */
+function effectiveSheetKind(member: CastMember, ask: Pick<MakeAsk, "sheetKind" | "portrait" | "view" | "op">): SheetKind {
   if (ask.sheetKind) return ask.sheetKind;
   if (ask.portrait) return "portrait";
   if (member.kind === "wardrobe") return "outfit-sheet";
+  if (member.kind === "place") {
+    if (ask.op === "video") return "set-tour";
+    if (ask.view) return "set-view";
+  }
   return "sheet";
+}
+
+const isSetSheetKind = (k: SheetKind | undefined): k is "set-hero" | "set-cutaway" | "set-view" | "set-tour" =>
+  k === "set-hero" || k === "set-cutaway" || k === "set-view" || k === "set-tour";
+
+/** Builds spatial, light-inverted prompts for multi-angle set generation (`set-hero`, `set-cutaway`, `set-view`, `set-tour`). */
+function setSheetPrompt(
+  member: CastMember,
+  sheetKey: string,
+  style: string | undefined,
+  kind: "set-hero" | "set-cutaway" | "set-view" | "set-tour",
+  variant?: NonNullable<CastMember["variants"]>[number],
+  view?: ResolvedSetView,
+): string {
+  const styleTail = style ? ` In the style of @${style}.` : "";
+  const isRedress = !!variant && variant.setMode === "redress";
+  const surfaces = isRedress ? undefined : member.spatial?.surfaces?.trim();
+  const zones = isRedress ? undefined : member.spatial?.zones;
+  const lightNote = isRedress ? undefined : member.spatial?.light?.trim();
+
+  if (kind === "set-tour") {
+    const tourParts = [
+      `Slow, steady, continuous architectural camera walkthrough smoothly panning and gliding across the empty @${sheetKey} to reveal adjacent walls, openings, furniture and room layout seamlessly.`,
+      surfaces ? `Consistent architectural materials throughout: ${surfaces}.` : undefined,
+      lightNote ? `Locked exposure and lighting: ${lightNote}.` : undefined,
+      variant?.about?.trim() ? `Look, dressing and lighting throughout: ${variant.about.trim()}.` : undefined,
+      "Empty of people, smooth cinematic gimbal motion, no sudden cuts, no morphing furniture, no text or labels.",
+    ].filter(Boolean);
+    return `${tourParts.join(" ")}${styleTail}`.trim();
+  }
+
+  if (kind === "set-cutaway") {
+    const zoneList = zones
+      ? (["north", "east", "south", "west", "center"] as const)
+          .filter((z) => zones[z]?.trim())
+          .map((z) => `${z}: ${zones[z]!.trim()}`)
+          .join("; ")
+      : "";
+    const parts = [
+      `An elevated three-quarter isometric open-top architectural cutaway photograph of @${sheetKey} with the ceiling and two camera-facing walls cleanly removed so the entire room floorplan and all furniture placements are clearly visible at once.`,
+      isRedress && variant.about?.trim() ? `Re-dressed room aesthetic, furniture and finishes: ${variant.about.trim()}.` : undefined,
+      surfaces ? `Exact materials and palette: ${surfaces}.` : undefined,
+      zoneList ? `Complete spatial layout: ${zoneList}.` : undefined,
+      "Even architectural daylight so every wall and corner reads clearly, empty of people, clean studio backdrop outside the cutaway walls, strictly NO text, NO labels, NO room numbers, NO measurements and NO arrows.",
+    ].filter(Boolean);
+    return `${parts.join(" ")}${styleTail}`.trim();
+  }
+
+  // Redress / era-transformation variant (e.g. 90s office -> modern office): preserve ONLY the architectural room shell
+  // & camera geometry while completely replacing furniture, hardware, decor, finishes, and lighting.
+  if (isRedress) {
+    const diff = variant.about?.trim() || "the re-imagined room style, furniture, decor and lighting";
+    const angleDesc = view?.label ? ` (${view.label})` : "";
+    const isMaster = kind === "set-hero" || !!view?.anchor;
+    const parts = isMaster
+      ? [
+          `A complete era and decor transformation of @${sheetKey}${angleDesc}: ${diff}.`,
+          "Keep ONLY the architectural room shell and camera geometry (exact wall layout, window opening position, doorway position, floor bounds, camera height, framing and focal length) so it aligns seamlessly for a before-and-after room transformation.",
+          "Completely REPLACE all dated furniture, hardware, clutter, wall finishes, decor and dim lighting from the base era with the new furniture, decor, surfaces and lighting described above — do NOT retain outdated items from the base photo.",
+          view?.lightSide ? describeLightSide(view.lightSide) : undefined,
+          "One single seamless eye-level photograph of the empty room, no people, no text or labels, no split panels, no matte-grey clay blocks or wireframe lines.",
+        ]
+      : [
+          `A single eye-level photograph of @${sheetKey} from a specific camera angle — ${view?.label ?? "alternate angle"}${view?.about?.trim() ? `: ${view.about.trim()}` : ""}.`,
+          `Transformed room style, furniture, decor and lighting: ${diff}.`,
+          "Match the exact new furniture designs, surfaces, color palette and lighting established in the transformed master view, while keeping the exact room shell, openings and camera perspective for this angle — do NOT copy dated objects or dim lighting from the earlier era.",
+          view?.lightSide ? describeLightSide(view.lightSide) : undefined,
+          "One single seamless eye-level photograph of the empty room, no people, no text or labels, no split panels, no matte-grey clay blocks or wireframe lines.",
+        ];
+    return `${parts.filter(Boolean).join(" ")}${styleTail}`.trim();
+  }
+
+  const isVariantRelight = !!variant && !!view?.baseAsset;
+  if (isVariantRelight) {
+    const diff = variant.about?.trim() || "the updated lighting and state";
+    const angleDesc = view?.label ? ` (${view.label})` : "";
+    const parts = [
+      `The exact same camera angle and framing of @${sheetKey}${angleDesc} in a new state/lighting: ${diff}.`,
+      "Preserve the exact room geometry, camera position, focal length, walls, openings, furniture placement, and every object on surfaces pixel-for-pixel from the base angle — change ONLY the lighting, atmosphere, time of day, and state described above.",
+      "One single seamless eye-level photograph of the empty room, no people, no text or labels, no split panels.",
+    ];
+    return `${parts.join(" ")}${styleTail}`.trim();
+  }
+
+  const facing = view?.facing;
+  const vis = visibleZonesForFacing(zones, facing);
+  const visibleParts = [
+    vis.ahead ? `Ahead in frame: ${vis.ahead}` : undefined,
+    vis.left ? `To camera-left: ${vis.left}` : undefined,
+    vis.right ? `To camera-right: ${vis.right}` : undefined,
+    vis.center ? `Center foreground/midground: ${vis.center}` : undefined,
+  ].filter(Boolean);
+
+  const lead =
+    kind === "set-hero"
+      ? `A wide establishing eye-level photograph of @${sheetKey}${view?.label ? ` (${view.label})` : ""}: ${view?.about?.trim() || "wide three-quarter corner view showing two primary walls, floor, ceiling, key furniture and main light motivation clearly"}.`
+      : `A single eye-level photograph of @${sheetKey} from a specific camera angle — ${view?.label ?? "alternate angle"}${view?.about?.trim() ? `: ${view.about.trim()}` : ""}.`;
+
+  const parts = [
+    lead,
+    surfaces ? `Architectural materials & palette (keep identical across every angle): ${surfaces}.` : undefined,
+    visibleParts.length ? `${visibleParts.join(". ")}.` : undefined,
+    vis.behind ? `Behind the camera (NOT visible in this frame — do not place these elements on the walls ahead): ${vis.behind}.` : undefined,
+    view?.lightSide ? describeLightSide(view.lightSide, lightNote) : lightNote ? `Lighting motivation: ${lightNote}.` : undefined,
+    "Empty of people, realistic natural camera perspective, strictly one single seamless frame (no text, no labels, no split panels, no cutaway edges, no matte-grey clay blocks or wireframe lines).",
+  ].filter(Boolean);
+  return `${parts.join(" ")}${styleTail}`.trim();
+}
+
+/**
+ * Resolves star-topology reference pictures (and explicit numbered role instructions) for a set generation request:
+ * - `set-hero`: uses the view's 3D clay `guide` when present (or base anchor on a state variant, or raw `seen` photos).
+ * - `set-cutaway`: anchors on the settled hero/master view (plus optional style).
+ * - `set-view` (plain): star topology `[heroAnchor, view.guide, cutaway]` (depth 1 — never chained angle→angle→angle!).
+ * - `set-view` (relight variant): 1:1 relight `[baseViewAsset, variantHeroAsset]` keeping every object pixel-locked.
+ * - `set-view` (redress variant): master transforms `[baseHero, masterGuide]` locking room shell; secondary angles use
+ *   `[variantHero, view.guide]` (zero old-era visual bleed!) or `[variantHero, baseViewAsset]` when no 3D clay guide exists.
+ */
+function setLookRefs(
+  project: Project,
+  member: CastMember,
+  variant: NonNullable<CastMember["variants"]>[number] | undefined,
+  kind: "set-hero" | "set-cutaway" | "set-view" | "set-tour",
+  view: ResolvedSetView | undefined,
+  pictures: number,
+  styled: string | undefined,
+): { refs: string[]; start?: string; words: string } {
+  const isImg = (id: string | undefined): id is string => !!id && project.assets.some((a) => a.id === id && a.kind === "image");
+  const stylePic = styled ? project.cast?.find((m) => m.id === styled)?.images?.[0] : undefined;
+  const who = member.name || member.id;
+  const isRedress = !!variant && variant.setMode === "redress";
+  const baseHero = setAnchorAsset(member);
+  const variantHero = variant ? resolveSetViews(member, variant).find((v) => v.anchor && !v.inherited && v.asset)?.asset : undefined;
+  const variantCutaway = variant?.cutaway && isImg(variant.cutaway) ? variant.cutaway : undefined;
+  const cutaway = variantCutaway ?? (!isRedress && isImg(member.cutaway) ? member.cutaway : undefined);
+  const guide = isImg(view?.guide) ? view!.guide : undefined;
+
+  if (kind === "set-tour") {
+    const hero = (variant ? variantHero ?? baseHero : baseHero) ?? (member.seen ?? []).map((s) => s.asset).find(isImg);
+    return {
+      refs: [],
+      ...(hero ? { start: hero } : {}),
+      words: "",
+    };
+  }
+
+  const slots: { asset: string; desc: string }[] = [];
+  const push = (asset: string | undefined, desc: string) => {
+    if (!isImg(asset) || slots.some((s) => s.asset === asset)) return;
+    slots.push({ asset, desc });
+  };
+
+  if (kind === "set-cutaway") {
+    const anchor = variant ? variantHero ?? baseHero : baseHero;
+    push(anchor, `is the approved establishing view of ${who}: match its exact flooring, wall paint, trim, window design, furniture styles, colors and materials inside the cutaway`);
+    if (!slots.length) {
+      for (const p of (member.seen ?? []).map((s) => s.asset).filter(isImg).slice(0, Math.max(1, pictures - (stylePic ? 1 : 0)))) {
+        push(p, `is a photo of ${who}: reproduce its layout, furniture and materials faithfully`);
+      }
+    }
+  } else if (isRedress) {
+    const isMaster = kind === "set-hero" || !!view?.anchor;
+    if (isMaster) {
+      // Transform master from the base era's master (locking exact camera & room shell for A->B transition!) + optional 3D clay guide.
+      const shellBase = (view?.baseAsset && isImg(view.baseAsset) ? view.baseAsset : undefined) ?? baseHero;
+      push(
+        shellBase,
+        `is the base-era master view of ${who}: keep ONLY its architectural shell (walls, window opening, door, floor bounds, camera position, framing and focal length) so before-and-after shots align seamlessly, while completely replacing its dated furniture, hardware, decor, finishes and lighting`,
+      );
+      if (guide) {
+        push(
+          guide,
+          `is the neutral 3D greybox layout guide confirming the exact wall openings, camera perspective and furniture zones for ${who} (never draw matte-grey clay or wireframe lines)`,
+        );
+      }
+    } else {
+      // Secondary redressed angles: anchor on the settled transformed master + era-neutral 3D clay guide (zero old-era visual clutter!).
+      if (variantHero) {
+        push(
+          variantHero,
+          `is the settled transformed master view of ${who}: match its exact new furniture designs, hardware, surfaces, wall finishes, color palette and lighting — NOT its camera angle`,
+        );
+      }
+      if (guide) {
+        push(
+          guide,
+          `is the neutral 3D greybox camera layout guide for this exact camera angle: follow its exact camera position, focal length, perspective, wall openings and furniture placement zones faithfully, dressed entirely in the new look from ${variantHero ? "Image 1" : "the prompt"}`,
+        );
+      } else if (view?.baseAsset && isImg(view.baseAsset)) {
+        push(
+          view.baseAsset,
+          `shows this exact camera angle and architectural shell from the earlier era: match ONLY its camera position, framing, walls, window and doorway placement, completely replacing every outdated object, finish and dim light with the new look from ${variantHero ? "Image 1" : "the prompt"}`,
+        );
+      }
+      if (variantCutaway) {
+        push(variantCutaway, `is the transformed cutaway floorplan of ${who} showing where every wall and furniture piece sits`);
+      }
+    }
+  } else if (variant && view?.baseAsset && isImg(view.baseAsset)) {
+    // 1:1 state variant relight: pixel-lock geometry to the base view, and match lighting mood to the variant's hero when settled.
+    push(view.baseAsset, `is this exact camera angle of ${who} in its base state: preserve every wall, window, door, furniture piece and object in the exact same position and framing, changing ONLY the lighting and state`);
+    if (variantHero && variantHero !== view.baseAsset && !view.anchor) {
+      push(variantHero, `shows the settled lighting mood, color temperature and atmosphere for this variant of ${who} from another angle — match its lighting character closely`);
+    }
+  } else if (kind === "set-hero") {
+    if (guide) {
+      push(guide, `is a 3D greybox camera layout guide for ${who}: follow its exact room proportions, wall openings (windows/doors), furniture placement and camera perspective faithfully, replacing all matte-grey geometry and wireframe lines with realistic materials, surfaces and natural lighting`);
+    } else if (variant && baseHero) {
+      push(baseHero, `is the base establishing view of ${who}: keep its exact architecture, camera framing, furniture placement and props, changing only the lighting and state for this look`);
+    } else {
+      const photos = (member.seen ?? []).map((s) => s.asset).filter(isImg).slice(0, Math.max(1, pictures - (stylePic ? 1 : 0)));
+      for (const p of photos) {
+        push(p, `is a reference photo of ${who}: match its architecture, layout, colors and details`);
+      }
+    }
+  } else {
+    // set-view on plain look: strict Star Topology [heroAnchor, 3D clay guide, dollhouse cutaway].
+    const hero = baseHero && baseHero !== view?.asset ? baseHero : baseHero;
+    if (hero && !view?.anchor) {
+      push(hero, `is the master establishing view of ${who}: match its exact architectural materials, flooring, wall color, trim, furniture designs, palette and photographic look — NOT its camera angle`);
+    }
+    if (guide) {
+      push(guide, `is a 3D greybox camera layout guide for this exact camera angle: follow its exact camera position, focal length, perspective, wall openings and furniture placement faithfully, replacing all matte-grey blocks and wireframe lines with realistic materials and details from ${hero && !view?.anchor ? "Image 1" : "the prompt"}`);
+    }
+    if (cutaway) {
+      push(cutaway, `is the open-top cutaway floorplan of ${who}: follow where every wall, window, doorway and furniture piece sits spatially relative to the rest of the room (never draw a cutaway border or top-down view)`);
+    }
+    if (!slots.length) {
+      for (const p of (member.seen ?? []).map((s) => s.asset).filter(isImg).slice(0, Math.max(1, pictures - (stylePic ? 1 : 0)))) {
+        push(p, `is a reference photo of ${who}: match its layout, materials and atmosphere`);
+      }
+    }
+  }
+
+  const maxSlots = Math.max(1, pictures - (stylePic ? 1 : 0));
+  const picked = slots.slice(0, maxSlots);
+  if (stylePic && isImg(stylePic) && picked.length < pictures && !picked.some((s) => s.asset === stylePic)) {
+    picked.push({ asset: stylePic, desc: "shows the visual style to draw it in, not who or what is in it" });
+  }
+  const refs = picked.map((s) => s.asset);
+  const words = picked.length
+    ? `Reference pictures, in order: ${picked.map((s, i) => `Image ${i + 1} ${s.desc}`).join("; ")}.`
+    : "";
+  return { refs, words };
 }
 
 /**
@@ -528,12 +797,15 @@ function sheetPrompt(
   kind: SheetKind,
   variant?: NonNullable<CastMember["variants"]>[number],
   allCast?: CastMember[],
+  view?: ResolvedSetView,
 ): string {
   if (member.kind === "style") return `A single still that shows the look of @${id}.`;
-  if (member.kind === "place")
+  if (member.kind === "place") {
+    if (isSetSheetKind(kind)) return setSheetPrompt(member, id, style, kind, variant, view);
     return style
       ? `A wide establishing view of @${id}, empty of people, nothing else in the picture and no text or labels, in the style of @${style}.`
       : `A wide establishing photograph of @${id} in even daylight, empty of people, nothing else in the picture and no text or labels.`;
+  }
   if (member.kind === "prop") {
     const scaleNote = member.realSize ? ` Real-world scale: ${member.realSize}.` : "";
     const views = `front, three-quarter, side, and back orthographic views arranged cleanly side by side on ${FLAT_BG}, ${ORTHO_CAM}, consistent scale and surface wear across every view.${scaleNote}`;
@@ -812,10 +1084,14 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   const { project } = loadProject(projectId, ask.cut);
   const shot = ask.shot ? project.shots.find((s) => s.id === ask.shot) : undefined;
   if (ask.shot && !shot) throw new Error(`No shot "${ask.shot}" in this cut`);
-  const [castId, variantId] = (ask.sheet ?? "").split("/");
+  const parsedSheet = ask.sheet ? parseCastKey(ask.sheet) : undefined;
+  const castId = parsedSheet?.id ?? "";
+  const variantId = parsedSheet?.variant;
+  const sheetBase = parsedSheet ? (variantId ? `${castId}/${variantId}` : castId) : undefined;
   const member = ask.sheet ? project.cast?.find((m) => m.id === castId) : undefined;
   if (ask.sheet && (!member || (variantId && !member.variants?.some((v) => v.id === variantId)))) throw new Error(`No cast member "${ask.sheet}"`);
-  const sheetKind = member ? effectiveSheetKind(member, ask) : undefined;
+  const askViewId = ask.view ?? parsedSheet?.view;
+  const sheetKind = member ? effectiveSheetKind(member, { ...ask, view: askViewId }) : undefined;
   if (member && (sheetKind === "portrait" || sheetKind === "face-sheet" || sheetKind === "voice-sheet") && member.kind !== "character") {
     throw new Error(`A ${sheetKind === "portrait" ? "portrait" : sheetKind === "face-sheet" ? "face sheet" : "voice sheet"} is of a character; @${castId} is a ${member.kind}`);
   }
@@ -825,8 +1101,11 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   if (member && sheetKind === "prop-scale" && member.kind !== "prop") {
     throw new Error(`A prop scale video is of a prop; @${castId} is a ${member.kind}`);
   }
-  if (member && (sheetKind === "voice-sheet" || sheetKind === "prop-scale") && ask.op !== "video") {
-    throw new Error(`A ${sheetKind === "voice-sheet" ? "voice sheet" : "prop scale reference"} is a video clip (use op: "video")`);
+  if (member && isSetSheetKind(sheetKind) && member.kind !== "place") {
+    throw new Error(`A ${sheetKind} is for a set; @${castId} is a ${member.kind}`);
+  }
+  if (member && (sheetKind === "voice-sheet" || sheetKind === "prop-scale" || sheetKind === "set-tour") && ask.op !== "video") {
+    throw new Error(`A ${sheetKind === "voice-sheet" ? "voice sheet" : sheetKind === "prop-scale" ? "prop scale reference" : "set walkthrough"} is a video clip (use op: "video")`);
   }
   if (member?.kind === "character" && (member.nonHuman || member.masked) && (sheetKind === "face-sheet" || sheetKind === "outfit-sheet")) {
     throw new Error(
@@ -834,6 +1113,15 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     );
   }
   const variant = member && variantId ? member.variants?.find((v) => v.id === variantId) : undefined;
+  const resolvedSetViews = member?.kind === "place" ? resolveSetViews(member, variant) : [];
+  const targetView: ResolvedSetView | undefined =
+    member?.kind === "place" && isSetSheetKind(sheetKind)
+      ? askViewId
+        ? resolvedSetViews.find((v) => v.id === askViewId) ?? { id: askViewId, label: askViewId === "master" ? "Master corner" : askViewId }
+        : sheetKind === "set-hero"
+          ? setAnchorView(member, variant) ?? { id: "master", label: "Master corner", anchor: true }
+          : undefined
+      : undefined;
   const needs = shot ? shotNeeds(project, shot.id, ask.op) : undefined;
   const format = project.formats[0]!;
   if (ask.fromDraft) {
@@ -895,10 +1183,10 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   // The style made shots are drawn in; a sheet takes its member's own when it has one, and names it in its prompt.
   const style = (id: string | undefined) => (id && project.cast?.some((m) => m.id === id && m.kind === "style") ? id : undefined);
   const lookStyle = style(project.look?.style);
-  const prompt = (ask.prompt ?? needs?.prompt ?? (member ? sheetPrompt(member, ask.sheet!, style(member.style) ?? lookStyle, sheetKind!, variant, project.cast) : "")).trim();
+  const prompt = (ask.prompt ?? needs?.prompt ?? (member ? sheetPrompt(member, sheetBase!, style(member.style) ?? lookStyle, sheetKind!, variant, project.cast, targetView) : "")).trim();
   const shotCast = shot?.content.kind === "generated" ? (shot.content.cast ?? []) : [];
   const uses = castOf(prompt, project.cast, [...(ask.cast ?? []), ...shotCast, ...(!member && lookStyle ? [lookStyle] : [])]);
-  const start = ask.start === "board" ? boardOf(project, shot) : ask.start;
+  let start = ask.start === "board" ? boardOf(project, shot) : ask.start;
   if (ask.start === "board" && !start) throw new Error(`Shot "${ask.shot}" has no board yet: make stills for it first`);
   // A take asked to keep a camera doesn't also copy the movement the shot's takes copied before.
   const drive = ask.op === "video" ? driveFor(project, ask.drive === undefined && shot?.content.kind === "generated" && !ask.camera ? shot.content.drive : ask.drive, needs?.seconds) : undefined;
@@ -965,14 +1253,22 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
           : u,
       )
     : uses;
-  const sceneCinematography = !member ? project.look?.cinematography : undefined;
+  const sceneCinematography =
+    !member || (member.kind === "place" && sheetKind !== "set-cutaway") ? project.look?.cinematography : undefined;
   let sent = castPrompt(prompt, promptUses, [], project.cast, {
     video: ask.op === "video",
     ...(sceneCinematography ? { cinematography: sceneCinematography } : {}),
     ...(ask.rawPrompt ? { rawPrompt: true } : {}),
   });
 
-  if (!refs && ask.op === "image" && member && (member.kind === "character" || member.kind === "wardrobe")) {
+  if (!refs && member?.kind === "place" && isSetSheetKind(sheetKind)) {
+    const made = setLookRefs(project, member, variant, sheetKind, targetView, pictures, style(member.style) ?? lookStyle);
+    if (made.start && !start && ask.op === "video") start = made.start;
+    if (made.refs.length) {
+      refs = made.refs;
+      sent = `${sent.replace(/[.!?]?\s*$/, ".")} ${made.words}`;
+    }
+  } else if (!refs && ask.op === "image" && member && (member.kind === "character" || member.kind === "wardrobe")) {
     // A character's portrait, 360° face sheet, outfit turnaround, or combined sheet comes from its look's steps.
     const made = lookRefs(project, member, variantId, sheetKind!, pictures, style(member.style) ?? lookStyle, ask.usePortrait !== false);
     if (made.refs.length) {
@@ -1006,13 +1302,15 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
       const lead = refs ? [...new Set(refs)] : [];
       const already = new Set([...lead, ...(start ? [start] : []), ...(ask.end && typeof ask.end === "string" ? [ask.end] : [])]);
       const castRoom = Math.max(0, pictures - lead.length);
-      const pictured = packCastPictures(uses, { max: castRoom, strategy, cast: project.cast }).filter((p) => p.composite || !already.has(p.asset));
+      const pictured = packCastPictures(uses, { max: castRoom, strategy, cast: project.cast }).filter((p) => p.composite || p.setSheet || !already.has(p.asset));
       if (pictured.length) {
         const leadPacked: PackedRef[] = lead.map((asset) => ({ kind: "asset", asset, role: "picture", label: project.assets.find((a) => a.id === asset)?.label }));
         const castPacked: PackedRef[] = pictured.map((p): PackedRef =>
           p.composite
             ? { kind: "composite", face: p.composite.face, outfit: p.composite.outfit, mode: p.composite.mode, role: "composite", label: `${p.use.member.name} (face + outfit)` }
-            : { kind: "asset", asset: p.asset, role: p.role, label: p.use.member.name },
+            : p.setSheet
+              ? { kind: "set-sheet", views: p.setSheet.views, role: "set-sheet", label: `${p.use.member.name} (${p.setSheet.views.length} angles)` }
+              : { kind: "asset", asset: p.asset, role: p.role, label: p.viewLabel ? `${p.use.member.name} · ${p.viewLabel}` : p.use.member.name },
         );
         packedRefs = [...leadPacked, ...castPacked];
         refs = packedRefAssets(packedRefs);
@@ -1036,7 +1334,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   // A variant's sheet starts from the base one, which models copy view for view; the difference has to be in all of them.
   // Bare face sheets / bare portraits only carry face changes (`variant.faceAbout`), never wardrobe text (`variant.about`);
   // outfit sheets carry only wardrobe changes (`variant.about`).
-  if (variant && !ask.prompt) {
+  if (variant && !ask.prompt && !isSetSheetKind(sheetKind)) {
     const scope =
       sheetKind === "portrait"
         ? "In this portrait"
@@ -1057,11 +1355,16 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   let rootAsset: string | undefined;
   if (ask.op === "image" && refs?.length) {
     const castPics = new Set((project.cast ?? []).flatMap((m) => [...lookAssets(m), ...(m.variants ?? []).flatMap(lookAssets)]));
+    const setLayoutRefs = new Set([member?.cutaway, variant?.cutaway, ...(member?.cutaways ?? []), ...(variant?.cutaways ?? [])].filter((x): x is string => !!x));
+    const autoSetStar = member?.kind === "place" && isSetSheetKind(sheetKind) && !ask.refs?.length;
     for (const refId of refs) {
       if (!member && castPics.has(refId)) continue;
+      if (member?.kind === "place" && setLayoutRefs.has(refId)) continue;
       const a = project.assets.find((x) => x.id === refId);
       if (a?.kind === "image" && a.provenance?.source === "generated") {
-        const nextDepth = (a.provenance.editDepth ?? 0) + 1;
+        // Automatic star-topology set generation (master -> alternate angle, or base angle -> 1st-pass variant) is a
+        // single fresh angle/look hop rather than iteratively over-painting the same still twice.
+        const nextDepth = autoSetStar ? 1 : (a.provenance.editDepth ?? 0) + 1;
         if (editDepth === undefined || nextDepth > editDepth) {
           editDepth = nextDepth;
           rootAsset = a.provenance.rootAsset ?? a.id;
@@ -1078,7 +1381,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
         ? "3:2"
         : sheetKind === "outfit-sheet"
           ? "1:1"
-          : sheetKind === "voice-sheet" || sheetKind === "prop-scale"
+          : sheetKind === "voice-sheet" || sheetKind === "prop-scale" || isSetSheetKind(sheetKind)
             ? "16:9"
             : member && (member.kind === "character" || member.kind === "prop")
               ? "16:9"
@@ -1096,11 +1399,12 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     ask.op === "video" && !clip
       ? missingFromFrames(project, [...(start && !usesRefToVideo ? [start] : []), ...(end ? [end] : []), ...(refs ?? [])], uses, [prompt, shot?.intent ?? ""])
       : [];
+  const defaultTourSeconds = sheetKind === "set-tour" && ask.seconds === undefined ? 8 : undefined;
   return {
     op: ask.op,
     prompt,
     sent,
-    cast: [...new Set([...(ask.sheet ? [ask.sheet] : []), ...uses.map((u) => u.id)])],
+    cast: [...new Set([...(sheetBase ? [sheetBase] : []), ...uses.map((u) => u.id)])],
     // Some services won't draw real people, so they're ruled out for a shot with one in it.
     ...(people.length ? { realPeople: people } : {}),
     quality: ask.quality ?? (ask.op === "video" ? "rough" : undefined),
@@ -1123,7 +1427,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     ...(editDepth !== undefined ? { editDepth } : {}),
     ...(rootAsset ? { rootAsset } : {}),
     // A take that follows a clip is as long as the stretch it follows, and one that lip-syncs or syncs to music/speech as its span.
-    seconds: along ? Math.round((along.to - along.from) * 1000) / 1000 : (ask.seconds ?? (ask.op === "video" ? needs?.seconds : undefined)),
+    seconds: along ? Math.round((along.to - along.from) * 1000) / 1000 : (ask.seconds ?? (ask.op === "video" ? (needs?.seconds ?? defaultTourSeconds) : undefined)),
     aspect: ask.aspect ?? sheetAspect ?? aspectOf(format.width, format.height),
     count: ask.count,
     ...(ask.via ? { via: ask.via } : {}),
@@ -1159,6 +1463,16 @@ function videoRefsFor(
       label = ("label" in item && item.label) || `${m.name} scale reference`;
       keepAudio = keepAudio ?? false;
       castRef = item.cast;
+    } else if (item.kind === "set-tour") {
+      const [cid, vid] = item.cast.split("/");
+      const m = project.cast?.find((x) => x.id === cid);
+      if (!m) throw new Error(`No set "${item.cast}" for walkthrough video reference`);
+      const v = vid ? m.variants?.find((x) => x.id === vid) : undefined;
+      assetId = item.asset ?? v?.tour ?? m.tour;
+      if (!assetId) throw new Error(`@${item.cast} has no walkthrough video (tour) yet: generate one with sheetKind: "set-tour" or pass an asset`);
+      label = ("label" in item && item.label) || `${m.name} walkthrough`;
+      keepAudio = keepAudio ?? false;
+      castRef = item.cast;
     } else {
       assetId = item.asset;
       label = item.label;
@@ -1176,6 +1490,8 @@ function videoRefsFor(
       out.push({ kind: "cast-video", cast: castRef!, asset: a.id, from: r3(from), to: r3(to), ...(label ? { label } : {}) });
     } else if (item.kind === "prop-scale") {
       out.push({ kind: "prop-scale", cast: castRef!, asset: a.id, from: r3(from), to: r3(to), ...(label ? { label } : {}) });
+    } else if (item.kind === "set-tour") {
+      out.push({ kind: "set-tour", cast: castRef!, asset: a.id, from: r3(from), to: r3(to), ...(label ? { label } : {}) });
     } else {
       out.push({
         kind: "clip",
@@ -1682,16 +1998,20 @@ export function startMakeAll(projectId: string, asks: MakeAsk[], opts: { spendab
   const started = plans.map((p) => {
     const count = Math.max(1, p.req.count ?? 1);
     const batch = newId("b");
-    const sheetMember = p.ask.sheet ? loadProject(projectId, p.ask.cut).project.cast?.find((m) => m.id === p.ask.sheet!.split("/")[0]) : undefined;
-    const sheetKind = sheetMember ? effectiveSheetKind(sheetMember, p.ask) : undefined;
+    const parsedSheet = p.ask.sheet ? parseCastKey(p.ask.sheet) : undefined;
+    const sheetBase = parsedSheet ? (parsedSheet.variant ? `${parsedSheet.id}/${parsedSheet.variant}` : parsedSheet.id) : undefined;
+    const sheetMember = parsedSheet ? loadProject(projectId, p.ask.cut).project.cast?.find((m) => m.id === parsedSheet.id) : undefined;
+    const viewId = p.ask.view ?? parsedSheet?.view;
+    const sheetKind = sheetMember ? effectiveSheetKind(sheetMember, { ...p.ask, view: viewId }) : undefined;
     const jobs = Array.from({ length: count }, () =>
       saveJob(projectId, {
         id: newId("j"),
         batch,
         cut: p.ask.cut ?? cut,
         shot: p.ask.shot,
-        sheet: p.ask.sheet,
+        sheet: sheetBase,
         ...(sheetKind ? { sheetKind } : {}),
+        ...(viewId ? { view: viewId } : sheetKind === "set-hero" ? { view: setAnchorView(sheetMember!)?.id ?? "master" } : {}),
         ...(sheetKind === "portrait" ? { portrait: true as const } : {}),
         op: p.req.op,
         quality: p.req.op === "video" ? p.req.quality : undefined,
@@ -1751,7 +2071,12 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
   // uploaded: the pictures found in it are the ones that go (a start frame and references don't go together on some),
   // and its words are the ones the service reads, with what's added about the pictures and the blockout.
   const tag = (id: string) => `beatsheet:${id}`;
-  const packedTag = (p: PackedRef) => (p.kind === "composite" ? `beatsheet:composite:${p.face}:${p.outfit}` : tag(p.asset));
+  const packedTag = (p: PackedRef) =>
+    p.kind === "composite"
+      ? `beatsheet:composite:${p.face}:${p.outfit}`
+      : p.kind === "set-sheet"
+        ? `beatsheet:setsheet:${p.views.map((v) => v.asset).join(",")}`
+        : tag(p.asset);
   const refTags = r.packedRefs?.length ? r.packedRefs.map(packedTag) : r.refs?.map(tag);
   const sheet = isCameraSheet(r.camera);
   const camKind = r.cameraKind ?? ask.cameraKind;
@@ -1802,7 +2127,14 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
               composite: { face: p.face, outfit: p.outfit, mode: p.mode },
               _tag: packedTag(p),
             }
-          : { asset: p.asset, as: "ref" as const, ...(p.role ? { role: p.role } : {}), _tag: packedTag(p) },
+          : p.kind === "set-sheet"
+            ? {
+                asset: p.views[0]!.asset,
+                as: "ref" as const,
+                role: p.role,
+                _tag: packedTag(p),
+              }
+            : { asset: p.asset, as: "ref" as const, ...(p.role ? { role: p.role } : {}), _tag: packedTag(p) },
       )
     : (r.refs ?? []).map((asset) => ({ asset, as: "ref" as const, _tag: tag(asset) }));
   const parts = [
@@ -2700,7 +3032,7 @@ async function videoRefArgs(
     const size = cameraSize(info.width, info.height);
     const fps = Math.min(CAMERA_FPS.max, Math.max(CAMERA_FPS.min, Math.round(info.fps ?? 30)));
     const file = join(work, `${job.id}-${i}.mp4`);
-    const keepAudio = vr.kind === "prop-scale" ? false : vr.kind === "clip" ? vr.keepAudio !== false : true;
+    const keepAudio = vr.kind === "prop-scale" || vr.kind === "set-tour" ? false : vr.kind === "clip" ? vr.keepAudio !== false : true;
     const audioArgs = keepAudio ? ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k"] : ["-an"];
     const vrFrom = vr.from ?? 0;
     const vrTo = vr.to ?? info.duration ?? vrFrom + 5;
@@ -3268,7 +3600,11 @@ async function bringIn(projectId: string, job: MakeJob, out: Taken): Promise<Ass
   const inheritedAudioRefs = r.audioRefs?.length ? r.audioRefs : draftParams.audioRefs;
   const inheritedShotSeconds = r.draft ? (draftParams.shotSeconds ?? r.shotSeconds) : r.shotSeconds;
   const added = await addAsset(projectId, file, {
-    id: v ? `${v.asset}-${v.tag ?? "version"}` : job.sheet ? `${job.sheet.replace("/", "-")}-${sk}` : `${job.shot ?? job.op}-take`,
+    id: v
+      ? `${v.asset}-${v.tag ?? "version"}`
+      : job.sheet
+        ? `${job.sheet.replace("/", "-")}${job.view ? `-${job.view}` : ""}-${sk}`
+        : `${job.shot ?? job.op}-take`,
     label: v?.label ?? (r.prompt.length > 60 ? `${r.prompt.slice(0, 57).trimEnd()}…` : r.prompt),
     tags: [v?.tag ?? (sk ?? "take")],
     ...(v && !v.skipVersion ? { version: { of: v.asset, from: Math.round(v.from * 10000) / 10000 } } : {}),
@@ -3370,6 +3706,27 @@ async function attach(projectId: string, job: MakeJob, asset: Asset) {
       } else if (m.kind === "wardrobe") {
         if (target.outfitSheet) target.outfitSheets = [...(target.outfitSheets ?? []), asset.id];
         else target.outfitSheet = asset.id;
+      } else if (m.kind === "place" && sk === "set-cutaway") {
+        if (target.cutaway) target.cutaways = [...(target.cutaways ?? []), asset.id];
+        else target.cutaway = asset.id;
+      } else if (m.kind === "place" && sk === "set-tour") {
+        if (target.tour) target.tours = [...(target.tours ?? []), asset.id];
+        else target.tour = asset.id;
+      } else if (m.kind === "place" && (sk === "set-hero" || sk === "set-view")) {
+        const viewId = job.view || (sk === "set-hero" ? (m.views?.find((x) => x.anchor)?.id ?? m.views?.[0]?.id ?? "master") : "master");
+        const views = (target.views ??= []);
+        let vw = views.find((x) => x.id === viewId);
+        if (!vw) {
+          const base = variant ? m.views?.find((x) => x.id === viewId) : undefined;
+          vw = {
+            id: viewId,
+            label: base?.label ?? (viewId === "master" ? "Master corner" : viewId),
+            ...((sk === "set-hero" || base?.anchor) && !views.some((x) => x.anchor) ? { anchor: true } : {}),
+          };
+          views.push(vw);
+        }
+        if (vw.asset) vw.takes = [...(vw.takes ?? []), asset.id];
+        else vw.asset = asset.id;
       } else if (target.images?.length) target.kept = [...(target.kept ?? []), asset.id];
       else target.images = [asset.id];
     });
@@ -3500,9 +3857,17 @@ export function describeJob(j: MakeJob): string {
           ? "speaking reference"
           : j.sheetKind === "prop-scale"
             ? "prop scale video"
-            : j.sheetKind === "portrait" || j.portrait
-              ? "portrait"
-              : "sheet";
+            : j.sheetKind === "set-hero"
+              ? "master set view"
+              : j.sheetKind === "set-cutaway"
+                ? "set dollhouse cutaway"
+                : j.sheetKind === "set-view"
+                  ? `angle ${j.view ?? "view"}`
+                  : j.sheetKind === "set-tour"
+                    ? "set walkthrough video"
+                    : j.sheetKind === "portrait" || j.portrait
+                      ? "portrait"
+                      : "sheet";
   const what = [
     j.shot ? `shot ${j.shot}` : j.sheet ? `${sheetDesc} for @${j.sheet}` : j.op,
     model,

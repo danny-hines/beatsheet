@@ -61,12 +61,12 @@ What separates a great one from an edit anyone could do in 20 minutes:
    - Each designed scene carries one idea, its parts timed to words.
    - Vary them: never three of the same kind in a row.
 6. **Captions.** `/captions` `{}`. Set `captions: false` on shots whose type already says the words.
-7. **Sound (envelope-aligned & tasteful).** Built-in sounds are 48 kHz stereo with calibrated `onset`/`peak`/`tailEnd` markers (`SFX_MARKERS`), so use `align` (`"peak"` or `"end"`) and bind cues to `scene-event` or `word` anchors (gain 0.25–0.55 under voice):
+7. **Sound (envelope-aligned & tasteful).** Call `search_sfx` to find the exact sound from beatsheet's 327 built-in CC0 studio sounds & 7 seamless ambient beds plus any local SFX folders configured in Settings → Sounds (`import_sfx` copies local picks in with computed `audioMarkers`). Built-in sounds are 48 kHz lossless FLAC calibrated on one loudness scale with curated `syncAt` (`align: "sync"`) and acoustic `onset`/`peak`/`tailEnd` markers (`align: "peak"` or `"end"`), so bind cues to `scene-event` or `word` anchors (respecting each sound's `underVoiceoverDb` hint under speech):
    - **Whooshes (`whoosh`, `whoosh-soft`) ONLY for real physical motion** (pans, swipes, flying objects) with `align: "peak"` — never slap loud whooshes on static hard cuts;
    - **Cuts, morphs & UI locks:** subtle `ui-pop-soft`, `marimba-click`, `pop`, `tick`, `suction` (`align: "peak"`), or `sub-hit` — vary `pitch` (`0.94–1.18`) and `gain` across staggered items so lists feel musical, never robotic;
    - **Reveals & transitions:** `riser` with `align: "end"` leading cleanly into `impact` or `sub-hit` on the exact reveal frame;
-   - **Ambient beds:** layer a quiet looping `type: "bed"` (`air-bed` or `pad-warm`, `gain: 0.12–0.2`, with `fadeIn`/`fadeOut` and `env` dips) underneath sparse motion sections;
-   - Avoid cliché cash-register dings or long mechanical typing loops on sleek SaaS brands. Use `generate_sfx` for product-specific sounds.
+   - **Ambient beds:** layer a quiet looping `type: "bed"` (`bed-room-tone`, `bed-pad-warm`, `bed-rain-soft`, `bed-cafe`, etc. — legacy aliases `air-bed` / `pad-warm` also work; `gain: 0.12–0.25`, with `fadeIn`/`fadeOut` and `env` dips) underneath sparse motion sections;
+   - Avoid cliché cash-register dings or long mechanical typing loops on sleek SaaS brands. Use `generate_sfx` only for bespoke sounds not found via `search_sfx`.
 8. **Check.**
    - `frame` each designed scene: before, mid-move and settled. Critique each hero scene against the `motion` skill's checklist and revise it at least once.
    - `review_cut` the whole thing, and fix the holds, the uncropped footage, the silences, anything cut off (pass `from`/`to` or `shots` for a quick check after a targeted polish). If your runtime can read video files, watch the preview MP4 `review_cut` saves (with sound) to check pacing, audio mix, ducking, SFX timing and motion directly.

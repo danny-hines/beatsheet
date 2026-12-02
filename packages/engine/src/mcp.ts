@@ -18,6 +18,7 @@ import {
   branchCut,
   buildBatch,
   CATALOG,
+  castOf,
   commercialWords,
   compTakes,
   cutOf,
@@ -43,7 +44,8 @@ import {
   whoSpeaks,
   MAKE_OPS,
   providersOf,
-  SFX_SOUNDS,
+  SFX_CATALOG,
+  SFX_CATEGORIES,
   followTakes,
   resolveTimeline,
   shotContentSummary,
@@ -54,6 +56,7 @@ import {
   type Blockout,
   type BlockoutBeat,
   type CastLook,
+  type CastMember,
   type CastPackStrategy,
   type Commercial,
   type Fit,
@@ -74,7 +77,7 @@ import { reviewCut } from "./review.ts";
 import { addFont } from "./fonts.ts";
 import { footagePalette, previewLooks } from "./looks.ts";
 import { importSceneFile, listScenes, writeScene } from "./scenes.ts";
-import { generateSfx } from "./sounds.ts";
+import { generateSfx, importSfx, listSoundFolders, searchSfx } from "./sounds.ts";
 import { narrate } from "./narrate.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject } from "./subjects.ts";
 import { designVoicePreviews, listVoices, saveDesignedVoice, voiceName } from "./voices.ts";
@@ -374,15 +377,20 @@ server.registerTool(
 server.registerTool(
   "list_kit",
   {
-    description: "The ready-made designed scenes a coded shot can use without writing code (component \"kit:<Name>\", props from this list), and what each takes. `at` is seconds into the shot or a spoken word. Good for quick utility shots; the moments that carry a video deserve scenes written for the project (write_scene). Also lists the built-in sounds.",
+    description:
+      'The ready-made designed scenes a coded shot can use without writing code (component "kit:<Name>", props from this list), and what each takes. `at` is seconds into the shot or a spoken word. Good for quick utility shots; the moments that carry a video deserve scenes written for the project (write_scene). Also summarizes the built-in sound effects categories (use `search_sfx` to find specific sounds and search local SFX folders).',
     inputSchema: {},
   },
-  async () =>
-    text(
-      `Built-in sounds for /sfx cues: ${SFX_SOUNDS.join(", ")}.\n\nKit scenes (component "kit:<Name>"):\n${Object.entries(KIT_PROPS)
+  async () => {
+    const folders = listSoundFolders();
+    const localCount = folders.reduce((n, f) => n + f.count, 0);
+    const cats = SFX_CATEGORIES.map((c) => `${c.id} (${c.count})`).join(", ");
+    return text(
+      `Built-in CC0 sound effects (${SFX_CATALOG.length} studio sounds across ${SFX_CATEGORIES.length} categories${localCount ? ` + ${localCount} files in local SFX folders` : ""}): call search_sfx to find sounds by keyword, category, mood or duration (categories: ${cats}). Legacy short names (whoosh, impact, boom, pop, click, typing, riser, shimmer, glitch, shutter, success, ding, sub-hit, suction, air-bed, pad-warm) also work as aliases.\n\nKit scenes (component "kit:<Name>"):\n${Object.entries(KIT_PROPS)
         .map(([k, v]) => `- ${k}: ${v}`)
         .join("\n")}\n\nThe same pieces (and Slam, Rise, Pop, Chip, Stamp, Flash, Shake, Viewfinder, ThreeCanvas, useScene…) can be imported from "@beatsheet/motion" in a scene you write.`,
-    ),
+    );
+  },
 );
 
 server.registerTool(
@@ -456,10 +464,80 @@ server.registerTool(
 );
 
 server.registerTool(
+  "search_sfx",
+  {
+    description:
+      "Search sound effects across beatsheet's 327 built-in CC0 studio sounds & seamless ambient beds, the person's local SFX folders (Settings → Sounds and workspace library/sfx/), and this project's existing SFX assets — all free ($0). Built-in sounds can be used directly by `id` in `/sfx` cues (use `align: \"sync\"` for Wyzowl's hand-authored sync point, or `align: \"peak\"`/`\"end\"`, and `type: \"bed\"` for loopable ambiences). Local folder hits return a `localId` to bring into the project with `import_sfx`.",
+    inputSchema: {
+      query: z.string().optional().describe('Keywords describing the moment or sound, e.g. "fast hard whoosh", "door latch", "book close", "rain ambience", "footsteps"'),
+      category: z.string().optional().describe("Optional category id (e.g. whooshes, impacts, cinematic-hits, booms-and-bass, pops, interface, keyboard, writing-and-drawing, mechanical, foley, everyday-props, notifications, tones, shimmers, logo-stings, digital, data, ambience, or a local folder's category)"),
+      source: z.enum(["all", "builtin", "local", "project"]).optional().describe("Limit to built-in kit, local SFX folders, or project SFX assets (default all)"),
+      project: projectArg.optional().describe("Optional project id to also include this project's own SFX assets"),
+      loopable: z.boolean().optional().describe("true to find seamless looping ambient beds only; false for one-shots only"),
+      minSeconds: z.number().min(0).optional(),
+      maxSeconds: z.number().positive().optional(),
+      limit: z.number().int().min(1).max(60).optional().describe("Max matches to return (default 20)"),
+    },
+  },
+  async ({ query, category, source, project, loopable, minSeconds, maxSeconds, limit }) => {
+    const r = await searchSfx({ query, category, source, project, loopable, minSeconds, maxSeconds, limit: limit ?? 20 });
+    const header = [
+      `SFX library: ${r.counts.builtin} built-in CC0 sounds` +
+        (r.counts.local ? ` · ${r.counts.local} local files (${r.folders.filter((f) => f.exists).map((f) => `${f.label}: ${f.count}`).join(", ")})` : " · no local SFX folders configured (Settings → Sounds)") +
+        (r.counts.project ? ` · ${r.counts.project} project SFX` : ""),
+    ];
+    if (!r.hits.length) {
+      const cats = r.categories.map((c) => c.id).join(", ");
+      return text(`${header[0]}\nNo matches for ${JSON.stringify({ query, category, source, loopable })}.\nBuilt-in categories: ${cats}${r.localCategories.length ? `\nLocal categories: ${r.localCategories.slice(0, 20).join(", ")}` : ""}`);
+    }
+    const rows = r.hits.map((h) => {
+      const dur = h.duration !== undefined ? `${h.duration.toFixed(2)}s` : "?s";
+      if (h.source === "builtin") {
+        const sync = h.syncAt !== undefined ? `sync=${h.syncAt.toFixed(3)}s${h.syncMeets ? ` (${h.syncMeets})` : ""}` : h.markers ? `peak=${h.markers.peak.toFixed(3)}s` : "";
+        const vo = h.underVoiceoverDb !== undefined ? `vo ${h.underVoiceoverDb}dB` : "";
+        const loop = h.loopable ? " [loop bed]" : "";
+        const use = h.useFor?.length ? ` · use: ${h.useFor.slice(0, 2).join("; ")}` : "";
+        const avoid = h.avoidFor?.length ? ` · avoid: ${h.avoidFor[0]}` : "";
+        return `- [builtin] ${h.id} (${h.category}, ${dur}${sync ? `, ${sync}` : ""}${vo ? `, ${vo}` : ""})${loop}: ${h.description ?? h.name}${use}${avoid}`;
+      }
+      if (h.source === "local") {
+        return `- [local] ${h.name} (${h.folderLabel}/${h.relPath}, ${dur}) · localId="${h.localId}" → call import_sfx`;
+      }
+      const peak = h.markers ? `, peak=${h.markers.peak.toFixed(3)}s` : "";
+      return `- [project] ${h.id} (${dur}${peak}): ${h.name}${h.description ? ` — ${h.description}` : ""}`;
+    });
+    return text(`${header[0]}\nShowing ${r.hits.length} match${r.hits.length === 1 ? "" : "es"}:\n${rows.join("\n")}`);
+  },
+);
+
+server.registerTool(
+  "import_sfx",
+  {
+    description:
+      "Import a local sound effect (from `search_sfx` via `localId`, or any audio file path on disk via `file`) into the project as an `sfx` asset with automatically computed envelope markers (`onset`, `peak`, `tailEnd`). Copies into `projects/<id>/sfx/` (deduplicating identical files) so the cut stays self-contained for rendering and sharing.",
+    inputSchema: {
+      project: projectArg,
+      localId: z.string().optional().describe("The `localId` returned by `search_sfx` for a file in the person's local SFX folders"),
+      file: z.string().optional().describe("Direct path to an audio file (~ allowed), if not coming from `search_sfx`"),
+      id: z.string().optional().describe("Optional short asset id"),
+      label: z.string().optional().describe("Optional display label"),
+    },
+  },
+  async ({ project: id, localId, file, id: assetId, label }) => {
+    const { asset, reused } = await importSfx(id, { localId, file, id: assetId, label });
+    const m = asset.audioMarkers;
+    const markers = m ? `, onset=${m.onset.toFixed(3)}s peak=${m.peak.toFixed(3)}s tail=${m.tailEnd.toFixed(3)}s` : "";
+    return text(
+      `${reused ? "Reused existing" : "Imported"} ${asset.id} (${asset.label}, ${asset.duration?.toFixed(2) ?? "?"}s${markers}). Use it as {"id":"…","sound":"${asset.id}","at":{…},"align":"peak"} in /sfx.`,
+    );
+  },
+);
+
+server.registerTool(
   "generate_sfx",
   {
     description:
-      "Make a sound effect from a description with the person's ElevenLabs key (\"crowd cheering in a small office\", \"3D printer nozzle whirring\"), added as an asset for /sfx cues. The built-in sounds (list_kit) cover whooshes, pops, ticks, impacts and the like without spending anything.",
+      "Make a bespoke sound effect from a description with the person's ElevenLabs key (\"crowd cheering in a small office\", \"3D printer nozzle whirring\"), added as an asset for /sfx cues. Check `search_sfx` first — the 327 built-in CC0 studio sounds & ambient beds plus the person's local SFX folders are instant and free.",
     inputSchema: { project: projectArg, prompt: z.string(), seconds: z.number().min(0.5).max(30).optional(), label: z.string().optional() },
   },
   async ({ project: id, prompt, seconds, label }) => {
@@ -713,13 +791,17 @@ const makeArgs = {
   sheet: z
     .string()
     .optional()
-    .describe("A cast member (cat, or cat/heist for a look) to make a reference sheet for. A character's sheet is a face close-up, the body front (cropped at the neck) and the back, made from the look's chosen portrait and its wardrobe; it becomes the chosen sheet when there's none, else joins the other sheets to choose between (set /cast/…/sheet to choose). Anything else's stills join its pictures"),
+    .describe("A cast member (cat, cat/heist, or office:desk-reverse / office/night:desk-reverse for a set angle) to make a reference sheet or set view for"),
   sheetKind: z
-    .enum(["portrait", "face-sheet", "outfit-sheet", "sheet", "voice-sheet", "prop-scale"])
+    .enum(["portrait", "face-sheet", "outfit-sheet", "sheet", "voice-sheet", "prop-scale", "set-hero", "set-cutaway", "set-view", "set-tour"])
     .optional()
     .describe(
-      'With sheet: which kind of reference sheet to make. "portrait" = front head-and-shoulders likeness anchor (4:5); "face-sheet" = 360° 6-panel 3×2 bare-shoulders face turnaround (3:2) from the chosen portrait + face photos; "outfit-sheet" = headless 2-panel front+back costume turnaround (1:1, with ghost-mannequin headwear if headwear is "ghost", or a variant edit directly from the base outfitSheet with zero face refs); "sheet" = legacy combined face+body turnaround (16:9); "voice-sheet" = speaking video character reference (op: "video"); "prop-scale" = silent two-panel prop scale reference video (op: "video"). Defaults to "outfit-sheet" for wardrobe entries, "portrait" when portrait:true, else "sheet".',
+      'With sheet: which kind of reference sheet or set view to make. Characters/wardrobes/props: "portrait", "face-sheet", "outfit-sheet", "sheet", "voice-sheet", "prop-scale". Sets (`kind: "place"`): "set-hero" = master establishing view (16:9); "set-cutaway" = elevated 3/4 isometric open-top dollhouse cutaway anchored on master; "set-view" = named camera angle (`view` id) using star-topology `[master, clayGuide, cutaway]` + automatic light-side inversion (or 1:1 relight on state variants like `@office/night`); "set-tour" = empty-set walkthrough video (op: "video").',
     ),
+  view: z
+    .string()
+    .optional()
+    .describe('With sheet on a set (`kind: "place"`): named camera view id to generate (e.g. "master", "desk-reverse", "ots-desk")'),
   portrait: z
     .boolean()
     .optional()
@@ -884,6 +966,15 @@ const makeArgs = {
           keepAudio: z.boolean().optional(),
         }),
         z.object({
+          kind: z.literal("set-tour"),
+          cast: z.string().describe("Set cast member id (or id/variant) whose walkthrough video reference (`tour`) to attach"),
+          asset: z.string().optional(),
+          from: z.number().min(0).optional(),
+          to: z.number().optional(),
+          label: z.string().optional(),
+          keepAudio: z.boolean().optional(),
+        }),
+        z.object({
           kind: z.literal("clip"),
           asset: z.string().describe("Video asset id in the Library"),
           from: z.number().min(0).optional(),
@@ -935,6 +1026,7 @@ type MakeToolArgs = {
   shots?: string[];
   sheet?: string;
   sheetKind?: SheetKind;
+  view?: string;
   portrait?: boolean;
   usePortrait?: boolean;
   castPack?: CastPackStrategy;
@@ -950,7 +1042,7 @@ type MakeToolArgs = {
   clip?: "take" | { asset: string; from?: number; to?: number };
   camera?: "blockout" | { blockout: true; mode?: "video" | "sheet" } | { cut: string; shots?: string[]; mode?: "video" | "sheet" } | { asset: string; from?: number; to?: number } | null;
   audioRefs?: AudioRefAsk[] | null;
-  videoRefs?: (VideoRef | { kind: "cast-video"; cast: string; asset?: string } | { kind: "prop-scale"; cast: string; asset?: string })[] | null;
+  videoRefs?: (VideoRef | { kind: "cast-video"; cast: string; asset?: string } | { kind: "prop-scale"; cast: string; asset?: string } | { kind: "set-tour"; cast: string; asset?: string })[] | null;
   extend?: { asset: string; from?: number; to?: number; mode?: (typeof EXTEND_MODES)[number] } | null;
   multiShot?: boolean;
   rawPrompt?: boolean;
@@ -1082,7 +1174,7 @@ server.registerTool(
     const what = (p: (typeof plans)[number]) => {
       if (p.ask.shot) return `shot ${p.ask.shot}`;
       if (p.ask.sheet) {
-        const k = p.ask.sheetKind ?? (p.ask.portrait ? "portrait" : "sheet");
+        const k = p.ask.sheetKind ?? (p.ask.portrait ? "portrait" : p.ask.view ? "set-view" : "sheet");
         return k === "face-sheet"
           ? `a 360° face sheet for @${p.ask.sheet}`
           : k === "outfit-sheet"
@@ -1091,9 +1183,17 @@ server.registerTool(
               ? `a speaking reference for @${p.ask.sheet}`
               : k === "prop-scale"
                 ? `a prop scale video for @${p.ask.sheet}`
-                : k === "portrait"
-                  ? `a portrait for @${p.ask.sheet}`
-                  : `a sheet for @${p.ask.sheet}`;
+                : k === "set-hero"
+                  ? `the master view for @${p.ask.sheet}`
+                  : k === "set-cutaway"
+                    ? `a dollhouse cutaway for @${p.ask.sheet}`
+                    : k === "set-view"
+                      ? `angle ${p.ask.view ?? "view"} for @${p.ask.sheet}`
+                      : k === "set-tour"
+                        ? `a walkthrough video for @${p.ask.sheet}`
+                        : k === "portrait"
+                          ? `a portrait for @${p.ask.sheet}`
+                          : `a sheet for @${p.ask.sheet}`;
       }
       return args.op === "image" ? "a still" : "a clip";
     };
@@ -1232,6 +1332,7 @@ const BlockoutBeatInput = z.object({
   move: z.string().optional().describe(`kit:Previs camera move preset (${PREVIS_MOVES.slice(0, 8).map((m) => m.id).join(", ")}…)`),
   look: z.enum(["pills", "sketch", "ink", "ghosts", "empty"]).optional(),
   set: z.enum(["studio", "street", "room", "alley", "corridor", "clearing"]).optional(),
+  place: z.string().optional().describe("Cast id of a set (`kind: 'place'`) whose 3D room stage mounts inside kit:Previs"),
   subjects: z.array(z.record(z.string(), z.unknown())).optional(),
   cameraOnly: z.boolean().optional(),
   lens: z.number().optional(),
@@ -1258,6 +1359,7 @@ server.registerTool(
       component: z.string().optional().describe('Single-beat shorthand component (default "kit:Previs")'),
       look: z.enum(["pills", "sketch", "ink", "ghosts", "empty"]).optional(),
       set: z.enum(["studio", "street", "room", "alley", "corridor", "clearing"]).optional(),
+      place: z.string().optional().describe("Cast id of a set (`kind: 'place'`) whose 3D room stage mounts inside kit:Previs (auto-detected from the shot's @set when omitted)"),
       subjects: z.array(z.record(z.string(), z.unknown())).optional(),
       cameraOnly: z.boolean().optional(),
       lens: z.number().optional(),
@@ -1271,7 +1373,7 @@ server.registerTool(
       clear: z.boolean().optional().describe("Remove this shot's active blockout (previous takes keep their snapshotted blockout files)"),
     },
   },
-  async ({ project: id, cut, shot: shotId, beats, move, duration, component, look, set, subjects, cameraOnly, lens, distance, height, angle, speedRamp, props, mode, note, clear }) => {
+  async ({ project: id, cut, shot: shotId, beats, move, duration, component, look, set, place, subjects, cameraOnly, lens, distance, height, angle, speedRamp, props, mode, note, clear }) => {
     const { project } = loadProject(id, cut);
     const target = project.shots.find((s) => s.id === shotId);
     if (!target) return text(`No shot "${shotId}" in cut "${project.cut.id}".`);
@@ -1289,14 +1391,24 @@ server.registerTool(
     const tl = resolveTimeline(project, project.formats[0]!.id);
     const span = tl.shots.find((x) => x.id === shotId);
     const shotDur = span && Number.isFinite(span.end - span.start) && span.end - span.start > 0 ? Math.round((span.end - span.start) * 100) / 100 : (target.duration ?? 5);
+    // Auto-detect a staged @place from this shot when neither `set` nor `place` was explicitly provided.
+    const autoPlace = (() => {
+      const c = target.content;
+      const textPrompt = c.kind === "generated" ? `${c.prompt} ${c.clipPrompt ?? ""}` : c.kind === "placeholder" ? c.description : "";
+      const also = c.kind === "generated" ? (c.cast ?? []) : [];
+      const found = castOf(textPrompt, project.cast, also).find((u) => u.member.kind === "place" && !!u.member.stage);
+      return found?.member.id;
+    })();
     const toBeat = (b: z.infer<typeof BlockoutBeatInput>, idx: number): BlockoutBeat => {
       const comp = b.component ?? "kit:Previs";
+      const beatPlace = b.place ?? (!b.set ? autoPlace : undefined);
       const previsProps =
         comp === "kit:Previs"
           ? {
               ...(b.move ? { move: b.move } : {}),
               ...(b.look ? { look: b.look } : {}),
               ...(b.set ? { set: b.set } : {}),
+              ...(beatPlace ? { place: beatPlace } : {}),
               ...(b.subjects ? { subjects: b.subjects } : {}),
               ...(b.cameraOnly !== undefined ? { cameraOnly: b.cameraOnly } : {}),
               ...(b.lens !== undefined ? { lens: b.lens } : {}),
@@ -1319,7 +1431,7 @@ server.registerTool(
     const rawBeats = beats?.length
       ? beats
       : move || component || props
-        ? [{ duration: duration ?? shotDur, component, move, look, set, subjects, cameraOnly, lens, distance, height, angle, speedRamp, props }]
+        ? [{ duration: duration ?? shotDur, component, move, look, set, place, subjects, cameraOnly, lens, distance, height, angle, speedRamp, props }]
         : undefined;
     if (!rawBeats?.length) return text('Provide `beats` or a single-beat shorthand (`move` or `component`), or pass `clear: true`.');
     const blockout: Blockout = {
@@ -2757,10 +2869,33 @@ function overview(id: string, cut?: string, format?: string): string {
         ...(l.faces?.length ? [`reference photos ${l.faces.join(", ")}`] : []),
         ...(l.images?.length ? [`pictures from before ${l.images.join(", ")}`] : []),
       ].join("; ");
+    const setSteps = (m: CastMember, l: CastLook) => {
+      const isPlain = l === m;
+      const parts: string[] = [];
+      if (isPlain && m.stage) parts.push(`3D stage ${m.stage.width}×${m.stage.depth}×${m.stage.height}m (${m.stage.items.length} items)`);
+      if (l.cutaway) parts.push(`cutaway ${l.cutaway}`);
+      if (l.views?.length) {
+        parts.push(
+          `views ${l.views.map((v) => `${v.id}${v.asset ? `=${v.asset}` : " (unmade)"}${v.guide ? " [3D guide]" : ""}`).join(", ")}`,
+        );
+      }
+      if (l.tour) parts.push(`tour ${l.tour}`);
+      if (!parts.length) return pics(l);
+      return parts.join("; ");
+    };
     const pics = (l: CastLook) => `${l.images?.length ? `pictures ${l.images.join(", ")}` : "no pictures yet"}${list("kept", l.kept)}`;
     for (const m of p.cast) {
       const fullBody = m.kind === "character" && (!!m.nonHuman || !!m.masked);
-      const look = (l: CastLook) => (m.kind === "character" ? (fullBody ? fullBodySteps(l) : steps(l)) : m.kind === "wardrobe" ? wardrobeSteps(l) : pics(l));
+      const look = (l: CastLook) =>
+        m.kind === "character"
+          ? fullBody
+            ? fullBodySteps(l)
+            : steps(l)
+          : m.kind === "wardrobe"
+            ? wardrobeSteps(l)
+            : m.kind === "place"
+              ? setSteps(m, l)
+              : pics(l);
       const kindTag = m.kind === "character" && m.masked ? "character, masked" : m.kind === "character" && m.nonHuman ? "character, non-human" : m.kind;
       lines.push(
         `- @${m.id} "${m.name}" (${kindTag})${m.about ? `: ${m.about}` : " (no description yet)"}${m.wears && !fullBody ? ` · wears: ${m.wears}` : ""} · ${look(m)}${m.style ? ` · in its own style @${m.style}` : ""}${m.variants?.length ? ` · looks ${m.variants.map((v) => `@${m.id}/${v.id} (${v.about}; ${look(v)})`).join(", ")}` : ""}`,
