@@ -8,9 +8,9 @@
  * broken media, runtime scene errors) and blank-frame checks.
  */
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import sharp, { type OverlayOptions } from "sharp";
 import {
@@ -26,9 +26,11 @@ import {
   type LayoutBox,
   type Project,
   type ReviewCheck,
+  type Shot,
   type Timeline,
 } from "@beatsheet/schema";
-import { measureImageTone } from "./grade.ts";
+import { measureImageTone, type SampleAt } from "./grade.ts";
+import { assetPath, cachePaths, WORKSPACE } from "./paths.ts";
 import { replaceFile } from "./platform.ts";
 import { loadProject } from "./store.ts";
 
@@ -68,6 +70,7 @@ export function reviewPaths(projectDir: string, cutId: string, formatId: string,
     sheet: join(base, `${stem}-sheet.jpg`),
     designs: join(base, `${stem}-designs.jpg`),
     continuity: join(base, `${stem}-continuity.jpg`),
+    storyboard: join(base, `${stem}-storyboard.jpg`),
   };
 }
 
@@ -103,11 +106,15 @@ export type Review = {
   designRows?: string[];
   /** What the project says about its design, for the design pass. */
   designNotes: string[];
-  /** Side-by-side OUT → IN cut-boundary contact sheet for adjacent AI-generated shots. */
+  /** Side-by-side OUT → IN cut-boundary contact sheet for adjacent AI-generated and hybrid shots. */
   continuity?: Buffer;
   continuityFile?: string;
   continuityRows?: string[];
   continuityNotes: string[];
+  /** Optional 1-tile-per-shot numbered storyboard contact sheet (for Turn 4 story-readability "friend test"). */
+  storyboard?: Buffer;
+  storyboardFile?: string;
+  storyboardRows?: string[];
   /** True when zero checks failed (warnings are allowed). */
   passed: boolean;
   /** Structured PASS / WARN / FAIL checks across layout, motion, audio, timing and design. */
@@ -212,6 +219,7 @@ export async function analyzeReviewVideo(
 
   return { notes, checks };
 }
+
 
 /** Checks a rendered still JPEG for an empty solid-black frame (e.g. a scene that rendered nothing). */
 export async function isStillBlank(file: string): Promise<boolean> {
@@ -361,7 +369,7 @@ export async function buildContinuitySheet(
   return { sheet, file: outPath, rows, notes, checks };
 }
 
-export async function reviewCut(projectId: string, opts: { cut?: string; format?: string; from?: number; to?: number; shots?: string[] } = {}): Promise<Review> {
+export async function reviewCut(projectId: string, opts: { cut?: string; format?: string; from?: number; to?: number; shots?: string[]; storyboard?: boolean } = {}): Promise<Review> {
   const { project, dir: projDir } = loadProject(projectId, opts.cut);
   const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
   const tl = resolveTimeline(project, fmt.id);
@@ -503,6 +511,22 @@ export async function reviewCut(projectId: string, opts: { cut?: string; format?
       rmSync(kept.continuity, { force: true });
     }
 
+    let storyboard: Buffer | undefined;
+    let storyboardFile: string | undefined;
+    let storyboardRows: string[] | undefined;
+    if (opts.storyboard) {
+      const sb = await storyboardSheet(projectId, {
+        cut: opts.cut,
+        format: fmt.id,
+        from: ranged ? from : undefined,
+        to: ranged ? to : undefined,
+        shots: opts.shots,
+      });
+      storyboard = sb.sheet;
+      storyboardFile = sb.file;
+      storyboardRows = sb.rows;
+    }
+
     const { passed } = summarizeReviewChecks(allChecks);
     const report = formatReviewReport(allChecks);
     keepFile(video, kept.video);
@@ -526,6 +550,9 @@ export async function reviewCut(projectId: string, opts: { cut?: string; format?
       continuityFile,
       continuityRows,
       continuityNotes,
+      storyboard,
+      storyboardFile,
+      storyboardRows,
       passed,
       checks: allChecks,
       report,
@@ -628,4 +655,518 @@ export function projectChecks(
     checks.push({ id: "timeline-diagnostics", category: "timing", status: "PASS", summary: "Timeline resolves cleanly with zero timing diagnostics" });
   }
   return { notes, checks };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 1-tile-per-shot numbered storyboard contact sheet & Before/After comparison sheet.
+
+const FIDELITY_COLOR: Record<string, string> = {
+  idea: "#71717a",
+  board: "#38bdf8",
+  rough: "#f59e0b",
+  final: "#22c55e",
+};
+
+const MAX_STORYBOARD_TILES = 24;
+
+function wrapLines(text: string, maxChars: number, maxLines: number): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (!cur) {
+      cur = w;
+    } else if (cur.length + 1 + w.length <= maxChars) {
+      cur += ` ${w}`;
+    } else {
+      out.push(cur);
+      if (out.length >= maxLines - 1) {
+        const rest = [w, ...words.slice(words.indexOf(w) + 1)].join(" ");
+        out.push(rest.length > maxChars ? `${rest.slice(0, maxChars - 1)}…` : rest);
+        return out;
+      }
+      cur = w;
+    }
+  }
+  if (cur) out.push(cur.length > maxChars ? `${cur.slice(0, maxChars - 1)}…` : cur);
+  return out.slice(0, maxLines);
+}
+
+function placeholderTileSvg(width: number, height: number, title: string, body: string): Buffer {
+  const lines = wrapLines(body || "(no visual yet)", Math.max(18, Math.floor((width - 28) / 7)), 5);
+  return Buffer.from(
+    `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">` +
+      `<rect width="${width}" height="${height}" fill="#18181b"/>` +
+      `<rect x="1" y="1" width="${width - 2}" height="${height - 2}" fill="none" stroke="#3f3f46" stroke-dasharray="4 4"/>` +
+      `<text x="14" y="28" fill="#a1a1aa" font-family="sans-serif" font-size="11" font-weight="700">${escapeXml(title)}</text>` +
+      lines
+        .map(
+          (line, i) =>
+            `<text x="14" y="${52 + i * 18}" fill="#e4e4e7" font-family="sans-serif" font-size="12">${escapeXml(line)}</text>`,
+        )
+        .join("") +
+      `</svg>`,
+  );
+}
+
+async function fitTileBuffer(file: string, width: number, height: number): Promise<Buffer> {
+  return sharp(file)
+    .rotate()
+    .resize(width, height, { fit: "contain", background: { r: 17, g: 17, b: 17 } })
+    .jpeg({ quality: 88 })
+    .toBuffer();
+}
+
+async function extractVideoStill(videoFile: string, seconds: number, outFile: string): Promise<boolean> {
+  const attempt = async (t: number) => {
+    await run("ffmpeg", ["-v", "error", "-y", "-ss", Math.max(0, t).toFixed(3), "-i", videoFile, "-frames:v", "1", "-q:v", "3", outFile], { maxBuffer: 1 << 24 });
+    return existsSync(outFile);
+  };
+  if (await attempt(seconds)) return true;
+  if (seconds > 0.3 && (await attempt(seconds - 0.3))) return true;
+  return attempt(0);
+}
+
+export type StoryboardSheetResult = {
+  sheet: Buffer;
+  file: string;
+  rows: string[];
+  count: number;
+  totalShots: number;
+};
+
+/**
+ * Builds a fast 1-tile-per-shot numbered storyboard sheet (`#1  s01 · Opening · 2.5s [board]`) for Turn 4's
+ * story-readability "friend test". Uses existing boards, takes, clip posters, or single-frame extractions without
+ * rendering a full preview video; batches any coded shots through one `renderStills` call.
+ */
+export async function storyboardSheet(
+  projectId: string,
+  opts: { cut?: string; format?: string; shots?: string[]; from?: number; to?: number; columns?: number } = {},
+): Promise<StoryboardSheetResult> {
+  const { project, dir: projDir } = loadProject(projectId, opts.cut);
+  const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
+  const tl = resolveTimeline(project, fmt.id);
+  const pictureTracks = new Set(project.tracks.filter((t) => t.kind === "picture").map((t) => t.id));
+  const shotsById = new Map(project.shots.map((s) => [s.id, s]));
+  const assetsById = new Map(project.assets.map((a) => [a.id, a]));
+  const shotFilter = opts.shots?.length ? new Set(opts.shots) : undefined;
+
+  const ordered = tl.shots
+    .filter((r) => pictureTracks.has(r.track) && Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+    .filter((r) => (!shotFilter || shotFilter.has(r.id)))
+    .filter((r) => (opts.from === undefined || r.end > opts.from + 1e-3) && (opts.to === undefined || r.start < opts.to - 1e-3))
+    .sort((a, b) => a.start - b.start);
+
+  if (!ordered.length) throw new Error("No resolved picture shots found to build a storyboard sheet");
+  const shown = ordered.slice(0, MAX_STORYBOARD_TILES);
+  const vertical = fmt.height > fmt.width;
+  const cols = Math.min(shown.length, Math.max(1, opts.columns ?? (vertical ? 4 : 3)));
+  const rowsCount = Math.ceil(shown.length / cols);
+  const tileW = vertical ? 216 : 360;
+  const tileH = vertical ? 384 : 202;
+  const headerH = 26;
+  const footerH = 22;
+  const gap = 12;
+  const cellW = tileW;
+  const cellH = headerH + tileH + footerH;
+  const canvasW = gap + cols * (cellW + gap);
+  const canvasH = gap + rowsCount * (cellH + gap);
+
+  const work = join(tmpdir(), `beatsheet-storyboard-${process.pid}-${Date.now().toString(36)}`);
+  mkdirSync(work, { recursive: true });
+  try {
+    // Batch-render any coded shots in a single Chromium session.
+    const codedEntries = shown
+      .map((r, idx) => ({ r, idx, s: shotsById.get(r.id)! }))
+      .filter((x) => x.s?.content.kind === "coded");
+    const codedFiles = new Map<number, string>();
+    if (codedEntries.length) {
+      const { renderStills } = await import("./render.ts");
+      const stillsDir = join(work, "coded");
+      mkdirSync(stillsDir, { recursive: true });
+      const files = await renderStills(projectId, {
+        cut: opts.cut,
+        format: fmt.id,
+        times: codedEntries.map((x) => x.r.start + (x.r.end - x.r.start) * 0.5),
+        scale: vertical ? 0.3 : 0.35,
+        dir: stillsDir,
+      });
+      codedEntries.forEach((x, i) => {
+        if (files[i]) codedFiles.set(x.idx, files[i]!);
+      });
+    }
+
+    const composites: OverlayOptions[] = [];
+    const rows: string[] = [];
+
+    for (const [idx, r] of shown.entries()) {
+      const s = shotsById.get(r.id)!;
+      const dur = Math.max(0, r.end - r.start);
+      let tileBuf: Buffer | undefined;
+
+      if (s.content.kind === "coded") {
+        const f = codedFiles.get(idx);
+        if (f && existsSync(f)) tileBuf = await fitTileBuffer(f, tileW, tileH);
+      } else if (s.content.kind === "clip" || s.content.kind === "generated") {
+        const aid =
+          s.content.kind === "clip"
+            ? s.content.version ?? s.content.asset
+            : s.content.take ?? s.content.start ?? s.content.takes?.[0];
+        const a = aid ? assetsById.get(aid) : undefined;
+        if (a) {
+          const src = assetPath(project, projDir, a);
+          const poster = cachePaths(projDir, a.id).poster;
+          if (a.kind === "image" && existsSync(src)) {
+            tileBuf = await fitTileBuffer(src, tileW, tileH);
+          } else if (a.kind === "video") {
+            if (existsSync(src)) {
+              const out = join(work, `s-${idx}.jpg`);
+              const mid = (r.sourceIn ?? (s.content.kind === "clip" ? s.content.in ?? 0 : s.content.in ?? 0)) + dur * 0.5;
+              const ok = await extractVideoStill(src, mid, out).catch(() => false);
+              if (ok) tileBuf = await fitTileBuffer(out, tileW, tileH);
+            }
+            if (!tileBuf && existsSync(poster)) tileBuf = await fitTileBuffer(poster, tileW, tileH);
+          }
+        }
+      }
+
+      if (!tileBuf) {
+        const body =
+          s.content.kind === "placeholder"
+            ? s.content.description
+            : s.content.kind === "generated"
+              ? s.content.prompt
+              : s.content.kind === "text"
+                ? s.content.text
+                : s.content.kind === "coded"
+                  ? s.content.component
+                  : s.label ?? s.id;
+        tileBuf = placeholderTileSvg(tileW, tileH, `${s.content.kind.toUpperCase()} · ${s.fidelity}`, body);
+      }
+
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const left = gap + col * (cellW + gap);
+      const top = gap + row * (cellH + gap);
+
+      const accent = FIDELITY_COLOR[s.fidelity] ?? "#71717a";
+      const rightMeta = `${dur.toFixed(1)}s · ${s.fidelity}${s.locked ? " · locked" : ""}`;
+      const leftTitleRaw = `#${idx + 1}  ${s.id}${s.label ? ` · ${s.label}` : ""}`;
+      const maxLeft = Math.max(12, Math.floor((cellW - rightMeta.length * 6.5 - 24) / 7));
+      const leftTitle = leftTitleRaw.length > maxLeft ? `${leftTitleRaw.slice(0, maxLeft - 1)}…` : leftTitleRaw;
+
+      const headerSvg = Buffer.from(
+        `<svg width="${cellW}" height="${headerH}" xmlns="http://www.w3.org/2000/svg">` +
+          `<rect width="${cellW}" height="${headerH}" fill="#27272a"/>` +
+          `<rect width="4" height="${headerH}" fill="${accent}"/>` +
+          `<text x="10" y="17" fill="#f4f4f5" font-family="sans-serif" font-size="11" font-weight="700">${escapeXml(leftTitle)}</text>` +
+          `<text x="${cellW - 8}" y="17" text-anchor="end" fill="#a1a1aa" font-family="monospace" font-size="10">${escapeXml(rightMeta)}</text>` +
+          `</svg>`,
+      );
+
+      // Show shot intent, spoken line during the shot, or prompt excerpt in the compact footer.
+      const spoken = tl.lines.find((l) => l.end > r.start + 0.1 && l.start < r.end - 0.1)?.text;
+      const rawNote =
+        s.intent
+        ?? (spoken ? `"${spoken}"` : undefined)
+        ?? (s.content.kind === "generated" ? s.content.prompt : s.content.kind === "placeholder" ? s.content.description : s.content.kind === "coded" ? s.content.component : "");
+      const maxFooter = Math.max(18, Math.floor((cellW - 16) / 6.2));
+      const footText = rawNote.length > maxFooter ? `${rawNote.slice(0, maxFooter - 1)}…` : rawNote;
+      const footerSvg = Buffer.from(
+        `<svg width="${cellW}" height="${footerH}" xmlns="http://www.w3.org/2000/svg">` +
+          `<rect width="${cellW}" height="${footerH}" fill="#18181b"/>` +
+          `<text x="8" y="15" fill="#d4d4d8" font-family="sans-serif" font-size="10">${escapeXml(footText || `${formatTime(r.start)}–${formatTime(r.end)}`)}</text>` +
+          `</svg>`,
+      );
+
+      composites.push(
+        { input: headerSvg, left, top },
+        { input: tileBuf, left, top: top + headerH },
+        { input: footerSvg, left, top: top + headerH + tileH },
+      );
+
+      rows.push(
+        `#${idx + 1} ${s.id}${s.label ? ` (${s.label})` : ""} [${s.content.kind}/${s.fidelity}${s.locked ? "/locked" : ""}] ${formatTime(r.start)}–${formatTime(r.end)} (${dur.toFixed(1)}s)${rawNote ? ` — ${rawNote.slice(0, 90)}` : ""}`,
+      );
+    }
+
+    const outTmp = join(work, "storyboard.jpg");
+    await sharp({
+      create: { width: canvasW, height: canvasH, channels: 3, background: { r: 15, g: 15, b: 18 } },
+    })
+      .composite(composites)
+      .jpeg({ quality: 88 })
+      .toFile(outTmp);
+
+    const dest = reviewPaths(
+      projDir,
+      project.cut.id,
+      fmt.id,
+      opts.from !== undefined || opts.to !== undefined ? { from: opts.from ?? 0, to: opts.to ?? tl.duration } : undefined,
+    ).storyboard;
+    keepFile(outTmp, dest);
+    return { sheet: readFileSync(dest), file: dest, rows, count: shown.length, totalShots: ordered.length };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+export type ComparePairSpec = {
+  label?: string;
+  beforeAsset?: string;
+  afterAsset?: string;
+  beforeShot?: string;
+  afterShot?: string;
+  beforeFile?: string;
+  afterFile?: string;
+  /** Shared sample position ("start" | "mid" | "end" | seconds). */
+  at?: SampleAt;
+  beforeAt?: SampleAt;
+  afterAt?: SampleAt;
+};
+
+export type CompareFramesRequest = {
+  cut?: string;
+  format?: string;
+  /** Shorthand: compare an original video asset against one of its versions (relight/restyle/swap/restore) across timestamps. */
+  asset?: string;
+  version?: string;
+  /** Timestamps in seconds into the version (default 20%, 50%, 80%). */
+  times?: number[];
+  /** Explicit list of 1–6 BEFORE / AFTER pairs. */
+  pairs?: ComparePairSpec[];
+  beforeLabel?: string;
+  afterLabel?: string;
+  /** Save into `made/compare/` and register as a project image asset for `hand_off`. */
+  saveAsset?: boolean;
+  title?: string;
+};
+
+export type CompareFramesResult = {
+  sheet: Buffer;
+  file: string;
+  assetId?: string;
+  rows: string[];
+};
+
+function offsetFor(duration: number, at: SampleAt): number {
+  const dur = Math.max(0, Number.isFinite(duration) ? duration : 0);
+  if (typeof at === "number") return Math.max(0, Math.min(Math.max(0, dur - 0.04), at));
+  const inset = Math.min(0.15, dur * 0.2);
+  if (at === "start") return Math.max(0, Math.min(dur, inset));
+  if (at === "end") return Math.max(0, dur - Math.max(0.02, inset));
+  return dur * 0.5;
+}
+
+async function resolveCompareFrame(
+  projectId: string,
+  project: Project,
+  projDir: string,
+  tl: Timeline,
+  fmtId: string,
+  cut: string | undefined,
+  spec: { asset?: string; shot?: string; file?: string; at: SampleAt },
+  work: string,
+  tag: string,
+): Promise<{ file: string; label: string }> {
+  if (spec.file) {
+    const resolved = isAbsolute(spec.file) ? resolve(spec.file) : resolve(projDir, spec.file);
+    const inProj = resolved === projDir || resolved.startsWith(`${projDir}/`) || resolved.startsWith(`${projDir}\\`);
+    const inWork = resolved === WORKSPACE || resolved.startsWith(`${WORKSPACE}/`) || resolved.startsWith(`${WORKSPACE}\\`);
+    if (!inProj && !inWork) throw new Error(`File "${spec.file}" is outside the project and workspace`);
+    if (!existsSync(resolved)) throw new Error(`File "${spec.file}" not found`);
+    return { file: resolved, label: spec.file.split(/[/\\]/).pop() ?? spec.file };
+  }
+
+  if (spec.shot) {
+    const s = project.shots.find((x) => x.id === spec.shot);
+    if (!s) throw new Error(`Shot "${spec.shot}" not found`);
+    const r = tl.shots.find((x) => x.id === s.id);
+    if (!r || !Number.isFinite(r.start) || !Number.isFinite(r.end)) throw new Error(`Shot "${spec.shot}" has unresolved timing`);
+    const dur = Math.max(0, r.end - r.start);
+    const off = offsetFor(dur, spec.at);
+    if (s.content.kind === "coded") {
+      const { renderStills } = await import("./render.ts");
+      const outDir = join(work, `coded-${tag}`);
+      mkdirSync(outDir, { recursive: true });
+      const files = await renderStills(projectId, { cut, format: fmtId, times: [r.start + off], scale: 0.5, dir: outDir });
+      if (!files[0]) throw new Error(`Could not render shot "${spec.shot}"`);
+      return { file: files[0], label: s.label ? `${s.id} · ${s.label}` : s.id };
+    }
+    const aid =
+      s.content.kind === "clip"
+        ? s.content.version ?? s.content.asset
+        : s.content.kind === "generated"
+          ? s.content.take ?? s.content.start ?? s.content.takes?.[0]
+          : undefined;
+    if (!aid) throw new Error(`Shot "${spec.shot}" has no visual media yet`);
+    const a = project.assets.find((x) => x.id === aid);
+    if (!a) throw new Error(`Asset "${aid}" not found`);
+    const src = assetPath(project, projDir, a);
+    if (!existsSync(src)) throw new Error(`Media file missing for "${aid}"`);
+    if (a.kind === "image") return { file: src, label: s.label ? `${s.id} · ${s.label}` : s.id };
+    const out = join(work, `${tag}.jpg`);
+    const baseIn = r.sourceIn ?? (s.content.kind === "clip" ? s.content.in ?? 0 : s.content.kind === "generated" ? s.content.in ?? 0 : 0);
+    const ok = await extractVideoStill(src, baseIn + off, out);
+    if (!ok) throw new Error(`Could not extract frame for shot "${spec.shot}"`);
+    return { file: out, label: s.label ? `${s.id} · ${s.label}` : s.id };
+  }
+
+  if (spec.asset) {
+    const a = project.assets.find((x) => x.id === spec.asset);
+    if (!a) throw new Error(`Asset "${spec.asset}" not found`);
+    const src = assetPath(project, projDir, a);
+    if (!existsSync(src)) throw new Error(`Media file missing for "${spec.asset}"`);
+    if (a.kind === "image") return { file: src, label: a.label ?? a.id };
+    const out = join(work, `${tag}.jpg`);
+    const t = offsetFor(a.duration ?? 2, spec.at);
+    const ok = await extractVideoStill(src, t, out);
+    if (!ok) throw new Error(`Could not extract frame from "${spec.asset}" at ${t.toFixed(2)}s`);
+    return { file: out, label: a.label ?? a.id };
+  }
+
+  throw new Error("Specify asset, shot, or file for each before/after side");
+}
+
+/**
+ * Renders a stacked side-by-side `BEFORE | AFTER` comparison contact sheet (1–6 pairs) with per-tile black-floor (p05)
+ * and midtone (p50) readouts, for Max Pass realism/craft verification, restyle/relight/restore auditing, or `hand_off`.
+ */
+export async function compareFrames(projectId: string, opts: CompareFramesRequest): Promise<CompareFramesResult> {
+  const { project, dir: projDir } = loadProject(projectId, opts.cut);
+  const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
+  const tl = resolveTimeline(project, fmt.id);
+
+  let pairs: ComparePairSpec[] = opts.pairs ? [...opts.pairs] : [];
+  if (!pairs.length && opts.asset && opts.version) {
+    const ver = project.assets.find((a) => a.id === opts.version);
+    if (!ver) throw new Error(`Version asset "${opts.version}" not found`);
+    const span = ver.duration ?? project.assets.find((a) => a.id === opts.asset)?.duration ?? 3;
+    const baseFrom = ver.version?.from ?? 0;
+    const sampleTimes = opts.times?.length ? opts.times : [span * 0.2, span * 0.5, span * 0.8];
+    pairs = sampleTimes.slice(0, 6).map((t) => ({
+      label: `t = ${formatTime(baseFrom + t)}`,
+      beforeAsset: opts.asset,
+      afterAsset: opts.version,
+      beforeAt: baseFrom + t,
+      afterAt: t,
+    }));
+  }
+  if (!pairs.length) throw new Error("Provide `pairs` (1–6 before/after specs) or `asset` + `version`");
+  const shown = pairs.slice(0, 6);
+
+  const vertical = fmt.height > fmt.width;
+  const tileW = vertical ? 240 : 440;
+  const tileH = vertical ? 426 : 248;
+  const headerH = 28;
+  const innerGap = 6;
+  const rowGap = 14;
+  const cellW = tileW * 2 + innerGap;
+  const cellH = headerH + tileH;
+  const canvasW = rowGap * 2 + cellW;
+  const canvasH = rowGap + shown.length * (cellH + rowGap);
+
+  const beforeTag = opts.beforeLabel ?? "BEFORE";
+  const afterTag = opts.afterLabel ?? "AFTER";
+
+  const work = join(tmpdir(), `beatsheet-compare-${process.pid}-${Date.now().toString(36)}`);
+  mkdirSync(work, { recursive: true });
+  try {
+    const composites: OverlayOptions[] = [];
+    const rows: string[] = [];
+
+    for (const [idx, pair] of shown.entries()) {
+      const [b, a] = await Promise.all([
+        resolveCompareFrame(
+          projectId,
+          project,
+          projDir,
+          tl,
+          fmt.id,
+          opts.cut,
+          { asset: pair.beforeAsset, shot: pair.beforeShot, file: pair.beforeFile, at: pair.beforeAt ?? pair.at ?? "mid" },
+          work,
+          `p${idx}-before`,
+        ),
+        resolveCompareFrame(
+          projectId,
+          project,
+          projDir,
+          tl,
+          fmt.id,
+          opts.cut,
+          { asset: pair.afterAsset, shot: pair.afterShot, file: pair.afterFile, at: pair.afterAt ?? pair.at ?? "mid" },
+          work,
+          `p${idx}-after`,
+        ),
+      ]);
+
+      const [bTone, aTone, bBuf, aBuf] = await Promise.all([
+        measureImageTone(b.file),
+        measureImageTone(a.file),
+        fitTileBuffer(b.file, tileW, tileH),
+        fitTileBuffer(a.file, tileW, tileH),
+      ]);
+
+      const top = rowGap + idx * (cellH + rowGap);
+      const bTitle = `${beforeTag}${pair.label ? ` · ${pair.label}` : ` · ${b.label}`}`;
+      const aTitle = `${afterTag}${pair.label ? ` · ${pair.label}` : ` · ${a.label}`}`;
+      const bStats = `p05 ${Math.round(bTone.luma.p05)}  p50 ${Math.round(bTone.luma.p50)}  p95 ${Math.round(bTone.luma.p95)}`;
+      const aStats = `p05 ${Math.round(aTone.luma.p05)}  p50 ${Math.round(aTone.luma.p50)}  p95 ${Math.round(aTone.luma.p95)}`;
+
+      const headerFor = (title: string, stats: string, accent: string) => {
+        const maxTitle = Math.max(14, Math.floor((tileW - stats.length * 6 - 24) / 7));
+        const clipped = title.length > maxTitle ? `${title.slice(0, maxTitle - 1)}…` : title;
+        return Buffer.from(
+          `<svg width="${tileW}" height="${headerH}" xmlns="http://www.w3.org/2000/svg">` +
+            `<rect width="${tileW}" height="${headerH}" fill="#27272a"/>` +
+            `<rect width="4" height="${headerH}" fill="${accent}"/>` +
+            `<text x="10" y="18" fill="#f4f4f5" font-family="sans-serif" font-size="11" font-weight="700">${escapeXml(clipped)}</text>` +
+            `<text x="${tileW - 8}" y="18" text-anchor="end" fill="#a1a1aa" font-family="monospace" font-size="10">${escapeXml(stats)}</text>` +
+            `</svg>`,
+        );
+      };
+
+      composites.push(
+        { input: headerFor(bTitle, bStats, "#71717a"), left: rowGap, top },
+        { input: bBuf, left: rowGap, top: top + headerH },
+        { input: headerFor(aTitle, aStats, "#22c55e"), left: rowGap + tileW + innerGap, top },
+        { input: aBuf, left: rowGap + tileW + innerGap, top: top + headerH },
+      );
+
+      rows.push(
+        `${idx + 1}. ${pair.label ?? `${b.label} → ${a.label}`} · ${beforeTag} (p05 ${Math.round(bTone.luma.p05)}, p50 ${Math.round(bTone.luma.p50)}) → ${afterTag} (p05 ${Math.round(aTone.luma.p05)}, p50 ${Math.round(aTone.luma.p50)})`,
+      );
+    }
+
+    const outTmp = join(work, "compare.jpg");
+    await sharp({
+      create: { width: canvasW, height: canvasH, channels: 3, background: { r: 15, g: 15, b: 18 } },
+    })
+      .composite(composites)
+      .jpeg({ quality: 88 })
+      .toFile(outTmp);
+
+    const slug = safeSlug(opts.title ?? (opts.asset && opts.version ? `${opts.asset}-vs-${opts.version}` : `compare-${Date.now().toString(36)}`));
+    const dest = opts.saveAsset
+      ? join(projDir, "made", "compare", `${slug}.jpg`)
+      : join(projDir, ".cache", "review", `compare-${slug}.jpg`);
+    keepFile(outTmp, dest);
+
+    let assetId: string | undefined;
+    if (opts.saveAsset) {
+      const { addAsset } = await import("./ingest.ts");
+      const added = await addAsset(projectId, dest, {
+        label: opts.title ?? `Before / After (${slug})`,
+        tags: ["compare", "before-after"],
+        provenance: { source: "synth", op: "compare-frames", createdAt: new Date().toISOString() },
+      });
+      assetId = added.id;
+    }
+
+    return { sheet: readFileSync(dest), file: dest, assetId, rows };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 }

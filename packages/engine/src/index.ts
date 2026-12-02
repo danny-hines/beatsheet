@@ -48,6 +48,14 @@ export {
   type MatchGradeResult,
   type SampleAt,
 } from "./grade.ts";
+export {
+  compareFrames,
+  storyboardSheet,
+  type CompareFramesRequest,
+  type CompareFramesResult,
+  type ComparePairSpec,
+  type StoryboardSheetResult,
+} from "./review.ts";
 export { designVoicePreviews, saveDesignedVoice, stripAudioTags, type DesignedVoicePreview } from "./voices.ts";
 export { computeAudioMarkers, wrapAudioAsBlackVideo } from "./audio.ts";
 export { sceneEventsForProject } from "./scenes.ts";

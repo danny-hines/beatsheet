@@ -877,6 +877,8 @@ button.big { padding: 8px 16px; font-size: var(--t-4); }
 .attached-on { font-size: var(--t-1); color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .attached-text { font-size: var(--t-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .attached-x { background: none; border: none; border-left: 1px solid var(--accent-line); border-radius: 0; color: var(--dim); padding: 0 8px; }
+.attached-lock { align-items: center; gap: 4px; padding: 3px 8px; font-size: var(--t-1); color: var(--dim); background: var(--well); border-color: var(--line-2); cursor: pointer; }
+.attached-lock:hover { color: var(--text); border-color: var(--accent-line); }
 .agent-user-notes { display: block; margin-top: 4px; font-size: var(--t-2); color: var(--accent); }
 .tl-stretch { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 20%, transparent); border-left: 1px solid var(--accent); border-right: 1px solid var(--accent); pointer-events: none; }
 .tl-ruler { position: relative; }

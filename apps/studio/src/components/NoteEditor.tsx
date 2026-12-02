@@ -1,4 +1,4 @@
-import { describeTarget } from "@beatsheet/schema";
+import { batchShotIds, describeTarget } from "@beatsheet/schema";
 import { useEffect, useRef, useState } from "react";
 import { actions, useProject, useStore } from "../store";
 import { Icon } from "./Icon";
@@ -60,8 +60,13 @@ export function NotePopover() {
 /** Notes waiting to go with the next message, as chips above the message box. */
 export function AttachedNotes() {
   const p = useProject();
+  const format = useStore((s) => s.format);
   const attached = p.notes.filter((n) => n.status === "queued" && n.author === "you");
   if (!attached.length) return null;
+  const { scoped, shotIds } = batchShotIds(p, attached, format);
+  const untouched = scoped ? p.shots.filter((s) => !shotIds.has(s.id)) : [];
+  const unlockedUntouched = untouched.filter((s) => !s.locked);
+  const lockedCount = p.shots.filter((s) => s.locked).length;
   return (
     <div className="attached">
       {attached.map((n) => (
@@ -81,6 +86,32 @@ export function AttachedNotes() {
           </button>
         </span>
       ))}
+      {untouched.length > 0 && (
+        <button
+          className="attached-note attached-lock"
+          title={
+            unlockedUntouched.length > 0
+              ? "Lock every other shot so the agent only changes the shots your notes point at"
+              : "Unlock all locked shots on this cut"
+          }
+          onClick={() =>
+            actions.edit((d) => {
+              if (unlockedUntouched.length > 0) {
+                for (const s of d.shots) if (!shotIds.has(s.id)) s.locked = true;
+              } else {
+                for (const s of d.shots) delete s.locked;
+              }
+            })
+          }
+        >
+          <Icon name="lock" size={11} />
+          <span>
+            {unlockedUntouched.length > 0
+              ? `Lock ${unlockedUntouched.length} other shot${unlockedUntouched.length === 1 ? "" : "s"}`
+              : `Locked (${lockedCount}) · Unlock`}
+          </span>
+        </button>
+      )}
     </div>
   );
 }

@@ -95,3 +95,85 @@ export function buildBatch(p: Project, notes: Note[], opts: { file?: string } = 
     }),
   };
 }
+
+/**
+ * Resolves the set of shot IDs targeted by a batch of notes.
+ * Returns `scoped: false` when there are no notes or when any note targets the whole cut, an asset, or a cast member.
+ */
+export function batchShotIds(p: Project, notes: Note[], format?: string): { scoped: boolean; shotIds: Set<string> } {
+  const shotIds = new Set<string>();
+  if (!notes.length) return { scoped: false, shotIds };
+  const tlCache = new Map<string, Timeline>();
+  const tlFor = (fmt: string) => {
+    let tl = tlCache.get(fmt);
+    if (!tl) {
+      tl = resolveTimeline(p, fmt);
+      tlCache.set(fmt, tl);
+    }
+    return tl;
+  };
+  for (const n of notes) {
+    const t = n.target;
+    if (t.kind === "project" || t.kind === "asset" || t.kind === "section" || t.kind === "cue") {
+      return { scoped: false, shotIds };
+    }
+    for (const sid of noteShots(t)) shotIds.add(sid);
+    const fmt = n.format ?? format ?? p.formats[0]?.id;
+    if (!fmt) continue;
+    if (t.kind === "range") {
+      const tl = tlFor(fmt);
+      for (const r of tl.shots) {
+        if (r.end > t.from + 1e-3 && r.start < t.to - 1e-3) shotIds.add(r.id);
+      }
+    } else if (t.kind === "time") {
+      const tl = tlFor(fmt);
+      for (const r of tl.shots) {
+        if (r.start <= t.t + 1e-3 && r.end >= t.t - 1e-3) shotIds.add(r.id);
+      }
+    } else if (t.kind === "line" || t.kind === "word") {
+      const tl = tlFor(fmt);
+      const line = tl.lines.find((l) => l.id === t.line);
+      if (line) {
+        for (const r of tl.shots) {
+          if (r.end > line.start + 1e-3 && r.start < line.end - 1e-3) shotIds.add(r.id);
+        }
+      }
+    }
+  }
+  return { scoped: shotIds.size > 0, shotIds };
+}
+
+/**
+ * Audits shot-level edits between `before` and `after`:
+ * - `lockedViolations`: shots locked in `before` (by `shot.locked` or a locked track) that were modified or removed.
+ * - `changedShots`: every shot added, removed, or modified.
+ * - `outOfScopeShots`: changed shots outside the active `working` note batch when that batch targets specific shots.
+ */
+export function auditShotEdits(
+  before: Project,
+  after: Project,
+  activeNotes: Note[] = [],
+): { lockedViolations: string[]; changedShots: string[]; outOfScopeShots: string[] } {
+  const lockedTracks = new Set(before.tracks.filter((t) => t.locked).map((t) => t.id));
+  const beforeMap = new Map(before.shots.map((s) => [s.id, s]));
+  const afterMap = new Map(after.shots.map((s) => [s.id, s]));
+  const lockedViolations: string[] = [];
+  const changedShots: string[] = [];
+
+  for (const [id, prev] of beforeMap) {
+    const next = afterMap.get(id);
+    const changed = !next || JSON.stringify(prev) !== JSON.stringify(next);
+    if (!changed) continue;
+    changedShots.push(id);
+    if (prev.locked || lockedTracks.has(prev.track)) {
+      lockedViolations.push(id);
+    }
+  }
+  for (const id of afterMap.keys()) {
+    if (!beforeMap.has(id)) changedShots.push(id);
+  }
+
+  const { scoped, shotIds } = batchShotIds(before, activeNotes);
+  const outOfScopeShots = scoped ? changedShots.filter((id) => !shotIds.has(id)) : [];
+  return { lockedViolations, changedShots, outOfScopeShots };
+}

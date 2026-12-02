@@ -1,5 +1,6 @@
 import {
   anglesOf,
+  batchShotIds,
   describeTarget,
   FIDELITY,
   formatTime,
@@ -442,8 +443,14 @@ const STATUS_LABEL: Record<Note["status"], string> = { open: "Handed back", queu
 /** Every note on this cut: attached to your next message, with the agent, or done with its reply. */
 function Notes() {
   const p = useProject();
+  const format = useStore((s) => s.format);
+  const queued = p.notes.filter((n) => n.status === "queued");
+  const { scoped, shotIds } = batchShotIds(p, queued, format);
+  const untouched = scoped ? p.shots.filter((s) => !shotIds.has(s.id)) : [];
+  const unlockedUntouched = untouched.filter((s) => !s.locked);
+  const lockedCount = p.shots.filter((s) => s.locked).length;
   const groups: [string, Note[]][] = [
-    ["Attached to your next message", p.notes.filter((n) => n.status === "queued")],
+    ["Attached to your next message", queued],
     ["Handed back", p.notes.filter((n) => n.status === "open")],
     ["With the agent", p.notes.filter((n) => n.status === "working")],
     ["Done", p.notes.filter((n) => n.status === "done").reverse()],
@@ -453,6 +460,35 @@ function Notes() {
       <p className="dim small notes-how">
         Note anything: press N for what's selected, right-click a shot, {WINDOWS ? "Shift-drag" : "⇧-drag"} along the ruler for a stretch, draw on the frame, or the pencil on a clip in Media. Notes go with your next message to the agent.
       </p>
+      {(untouched.length > 0 || lockedCount > 0) && (
+        <div className="make-row small" style={{ marginBottom: 6 }}>
+          {unlockedUntouched.length > 0 && (
+            <button
+              className="btn-ghost small"
+              title="Lock every shot not targeted by your queued notes so the agent can't touch them"
+              onClick={() =>
+                actions.edit((d) => {
+                  for (const s of d.shots) if (!shotIds.has(s.id)) s.locked = true;
+                })
+              }
+            >
+              Lock {unlockedUntouched.length} approved shot{unlockedUntouched.length === 1 ? "" : "s"}
+            </button>
+          )}
+          {lockedCount > 0 && (
+            <button
+              className="link small"
+              onClick={() =>
+                actions.edit((d) => {
+                  for (const s of d.shots) delete s.locked;
+                })
+              }
+            >
+              Unlock all ({lockedCount})
+            </button>
+          )}
+        </div>
+      )}
       <div className="note-groups">
         {groups.map(([title, list]) =>
           list.length ? (

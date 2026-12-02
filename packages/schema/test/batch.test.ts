@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBatch, checkCut, Project, SCHEMA_VERSION, STAGE_IDS, type Note, type NoteTarget } from "../src/index.ts";
+import { auditShotEdits, batchShotIds, buildBatch, checkCut, Project, SCHEMA_VERSION, STAGE_IDS, type Note, type NoteTarget } from "../src/index.ts";
 
 const project = (notes: Note[]): Project =>
   Project.parse({
@@ -38,5 +38,38 @@ describe("a batch of notes", () => {
   it("every shot a note is on has to exist", () => {
     const p = project([note({ kind: "shot", shot: "s1", also: ["s9"] })]);
     expect(checkCut(p)).toEqual([{ path: "notes.0.target", message: 'unknown shot "s9"' }]);
+  });
+
+  it("enforces locked shots and flags out-of-scope edits during a scoped note batch", () => {
+    const before = project([note({ kind: "shot", shot: "s2" })]);
+    before.shots[0]!.locked = true; // s1 is approved & locked
+
+    // Scoped batch targets only s2
+    const scope = batchShotIds(before, before.notes);
+    expect(scope.scoped).toBe(true);
+    expect([...scope.shotIds]).toEqual(["s2"]);
+
+    // Editing only s2 -> clean
+    const cleanAfter = structuredClone(before);
+    cleanAfter.shots[1]!.label = "Fixed s2";
+    expect(auditShotEdits(before, cleanAfter, before.notes)).toEqual({
+      lockedViolations: [],
+      changedShots: ["s2"],
+      outOfScopeShots: [],
+    });
+
+    // Editing locked s1 and unlocked s3 -> locked violation on s1, out-of-scope on s1 and s3
+    const badAfter = structuredClone(before);
+    badAfter.shots[0]!.label = "Touched locked s1";
+    badAfter.shots[2]!.duration = 5;
+    const audit = auditShotEdits(before, badAfter, before.notes);
+    expect(audit.lockedViolations).toEqual(["s1"]);
+    expect(audit.outOfScopeShots).toEqual(["s1", "s3"]);
+
+    // Whole-project note disables out-of-scope warnings while keeping hard lock enforcement
+    const cutNote = [note({ kind: "project" })];
+    const cutAudit = auditShotEdits(before, badAfter, cutNote);
+    expect(cutAudit.lockedViolations).toEqual(["s1"]);
+    expect(cutAudit.outOfScopeShots).toEqual([]);
   });
 });

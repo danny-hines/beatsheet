@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
+  auditShotEdits,
   autoAssemble,
   blockoutDuration,
   blockoutProject,
@@ -73,7 +74,7 @@ import { addAsset, addSong, importMedia } from "./ingest.ts";
 import { KIT_PROPS } from "@beatsheet/video/catalog";
 import { generateMusic } from "./generate.ts";
 import { absentFrom, cancelJobs, connectedStates, describeJob, driveJobs, estimate, isOpen, listJobs, makeChoices, planTake, preferredProvider, retryJobs, spentThisTurn, startMakeAll, turnBudget, type AudioRefAsk, type MakeAsk, type SheetKind } from "./make.ts";
-import { reviewCut } from "./review.ts";
+import { compareFrames, reviewCut, storyboardSheet } from "./review.ts";
 import { addFont } from "./fonts.ts";
 import { footagePalette, previewLooks } from "./looks.ts";
 import { importSceneFile, listScenes, writeScene } from "./scenes.ts";
@@ -605,10 +606,11 @@ server.registerTool(
       from: z.number().nonnegative().optional().describe("Only review from this second into the cut"),
       to: z.number().positive().optional().describe("Only review up to this second into the cut"),
       shots: z.array(z.string()).min(1).optional().describe("Only review the span covering these shot ids"),
+      storyboard: z.boolean().optional().describe("Also include a 1-tile-per-shot numbered storyboard contact sheet"),
     },
   },
-  async ({ project: id, cut, format, from, to, shots }) => {
-    const r = await reviewCut(id, { cut, format, from, to, shots });
+  async ({ project: id, cut, format, from, to, shots, storyboard }) => {
+    const r = await reviewCut(id, { cut, format, from, to, shots, storyboard });
     const videoRel = inWorkspace(r.videoFile);
     const sheetRel = inWorkspace(r.sheetFile);
     const firstRowEnd = Math.min(r.to, r.from + r.every * r.columns);
@@ -649,7 +651,106 @@ server.registerTool(
         ].join("\n"),
       });
     }
+    if (r.storyboard) {
+      const sbRel = r.storyboardFile ? inWorkspace(r.storyboardFile) : undefined;
+      content.push({ type: "image", data: r.storyboard.toString("base64"), mimeType: "image/jpeg" });
+      content.push({
+        type: "text",
+        text: [
+          `Storyboard sheet: 1 tile per shot in timeline order${sbRel ? ` (saved at ${sbRel})` : ""}:`,
+          ...(r.storyboardRows ?? []),
+        ].join("\n"),
+      });
+    }
     return { content };
+  },
+);
+
+server.registerTool(
+  "storyboard_sheet",
+  {
+    description:
+      "Fast 1-tile-per-shot numbered storyboard contact sheet (#1 s01 · 2.5s [board]) without rendering a full preview video. Built directly from boards, takes, clip posters, or coded stills (with clean placeholder cards for unmade beats). Ideal for Turn 4's story-readability 'friend test' before spending video generation credits.",
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      format: z.string().optional(),
+      shots: z.array(z.string()).min(1).optional().describe("Limit to these shot ids"),
+      from: z.number().nonnegative().optional().describe("Only include shots overlapping from this second"),
+      to: z.number().positive().optional().describe("Only include shots overlapping up to this second"),
+      columns: z.number().int().min(1).max(6).optional().describe("Grid columns (default 3 landscape, 4 portrait)"),
+    },
+  },
+  async ({ project: id, ...opts }) => {
+    const sb = await storyboardSheet(id, opts);
+    const rel = inWorkspace(sb.file);
+    return {
+      content: [
+        { type: "image" as const, data: sb.sheet.toString("base64"), mimeType: "image/jpeg" },
+        {
+          type: "text" as const,
+          text: [
+            `Storyboard sheet (${sb.count} of ${sb.totalShots} shots, saved at ${rel}):`,
+            ...sb.rows,
+            ...(sb.totalShots > sb.count ? [`Showing first ${sb.count} shots — pass shots or from/to to view the rest.`] : []),
+          ].join("\n"),
+        },
+      ],
+    };
+  },
+);
+
+server.registerTool(
+  "compare_frames",
+  {
+    description:
+      "Render a side-by-side BEFORE | AFTER comparison contact sheet (1–6 pairs) with per-tile black-floor (p05), midtone (p50), and highlight (p95) readouts. Pass either shorthand `asset` + `version` (auto-samples 20%/50%/80% across a clip and its restyle/relight/swap/restore version) or explicit `pairs` of assets, shots, or saved frame files. Pass `saveAsset: true` to register the comparison sheet in made/compare/ so you can attach it to a `hand_off` card.",
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      format: z.string().optional(),
+      asset: z.string().optional().describe("Shorthand: original video asset id"),
+      version: z.string().optional().describe("Shorthand: version asset id (relight/restyle/swap/restore) to compare against `asset`"),
+      times: z.array(z.number().nonnegative()).max(6).optional().describe("Timestamps (seconds into version) for shorthand mode"),
+      pairs: z
+        .array(
+          z.object({
+            label: z.string().optional(),
+            beforeAsset: z.string().optional(),
+            afterAsset: z.string().optional(),
+            beforeShot: z.string().optional(),
+            afterShot: z.string().optional(),
+            beforeFile: z.string().optional().describe("Workspace/project-relative path to a saved before image"),
+            afterFile: z.string().optional().describe("Workspace/project-relative path to a saved after image"),
+            at: z.union([z.enum(["start", "mid", "end"]), z.number().nonnegative()]).optional(),
+            beforeAt: z.union([z.enum(["start", "mid", "end"]), z.number().nonnegative()]).optional(),
+            afterAt: z.union([z.enum(["start", "mid", "end"]), z.number().nonnegative()]).optional(),
+          }),
+        )
+        .max(6)
+        .optional()
+        .describe("Explicit 1–6 BEFORE / AFTER pairs"),
+      beforeLabel: z.string().optional().describe('Header label for left column (default "BEFORE")'),
+      afterLabel: z.string().optional().describe('Header label for right column (default "AFTER")'),
+      saveAsset: z.boolean().optional().describe("Also save as a project asset in made/compare/ for hand_off"),
+      title: z.string().optional().describe("Optional slug/title for the saved comparison image"),
+    },
+  },
+  async ({ project: id, ...opts }) => {
+    const r = await compareFrames(id, opts);
+    const rel = inWorkspace(r.file);
+    return {
+      content: [
+        { type: "image" as const, data: r.sheet.toString("base64"), mimeType: "image/jpeg" },
+        {
+          type: "text" as const,
+          text: [
+            `Before / After comparison (${r.rows.length} pair${r.rows.length === 1 ? "" : "s"}, saved at ${rel}${r.assetId ? `, asset id: ${r.assetId}` : ""}):`,
+            ...r.rows,
+          ].join("\n"),
+        },
+      ],
+    };
   },
 );
 
@@ -1271,11 +1372,22 @@ server.registerTool(
     const doc = structuredClone(project);
     for (const op of ops) applyOp(doc, op);
     followTakes(project, doc);
+    const activeNotes = project.notes.filter((n) => n.status === "working");
+    const audit = auditShotEdits(project, doc, activeNotes);
+    if (audit.lockedViolations.length) {
+      throw new Error(
+        `Refused: locked shot${audit.lockedViolations.length === 1 ? "" : "s"} (${audit.lockedViolations.join(", ")}) cannot be edited or removed. Leave approved/locked shots untouched.`,
+      );
+    }
     // The cut it names is the one written, whatever the ops did to `cut`.
     const saved = saveProject(id, { ...doc, cut: { ...doc.cut, id: project.cut.id } }, version);
     const tl = resolveTimeline(saved.project);
+    const scopeWarn = audit.outOfScopeShots.length
+      ? `\nNote-batch scope warning: edited unlocked shot${audit.outOfScopeShots.length === 1 ? "" : "s"} outside the active notes (${audit.outOfScopeShots.join(", ")}). Double-check nothing outside the person's notes changed unintentionally.`
+      : "";
     return text(
       `Saved. ${formatTime(tl.duration)} long, ${tl.shots.length} shots.` +
+        scopeWarn +
         (tl.diagnostics.length ? `\nTiming problems:\n${tl.diagnostics.map((d) => `- ${d.where}: ${d.message}`).join("\n")}` : ""),
     );
   },
