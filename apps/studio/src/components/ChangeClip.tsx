@@ -979,3 +979,244 @@ export function ExtractLook({ a }: { a: Asset }) {
     </div>
   );
 }
+
+/** Restyles a stretch of live footage while keeping exact acting, camera, and sound (location/look/wardrobe/prop upgrades). */
+export function RestyleClip({ a, t }: { a: Asset; t: number }) {
+  const projectId = useStore((s) => s.projectId)!;
+  const cutId = useStore((s) => s.cutId);
+  const p = useProject();
+  const duration = a.duration ?? 0;
+  const [open, setOpen] = useState(false);
+  const [range, setRange] = useState<[number, number]>([0, Math.min(duration, 8)]);
+  const [location, setLocation] = useState("");
+  const [lighting, setLighting] = useState("");
+  const [wardrobe, setWardrobe] = useState("");
+  const [propsText, setPropsText] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [locationRef, setLocationRef] = useState("");
+  const [lookRef, setLookRef] = useState("");
+  const [propRef, setPropRef] = useState("");
+  const [castId, setCastId] = useState("");
+  const [count, setCount] = useState(1);
+  const [quality, setQuality] = useState<"rough" | "final">("rough");
+  const [plan, setPlan] = useState<{ choices: Choices; seconds: number }>();
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => setRange([0, Math.min(duration, 8)]), [a.id, duration]);
+
+  const images = p.assets.filter((x) => x.kind === "image" && !x.cutout);
+  const castChoices = (p.cast ?? []).filter((c) => c.kind === "place" || c.kind === "wardrobe" || c.kind === "prop" || c.kind === "style");
+  const versions = p.assets.filter((x) => x.version?.of === a.id && x.tags?.includes("restyle"));
+  const hasChange = Boolean(location.trim() || lighting.trim() || wardrobe.trim() || propsText.trim() || prompt.trim() || locationRef || lookRef || propRef || castId);
+
+  useEffect(() => {
+    if (!open || !hasChange) {
+      setPlan(undefined);
+      return;
+    }
+    const q = new URLSearchParams({
+      asset: a.id,
+      from: String(range[0]),
+      to: String(range[1]),
+      count: String(count),
+      quality,
+      ...(location.trim() ? { location: location.trim() } : {}),
+      ...(lighting.trim() ? { lighting: lighting.trim() } : {}),
+      ...(wardrobe.trim() ? { wardrobe: wardrobe.trim() } : {}),
+      ...(propsText.trim() ? { props: propsText.trim() } : {}),
+      ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
+      ...(locationRef ? { locationRef } : {}),
+      ...(lookRef ? { lookRef } : {}),
+      ...(propRef ? { propRef } : {}),
+      ...(castId ? { cast: castId } : {}),
+    });
+    let live = true;
+    void fetch(`/api/projects/${projectId}/restyle?${q}`)
+      .then((r) => (r.ok ? (r.json() as Promise<{ choices: Choices; seconds: number }>) : undefined))
+      .then((x) => live && setPlan(x))
+      .catch(() => {});
+    return () => void (live = false);
+  }, [open, hasChange, projectId, a.id, range, location, lighting, wardrobe, propsText, prompt, locationRef, lookRef, propRef, castId, count, quality]);
+
+  const auto = plan?.choices.auto;
+
+  const go = async () => {
+    setError("");
+    setSaid("");
+    setBusy(true);
+    try {
+      await actions.flushSave();
+      const res = await fetch(`/api/projects/${projectId}/restyle`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          asset: a.id,
+          cut: cutId,
+          from: range[0],
+          to: range[1],
+          count,
+          quality,
+          use: count === 1,
+          ...(location.trim() ? { location: location.trim() } : {}),
+          ...(lighting.trim() ? { lighting: lighting.trim() } : {}),
+          ...(wardrobe.trim() ? { wardrobe: wardrobe.trim() } : {}),
+          ...(propsText.trim() ? { props: propsText.trim() } : {}),
+          ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
+          ...(locationRef ? { locationRef } : {}),
+          ...(lookRef ? { lookRef } : {}),
+          ...(propRef ? { propRefs: [propRef] } : {}),
+          ...(castId ? { cast: [castId] } : {}),
+        }),
+      });
+      const j = (await res.json()) as { jobs?: { id: string }[]; error?: string };
+      if (!res.ok) throw new Error(j.error ?? `${res.status}`);
+      await actions.reload();
+      setSaid(`Restyle started (${j.jobs?.map((x) => x.id).join(", ")}). Watch Make → Queue; it lands as a version you can Wipe-compare against the raw clip.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="change-clip">
+      <h4>
+        Restyle <span className="dim small">keep acting &amp; camera · upgrade look/set/props</span>
+      </h4>
+      {versions.length > 0 && (
+        <ul className="plain small">
+          {versions.map((v) => (
+            <li key={v.id} className="make-row">
+              <button className="link small" onClick={() => actions.select({ kind: "asset", id: v.id })}>
+                {v.label ?? v.id}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!open ? (
+        <button className="link small" onClick={() => setOpen(true)}>
+          {versions.length ? "Try another restyle…" : "Restyle background, wardrobe or props…"}
+        </button>
+      ) : (
+        <div className="restore-form">
+          <div className="make-row small">
+            <span>
+              From <span className="mono">{formatTime(range[0])}</span> to <span className="mono">{formatTime(range[1])}</span>
+            </span>
+            <button className="link small" onClick={() => setRange([Math.min(t, Math.max(0, range[1] - 2)), range[1]])}>
+              From here
+            </button>
+            <button className="link small" onClick={() => setRange([range[0], Math.max(t, Math.min(duration, range[0] + 2))])}>
+              To here
+            </button>
+          </div>
+          <label className="small">
+            Location / background
+            <input type="text" placeholder="e.g. dimly lit concrete loft at dusk, rain on tall windows" value={location} onChange={(e) => setLocation(e.target.value)} />
+          </label>
+          <label className="small">
+            Wardrobe
+            <input type="text" placeholder="e.g. charcoal wool overcoat over black turtleneck" value={wardrobe} onChange={(e) => setWardrobe(e.target.value)} />
+          </label>
+          <label className="small">
+            Held props / objects
+            <input type="text" placeholder="e.g. replace the plain cup with a brushed steel espresso tumbler" value={propsText} onChange={(e) => setPropsText(e.target.value)} />
+          </label>
+          <label className="small">
+            Lighting / overall feel
+            <input type="text" placeholder="e.g. soft sodium street bounce, 35mm grain" value={lighting} onChange={(e) => setLighting(e.target.value)} />
+          </label>
+          {images.length > 0 && (
+            <div className="make-row small">
+              <label style={{ flex: 1 }}>
+                Location ref
+                <select value={locationRef} onChange={(e) => setLocationRef(e.target.value)}>
+                  <option value="">None</option>
+                  {images.map((x) => (
+                    <option key={x.id} value={x.id}>{x.label ?? x.id}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ flex: 1 }}>
+                Look ref
+                <select value={lookRef} onChange={(e) => setLookRef(e.target.value)}>
+                  <option value="">None</option>
+                  {images.map((x) => (
+                    <option key={x.id} value={x.id}>{x.label ?? x.id}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+          {(images.length > 0 || castChoices.length > 0) && (
+            <div className="make-row small">
+              {images.length > 0 && (
+                <label style={{ flex: 1 }}>
+                  Prop ref
+                  <select value={propRef} onChange={(e) => setPropRef(e.target.value)}>
+                    <option value="">None</option>
+                    {images.map((x) => (
+                      <option key={x.id} value={x.id}>{x.label ?? x.id}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {castChoices.length > 0 && (
+                <label style={{ flex: 1 }}>
+                  Cast / set / wardrobe
+                  <select value={castId} onChange={(e) => setCastId(e.target.value)}>
+                    <option value="">None</option>
+                    {castChoices.map((c) => (
+                      <option key={c.id} value={c.id}>@{c.id} ({c.kind})</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+          <label className="small">
+            Extra notes
+            <input type="text" placeholder="Optional directorial notes" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+          </label>
+          <div className="make-row small">
+            <label>
+              Takes
+              <select value={count} onChange={(e) => setCount(Number(e.target.value))}>
+                <option value={1}>1 (apply)</option>
+                <option value={2}>2 (audition)</option>
+                <option value={3}>3 (audition)</option>
+              </select>
+            </label>
+            <label>
+              Quality
+              <select value={quality} onChange={(e) => setQuality(e.target.value as "rough" | "final")}>
+                <option value="rough">Rough (480p)</option>
+                <option value="final">Final (1080p)</option>
+              </select>
+            </label>
+          </div>
+          {auto && (
+            <p className="dim small">
+              {auto.label} on {auto.where}
+              {auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}
+            </p>
+          )}
+          <div className="make-row">
+            <button className="primary" disabled={busy || !hasChange} onClick={() => void go()}>
+              {busy ? "Starting…" : count > 1 ? `Restyle (${count} takes)` : "Restyle clip"}
+            </button>
+            <button className="link small" onClick={() => setOpen(false)}>
+              Close
+            </button>
+          </div>
+          {said && <p className="small good">{said}</p>}
+          {error && <p className="warn small">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}

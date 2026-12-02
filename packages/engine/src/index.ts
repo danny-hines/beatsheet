@@ -27,6 +27,7 @@ export { visionPrepReady, visionPrepStatus, type VisionPrepStatus } from "./visi
 export type { SwapMode, SwapOpts } from "./swap.ts";
 export type { PerformOpts, TrackFaceOpts } from "./perform.ts";
 export { reangleClip, reanglePlan, type ReangleOpts } from "./reangle.ts";
+export { restyleClip, restylePlan, type RestyleOpts } from "./restyle.ts";
 export {
   buildTaggedPangram,
   makePropScaleVideo,

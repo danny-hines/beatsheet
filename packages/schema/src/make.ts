@@ -2630,3 +2630,47 @@ export function reanglePromptFor(angles: ReangleBeat[], extra?: string, cinemato
     .filter(Boolean)
     .join(" ");
 }
+
+export type RestyleSpec = {
+  /** Freeform restyle instructions (overall mood, film stock, surfaces, weather, grade). */
+  prompt?: string;
+  /** New setting / background / location description (may include @place). */
+  location?: string;
+  /** New wardrobe / outfit description (may include @wardrobe). */
+  wardrobe?: string;
+  /** Held prop or object replacements (may include @prop). */
+  props?: string;
+  /** New lighting / color atmosphere description. */
+  lighting?: string;
+  /** Preserve the actor's exact identity and facial features (default true). */
+  preserveIdentity?: boolean;
+};
+
+/**
+ * Builds a deterministic live-footage restyle prompt that locks exact acting, timing, lip motion, and camera
+ * framing/movement from the source clip while upgrading only the requested location, lighting, wardrobe, and/or
+ * held props.
+ */
+export function restylePromptFor(spec: RestyleSpec, cinematography?: Cinematography): string {
+  const cine = cinematographyPrefix(cinematography);
+  const preserveWho =
+    spec.preserveIdentity === false
+      ? "Preserve the exact body pose, timing, gestures, head motion, lip synchronization, and camera framing/movement from the reference video."
+      : "Preserve the exact performer's face, identity, expressions, body posture, gestures, lip synchronization, timing, and camera framing/movement from the reference video identically.";
+  const changes = [
+    spec.location?.trim() && `Location & background: ${spec.location.trim()}.`,
+    spec.lighting?.trim() && `Lighting & color atmosphere: ${spec.lighting.trim()}.`,
+    spec.wardrobe?.trim() && `Wardrobe & clothing: ${spec.wardrobe.trim()}.`,
+    spec.props?.trim() && `Held props & objects: ${spec.props.trim()}.`,
+    spec.prompt?.trim(),
+  ].filter(Boolean);
+  return [
+    cine,
+    "Restyle the live-action footage from the reference video into the upgraded scene and look described below.",
+    preserveWho,
+    ...changes,
+    "Integrate every replaced environment, garment, and prop with physically consistent shadows, reflections, contact lighting, and matching lens depth of field. NO ON-SCREEN TEXT, no split panels, no reference backdrops, and no drift in camera motion or acting timing.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}

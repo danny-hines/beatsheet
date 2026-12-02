@@ -1070,6 +1070,59 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       return json(res, 400, { error: said(err) });
     }
   }
+  // Live-footage restyle: lock acting, camera, and audio while upgrading location, lighting, wardrobe, or held props.
+  if (section === "projects" && id && action === "restyle" && req.method === "GET") {
+    const q = new URL(req.url ?? "", "http://local").searchParams;
+    const asset = q.get("asset");
+    if (!asset) return json(res, 400, { error: "Restyle which clip?" });
+    const { restylePlan } = await import("./restyle.ts");
+    try {
+      const from = q.get("from") ? Number(q.get("from")) : undefined;
+      const to = q.get("to") ? Number(q.get("to")) : undefined;
+      const count = q.get("count") ? Number(q.get("count")) : undefined;
+      const quality = q.get("quality") === "final" ? ("final" as const) : ("rough" as const);
+      const list = (k: string) => q.getAll(k).flatMap((v) => v.split(",")).map((s) => s.trim()).filter(Boolean);
+      const plan = restylePlan(id, asset, {
+        cut: q.get("cut") ?? undefined,
+        from,
+        to,
+        location: q.get("location") ?? undefined,
+        lighting: q.get("lighting") ?? undefined,
+        wardrobe: q.get("wardrobe") ?? undefined,
+        props: q.get("props") ?? undefined,
+        prompt: q.get("prompt") ?? undefined,
+        locationRef: q.get("locationRef") ?? undefined,
+        lookRef: q.get("lookRef") ?? undefined,
+        propRefs: list("propRef"),
+        refs: list("ref"),
+        cast: list("cast"),
+        count,
+        quality,
+        model: q.get("model") ?? undefined,
+        via: q.get("via") ?? undefined,
+      });
+      return json(res, 200, {
+        from: plan.from,
+        to: plan.to,
+        seconds: plan.seconds,
+        count: plan.count,
+        prompt: plan.prompt,
+        choices: plan.choices,
+      });
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  if (section === "projects" && id && action === "restyle" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)) || "{}") as import("./restyle.ts").RestyleOpts & { asset?: string };
+    if (!body.asset) return json(res, 400, { error: "Restyle which clip?" });
+    const { restyleClip } = await import("./restyle.ts");
+    try {
+      return json(res, 200, restyleClip(id, body.asset, body));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
   if (section === "projects" && id && action === "light-sphere" && req.method === "POST") {
     const body = JSON.parse((await readBody(req)) || "{}") as { asset?: string; preset?: string; prompt?: string; model?: string; via?: string; setLook?: boolean };
     const { ensurePresetSphere, extractLightSphere } = await import("./relight.ts");

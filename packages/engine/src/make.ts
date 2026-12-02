@@ -3879,6 +3879,7 @@ export function describeJob(j: MakeJob): string {
     c ? `with the mouths changed in ${c.asset} ${c.from}–${c.to}s` : "",
     j.request.extend ? `extending ${j.request.extend.asset}` : "",
     j.request.cameraKind === "reangle" ? "re-angling" : "",
+    j.request.cameraKind === "restyle" ? "restyling" : "",
     ar?.length ? `with ${ar.length} audio ref${ar.length === 1 ? "" : "s"}` : "",
     vr?.length ? `with ${vr.length} video ref${vr.length === 1 ? "" : "s"}` : "",
     j.request.draft ? `finalizing draft ${j.request.draft.asset}` : "",

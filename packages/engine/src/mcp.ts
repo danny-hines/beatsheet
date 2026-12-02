@@ -2138,6 +2138,58 @@ server.registerTool(
 );
 
 server.registerTool(
+  "restyle_clip",
+  {
+    description:
+      "Restyle a stretch of live-action footage while locking exact acting performance, timing, lip motion, camera framing/movement, and original audio (`versionOf` + `keepAudio: true`). Upgrades location/background, lighting/look, wardrobe (`@wardrobe`), and/or held props from reference images or descriptions (fills the gap between relight_clip, reangle_clip, and swap_character). Saves result(s) as clip version(s) tagged `restyle` so the person can audition 1–3 restyles in Studio with Wipe / Side-by-Side comparison against the raw clip. Call jobs with wait to follow them; estimate: true prices first.",
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      asset: z.string().describe("The video clip asset id to restyle"),
+      from: z.number().nonnegative().optional().describe("Start second inside the clip (default 0)"),
+      to: z.number().positive().optional().describe("End second inside the clip (default min(duration, from + 10))"),
+      location: z.string().optional().describe("Target setting / background description (may include @place)"),
+      lighting: z.string().optional().describe("Target lighting / color atmosphere description"),
+      wardrobe: z.string().optional().describe("Target wardrobe / outfit description (may include @wardrobe)"),
+      props: z.string().optional().describe("Held prop or object replacements (e.g. 'replace the plain phone with the matte-black @device')"),
+      prompt: z.string().optional().describe("Extra look, film texture, surface or mood direction"),
+      locationRef: z.string().optional().describe("Image asset id for target background / location plate"),
+      lookRef: z.string().optional().describe("Image asset id for target color grade / lighting look"),
+      propRefs: z.array(z.string()).optional().describe("Image asset ids for replacement held props or products"),
+      refs: z.array(z.string()).optional().describe("Additional reference image asset ids"),
+      cast: z.array(z.string()).optional().describe("Cast ids (@wardrobe, @place, @prop, @style) whose sheets travel with the restyle"),
+      preserveIdentity: z.boolean().optional().describe("Keep the actor's exact identity & face (default true)"),
+      useLook: z.boolean().optional().describe("Prefix project /look/cinematography when present (default true)"),
+      count: z.number().int().min(1).max(3).optional().describe("Variations to generate for side-by-side auditioning (1–3, default 1)"),
+      quality: z.enum(["rough", "final"]).optional().describe("Default rough (480p); final renders at 1080p"),
+      model: z.string().optional().describe("Model id; default Auto (Seedance 2.5)"),
+      via: z.string().optional().describe("Provider route (tein, fal, runway, higgsfield, openrouter)"),
+      use: z.boolean().optional().describe("Show the finished restyle on matching clip shots automatically (default true when count=1, false when count>1)"),
+      label: z.string().optional().describe("Custom label for the resulting clip version(s)"),
+      estimate: z.boolean().optional().describe("Preview model choices and cost without starting a job"),
+    },
+  },
+  async ({ project: id, asset, estimate: only, ...opts }) => {
+    const { restyleClip, restylePlan } = await import("./restyle.ts");
+    if (only) {
+      const p = restylePlan(id, asset, opts);
+      const best = p.choices.auto;
+      return text(
+        [
+          `Restyling ${asset} (${formatTime(p.from)}–${formatTime(p.to)}, ${p.seconds}s × ${p.count}):`,
+          best ? `Auto: ${best.label} on ${best.where} (${costAt(best)}, ${minutes(best.wait)}).` : "No connected model can run reference-video restyling right now (connect Tein, fal, Runway, Higgsfield or OpenRouter).",
+          ...p.choices.ready.slice(0, 4).map(fitLine),
+        ].join("\n"),
+      );
+    }
+    const r = restyleClip(id, asset, { ...opts, spendable: turnBudget() - spentThisTurn(id) });
+    return text(
+      `Restyling ${asset} (${formatTime(r.from)}–${formatTime(r.to)}) with ${r.fit.label} on ${r.fit.where} (${costAt(r.fit)})${r.refs.length ? `, refs: ${r.refs.join(", ")}` : ""}${r.cast.length ? `, cast: ${r.cast.map((c) => `@${c}`).join(", ")}` : ""}. Job${r.jobs.length === 1 ? "" : "s"} ${r.jobs.map((j) => j.id).join(", ")}. Call jobs with wait to see the restyled version${r.jobs.length === 1 ? "" : "s"} land for Wipe comparison.`,
+    );
+  },
+);
+
+server.registerTool(
   "extract_light_sphere",
   {
     description:

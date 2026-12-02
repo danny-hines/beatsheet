@@ -104,8 +104,8 @@ export async function falUpload(key: string, file: string): Promise<string> {
   return r.file_url;
 }
 
-/** What a reference video guides: a raw clip's camera, a 3D blockout, a clip being relit, a character swap, a clay facial performance, multi-angle re-angling, or seamless extension. */
-export type CameraKind = "clip" | "blockout" | "relight" | "swap" | "perform" | "reangle" | "extend";
+/** What a reference video guides: a raw clip's camera, a 3D blockout, a clip being relit, a clip being restyled, a character swap, a clay facial performance, multi-angle re-angling, or seamless extension. */
+export type CameraKind = "clip" | "blockout" | "relight" | "restyle" | "swap" | "perform" | "reangle" | "extend";
 
 /** A multimodal reference audio clip sent alongside reference pictures/videos (e.g. music rhythm, spoken lines, voice timbre, ambience). */
 export type FalAudioRef = { url: string; role?: AudioRefRole; label?: string };
@@ -171,6 +171,8 @@ export const cameraLine = (camera: FalAsk["camera"], name: string) => {
     return ` ${name} is a blockout: keep its camera exactly (the move, the framing, the timing and where the cuts fall). Its grey set and its striped stand-ins only mark where things are and how big; none of them appears in the result.`;
   if (kind === "relight")
     return ` ${name} is the source footage to relight: keep its exact framing, subjects, movement, textures and timing unchanged, and replace only its lighting, shadows and color atmosphere to match the reference lighting sphere and prompt. The lighting sphere itself never appears in the video.`;
+  if (kind === "restyle")
+    return ` ${name} is the source live-action clip to restyle: keep its exact camera framing, camera movement, timing, body posture, gestures, facial expressions and lip motion identically, while transforming only the location/background, lighting, wardrobe and/or held props specified by the prompt and reference pictures. Never reproduce reference-sheet panels or studio backdrops in the video.`;
   if (kind === "swap")
     return ` ${name} is the source scene with a tracked mesh or mask marking the person to replace: keep the exact camera, background, lighting, body pose, timing and expression, replace the marked person with the character in the reference pictures, and remove every mesh line, mask and depth color in the finished video.`;
   if (kind === "perform")
