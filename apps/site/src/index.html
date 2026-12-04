@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>beatsheet: a video editor your agent runs</title>
+  <meta name="description" content="A video editor where an AI agent does the editing and you direct it with notes. It runs the agent you already have, on your own computer. Free and open source.">
+  <meta property="og:title" content="beatsheet: a video editor your agent runs">
+  <meta property="og:description" content="Drop in footage, pick a direction, and take turns with an AI agent until the cut is right. Free and open source.">
+  <meta property="og:type" content="website">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=Archivo+Narrow:wght@500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#top">{{MARK}}<span>beatsheet</span></a>
+    <nav aria-label="On this page">
+      <a href="#how">How it works</a>
+      <a href="#makes">What it makes</a>
+      <a href="#costs">What it costs</a>
+      <a href="{{REPO}}">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-words">
+        <p class="label">A video editor your agent runs</p>
+        <h1><span class="you">You direct.</span><br><span class="agent">Your agent edits.</span></h1>
+        <p class="lede">Drop in a folder of footage. The agent watches it, comes back with a few directions, and builds a cut you can play. Then you take turns: you pin notes to anything, it makes the changes.</p>
+        {{GET_HERO}}
+      </div>
+
+      <figure class="strip" data-song="a">
+        <div class="strip-head">
+          <span class="chip song"><i>song</i><b class="song-a">Alfama Nights · 96 bpm</b><b class="song-b">Tejo Drive · 124 bpm</b></span>
+          <span class="chip">9:16</span>
+        </div>
+        <div class="lane">
+          <span class="lane-name">Music</span>
+          <div class="track sections">
+            <span class="sec intro">intro</span>
+            <span class="sec verse">verse</span>
+            <span class="sec drop">drop</span>
+          </div>
+        </div>
+        <div class="lane">
+          <span class="lane-name">Shots</span>
+          <div class="track shots">
+            <span class="shot clip s1"><b>tram</b><i>intro</i></span>
+            <span class="shot clip s2"><b>alley</b><i>verse · bar 1</i></span>
+            <span class="shot clip s3"><b>rooftop</b><i>verse · bar 3</i></span>
+            <span class="shot coded s4"><b>title</b><i>drop</i></span>
+            <span class="shot clip s5"><b>sunset</b><i>drop · bar 2</i></span>
+          </div>
+        </div>
+        <div class="thread">
+          <p class="note you"><i>You, on “rooftop”</i>Hold this one until the drop.</p>
+          <p class="note agent"><i>Agent · done</i>It ends on the drop now, and the title starts there.</p>
+        </div>
+        <figcaption>Shots start on bars, beats and words, not timecodes. Swap the song and every shot moves with its anchor.</figcaption>
+      </figure>
+    </section>
+
+    <section id="how" class="band">
+      <p class="label">How it works</p>
+      <h2>Three steps, then turns</h2>
+      <ol class="steps">
+        <li>
+          <span class="num">1</span>
+          <h3>Drop in footage</h3>
+          <p>Point it at a folder of clips and photos. The agent watches every one, logs what's in it, and sharpens the brief.</p>
+        </li>
+        <li>
+          <span class="num">2</span>
+          <h3>Pick a direction</h3>
+          <p>It comes back with two or three ways to cut it, each with key frames. Pick one and it builds a cut you can play.</p>
+        </li>
+        <li>
+          <span class="num">3</span>
+          <h3>Take turns</h3>
+          <p>Watch, pin notes to a shot, a word or a part of the frame, and send them together. It makes the changes and hands the cut back. Don't like a turn? Undo the whole thing.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="band">
+      <p class="label">Why it's different</p>
+      <h2>Built for the second cut, not the first</h2>
+      <div class="cards">
+        <article>
+          <h3>Anchors, not timecodes</h3>
+          <p>A shot starts on a word, a beat, a bar or a moment inside a clip. Swap the song or re-record a line, and everything that hangs off it re-times itself.</p>
+        </article>
+        <article>
+          <h3>Notes, not prompts</h3>
+          <p>Anything a drag or a slider can do, you do yourself, and it costs nothing. Anything that needs judgment becomes a note pinned to the thing it's about.</p>
+        </article>
+        <article>
+          <h3>The agent you already have</h3>
+          <p>It runs Claude Code, Codex, Antigravity or Muse Code on your own sign-in. There's no beatsheet subscription and no second meter.</p>
+        </article>
+        <article>
+          <h3>On your computer</h3>
+          <p>Projects and footage stay on your disk. There's no beatsheet account and no beatsheet server. The agent and the services you connect see what a job sends them, under their own terms.</p>
+        </article>
+      </div>
+      <ul class="does" aria-label="What else it does">
+        <li>Narration and captions</li>
+        <li>Designed scenes and titles</li>
+        <li>Generated shots, with a cast that stays consistent</li>
+        <li>Tracking, cut-outs and reframing</li>
+        <li>Cleaning up old tape</li>
+        <li>Several cameras</li>
+        <li>Review links</li>
+        <li>Exports to OTIO and Final Cut XML</li>
+      </ul>
+    </section>
+
+    <section id="makes" class="band">
+      <p class="label">What it makes</p>
+      <h2>A recipe for each kind of video</h2>
+      <p class="sub">Start from one of these. Each is a way of working the agent already knows: what to ask you, what to build first, and what a good one looks like. The clips are the previews the app shows for each recipe.</p>
+      <div class="gallery">
+      {{GALLERY}}
+      </div>
+    </section>
+
+    <section id="costs" class="band">
+      <p class="label">What it costs</p>
+      <h2>Nothing, plus what you already pay for</h2>
+      <div class="cards three">
+        <article>
+          <h3>The app</h3>
+          <p>Free and open source, under the MIT license. Read it, build it, change it.</p>
+        </article>
+        <article>
+          <h3>The agent</h3>
+          <p>Your own plan: Claude, ChatGPT, Google or Meta. beatsheet runs that agent inside the app and gives it the tools to edit, look at frames and render.</p>
+        </article>
+        <article>
+          <h3>The extras</h3>
+          <p>Voices, music and generated shots run on services you connect with your own keys, or on your own graphics card. The tools that run on your computer are free.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="band last">
+      <p class="label">Get it</p>
+      <h2>Make the first cut tonight</h2>
+      {{GET_FOOT}}
+      <dl class="needs">
+        <div><dt>Mac</dt><dd>Apple Silicon, macOS 14 or later.</dd></div>
+        <div><dt>Windows</dt><dd>Windows 11. Cutting people and things out of the picture needs an NVIDIA RTX 30-series card or newer.</dd></div>
+        <div><dt>An agent</dt><dd>Claude Code, Codex, Antigravity or Muse Code, signed in to your own account.</dd></div>
+      </dl>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p><a class="brand" href="#top">{{MARK}}<span>beatsheet</span></a></p>
+    <p>beatsheet's own code is under the <a href="{{REPO}}/blob/main/LICENSE">MIT license</a>. It includes Remotion, which is free for individuals, non-profits and organizations of up to three people; larger companies need <a href="https://www.remotion.pro/license">Remotion's company license</a> to use it. The ffmpeg inside the installed app is a GPL build, with its sources published beside each release.</p>
+    <p><a href="{{REPO}}">GitHub</a> · <a href="{{REPO}}/releases">Releases</a> · <a href="{{REPO}}/issues">Report a problem</a></p>
+  </footer>
+
+  <script src="site.js" defer></script>
+</body>
+</html>
