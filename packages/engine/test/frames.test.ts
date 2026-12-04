@@ -94,7 +94,7 @@ describe("clip_preview", () => {
     expect(first.kind).toBe("video");
     expect(first.from).toBe(1);
     expect(first.to).toBe(2);
-    expect(first.file).toContain(".cache/preview/walk-1s-2s.mp4");
+    expect(first.file).toContain(join(".cache", "preview", "walk-1s-2s.mp4"));
     expect(existsSync(first.file)).toBe(true);
     expect(first.strip && existsSync(first.strip)).toBe(true);
     // The sliced second half (1s..2s) is blue.
@@ -108,7 +108,7 @@ describe("clip_preview", () => {
   it("slices an audio/music stretch into M4A and rejects invalid inputs", async () => {
     const audio = await clipPreview("walk", "song", { from: 0.5, to: 1.5 });
     expect(audio.kind).toBe("audio");
-    expect(audio.file).toContain(".cache/preview/song-0_5s-1_5s.m4a");
+    expect(audio.file).toContain(join(".cache", "preview", "song-0_5s-1_5s.m4a"));
     expect(existsSync(audio.file)).toBe(true);
     expect(audio.strip).toBeUndefined();
     await expect(clipPreview("walk", "photo")).rejects.toThrow("not a video or audio clip");

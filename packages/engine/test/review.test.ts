@@ -58,13 +58,14 @@ describe("the design pass's notes on a cut", () => {
 
 describe("where review_cut keeps its preview video and sheets", () => {
   it("keeps them under .cache/review named by cut and format, sanitizing odd ids", () => {
+    const kept = (name: string) => join("/ws/projects/demo", ".cache", "review", name);
     const p = reviewPaths("/ws/projects/demo", "teaser", "vertical");
-    expect(p.video).toBe("/ws/projects/demo/.cache/review/teaser-vertical.mp4");
-    expect(p.sheet).toBe("/ws/projects/demo/.cache/review/teaser-vertical-sheet.jpg");
-    expect(p.designs).toBe("/ws/projects/demo/.cache/review/teaser-vertical-designs.jpg");
-    expect(p.continuity).toBe("/ws/projects/demo/.cache/review/teaser-vertical-continuity.jpg");
-    expect(reviewPaths("/ws/projects/demo", "../bad cut", "9:16").video).toBe("/ws/projects/demo/.cache/review/-bad-cut-9-16.mp4");
-    expect(reviewPaths("/ws/projects/demo", "main", "wide", { from: 60, to: 74.8 }).video).toBe("/ws/projects/demo/.cache/review/main-wide-60s-74_8s.mp4");
+    expect(p.video).toBe(kept("teaser-vertical.mp4"));
+    expect(p.sheet).toBe(kept("teaser-vertical-sheet.jpg"));
+    expect(p.designs).toBe(kept("teaser-vertical-designs.jpg"));
+    expect(p.continuity).toBe(kept("teaser-vertical-continuity.jpg"));
+    expect(reviewPaths("/ws/projects/demo", "../bad cut", "9:16").video).toBe(kept("-bad-cut-9-16.mp4"));
+    expect(reviewPaths("/ws/projects/demo", "main", "wide", { from: 60, to: 74.8 }).video).toBe(kept("main-wide-60s-74_8s.mp4"));
   });
 });
 

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SCHEMA_VERSION, STAGE_IDS } from "@beatsheet/schema";
 
 const root = mkdtempSync(join(tmpdir(), "beatsheet-blender-"));
-const fakeBlender = join(root, "fake-blender.mjs");
+const fakeScript = join(root, "fake-blender.mjs");
+const fakeBlender = process.platform === "win32" ? join(root, "fake-blender.exe") : fakeScript;
 const samplePng = join(root, "sample-frame.png");
 
 let buildBlenderDriverScript: typeof import("../src/blender.ts").buildBlenderDriverScript;
@@ -59,8 +61,32 @@ if (fpMatch) {
   }
 }
 `;
-  writeFileSync(fakeBlender, script, "utf8");
-  chmodSync(fakeBlender, 0o755);
+  writeFileSync(fakeScript, script, "utf8");
+  if (process.platform === "win32") {
+    // Windows only starts a real program, so a few lines of C# stand in front of the script and pass everything on to Node.
+    const source = join(root, "fake-blender.cs");
+    const verbatim = (s: string) => `@"${s.replaceAll('"', '""')}"`;
+    writeFileSync(
+      source,
+      `using System; using System.Diagnostics; using System.Linq;
+public static class FakeBlender {
+  public static int Main(string[] args) {
+    var quoted = new[] { ${verbatim(fakeScript)} }.Concat(args).Select(a => "\\"" + a.Replace("\\"", "\\\\\\"") + "\\"");
+    var info = new ProcessStartInfo(${verbatim(process.execPath)}, string.Join(" ", quoted)) { UseShellExecute = false };
+    using (var p = Process.Start(info)) { p.WaitForExit(); return p.ExitCode; }
+  }
+}
+`,
+    );
+    const ps = (s: string) => `'${s.replaceAll("'", "''")}'`;
+    execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -TypeDefinition ([IO.File]::ReadAllText(${ps(source)})) -Language CSharp -OutputAssembly ${ps(fakeBlender)} -OutputType ConsoleApplication -IgnoreWarnings`],
+      { stdio: "pipe", timeout: 120_000 },
+    );
+  } else {
+    chmodSync(fakeScript, 0o755);
+  }
 
   const projDir = join(root, "projects", "blender-demo");
   mkdirSync(join(projDir, "scenes"), { recursive: true });
