@@ -214,7 +214,7 @@ In a checkout made without that, run `git config core.symlinks true` and `git ch
 npm install
 node scripts/doctor.ts                # checks Node, ffmpeg, uv, the agents, the links and the card; changes nothing
 npm run desktop                       # the app, from this folder
-npm run app                           # makes apps\desktop\release\beatsheet-win32-x64\beatsheet.exe and a Start menu shortcut
+npm run app                           # makes apps\desktop\release\beatsheet-win32-x64\beatsheet.exe and a Start menu shortcut, "beatsheet (dev)"
 npm run dist                          # makes the installer: apps\desktop\release\dist\beatsheet-<version>-x64-setup.exe
 npm run dev                           # or the studio in a browser at http://localhost:5180
 npm run check                         # typecheck, tests, validate the examples
@@ -251,7 +251,7 @@ Steps that need Danny: anything signed in or paid for (agent sign-in, the Eleven
 13. Without SAM: select a clip, find the people in it (face-1, person-1…), blur a face, and track a boxed object.
 14. SAM 3.1: paste the token, Install (expect 15–30 minutes, mostly downloads). It ends Ready, with `Triton: ok` (or the processor fallback) in the log. Then find subjects again (the subjects now say sam-3.1), cut out "the dog" (or whatever's in your footage) from a photo, from a still of a clip, and from a whole clip: the clip's cut-out is a WebM with see-through edges that lines up over its source in a shot. Track a boxed thing with it too.
 15. Home → ⋯ on a project → Move to the Recycle Bin: it goes, and Restore in the Recycle Bin brings it back.
-16. `npm run app`: beatsheet is in the Start menu and opens.
+16. `npm run app`: "beatsheet (dev)" is in the Start menu and opens.
 17. On the 5070 (12 GB): install SAM 3.1 the same way and make a cut-out of a 20-second clip. It should finish without running out of memory.
 
 **Not proved yet on Windows:** all of the above. Things most likely to need a second look: Muse Code (hosting it on Windows, through its PowerShell launcher, isn't tried yet), Codex's sandbox on Windows, Windows' voices' word timings, SAM 3.1's video path on `triton-windows`, and HEIC photos (ffmpeg 7.1 or later reads them). A project made on the Mac points at its footage by Mac paths, so on the PC it needs that footage added again (a "find the footage" step isn't built).

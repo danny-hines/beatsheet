@@ -1,8 +1,8 @@
 // Makes apps/desktop/release/beatsheet-win32-x64: Electron for Windows with beatsheet's name and icon, running this
-// repo's build, and a Start menu shortcut to it (skip that with --no-shortcut). Like the Mac's beatsheet.app, it's a
-// personal build linked to this folder: it uses the projects here and the agent CLIs installed on this PC. Rebuild
-// after pulling changes. (The .exe keeps Electron's own icon in File Explorer; the window, the taskbar and the
-// shortcut show beatsheet's.)
+// repo's build, and a Start menu shortcut to it, "beatsheet (dev)" (skip that with --no-shortcut). Like the Mac's
+// beatsheet.app, it's a personal build linked to this folder: it uses the projects here and the agent CLIs installed
+// on this PC. Rebuild after pulling changes. (The .exe keeps Electron's own icon in File Explorer; the window, the
+// taskbar and the shortcut show beatsheet's.)
 //
 // Usage: node apps/desktop/scripts/make-app.mjs (on Windows it runs this)
 import { execFileSync } from "node:child_process";
@@ -44,18 +44,24 @@ await writeIco(ico);
 writeFileSync(join(desktop, "dist", "icon.png"), await iconPng(256));
 
 if (!process.argv.includes("--no-shortcut")) {
-  console.log("Adding beatsheet to the Start menu…");
-  const lnk = join(process.env.APPDATA ?? join(process.env.USERPROFILE ?? "", "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs", "beatsheet.lnk");
+  // Its own name: "beatsheet" is the installed app's shortcut (npm run dist), and each would replace the other's.
+  console.log("Adding beatsheet (dev) to the Start menu…");
+  const programs = join(process.env.APPDATA ?? join(process.env.USERPROFILE ?? "", "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs");
+  const lnk = join(programs, "beatsheet (dev).lnk");
   const q = (s) => `'${s.replace(/'/g, "''")}'`;
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)})`,
+    "$shell = New-Object -ComObject WScript.Shell",
+    // A shortcut this build made under the old name goes; the installed app's, which opens something else, stays.
+    `$old = ${q(join(programs, "beatsheet.lnk"))}`,
+    `if ((Test-Path -LiteralPath $old) -and ($shell.CreateShortcut($old).TargetPath -eq ${q(exe)})) { Remove-Item -LiteralPath $old -Force }`,
+    `$s = $shell.CreateShortcut(${q(lnk)})`,
     `$s.TargetPath = ${q(exe)}`,
     `$s.WorkingDirectory = ${q(repo)}`,
     `$s.IconLocation = ${q(`${ico},0`)}`,
-    "$s.Description = 'beatsheet'",
+    "$s.Description = 'beatsheet, running from its folder'",
     "$s.Save()",
   ].join("; ");
   execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { stdio: "inherit" });
 }
-console.log(`\nMade ${exe}\nOpen it, or find beatsheet in the Start menu.`);
+console.log(`\nMade ${exe}\nOpen it, or find beatsheet (dev) in the Start menu.`);
