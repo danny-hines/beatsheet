@@ -190,7 +190,7 @@ export function MarksNote() {
   return (
     <p className="dim small marks-note">
       Each logo belongs to the company it stands for and only says what that row connects to; beatsheet isn't made or endorsed by any of them. The OpenAI logo is OpenAI's. Gemini and Google
-      Antigravity are trademarks of Google LLC.
+      Antigravity are trademarks of Google LLC. Claude is a trademark of Anthropic, PBC. Muse is a trademark of Meta Platforms, Inc.
     </p>
   );
 }

@@ -25,6 +25,8 @@ All fetched 2026-11-21.
 | `openai.svg` | OpenAI's Blossom, the white one | `OAI_OpenAI-Blossom_White.svg` in `https://cdn.openai.com/brand/openai-logos.zip`, linked from openai.com/brand | openai.com/brand, accepted 2026-11-21: using it means agreeing to OpenAI's Marks terms; only where it directly relates to OpenAI services (the key, the ChatGPT plan, Codex, Whisper on OpenAI), exactly as provided, never more prominent than beatsheet's own, acknowledged as OpenAI's |
 | `gemini.png` | Gemini's icon, 512px | the `rel="icon"` on gemini.google.com (gstatic.com) | about.google/brand-resource-center/guidance/apis, accepted 2026-11-21: a product icon is allowed in a list of compatible products, beside its name, Google's own artwork unchanged, not looking as if it comes from Google, with a trademark line in the product |
 | `antigravity.svg` | Antigravity's site icon | `https://antigravity.google/favicon.svg` | Google's, as for `gemini.png` |
+| `claude.svg` | Claude's mark | `https://claude.com/icon.svg` (also linked from `code.claude.com`) | fetched 2026-12-03; `anthropic.com/legal/trademark-guidelines` notes logo use asks for written permission; included by project owner decision |
+| `muse.svg` | Muse's mark | `https://platform.muse.ai/icon.svg` (identical to `https://platform.muse.ai/images/muse-logo.svg`) | fetched 2026-12-03; `meta.com/brand/resources/meta/company-brand` notes Meta mark use asks for approval; included by project owner decision |
 | `fal.png` | fal's site icon, 512px | the `rel="icon"` on fal.ai | none published that we found |
 | `higgsfield.png` | Higgsfield's site icon, 192px | `https://higgsfield.ai/icon.png` | none published that we found |
 | `openrouter.png` | OpenRouter's site icon, 512px | `https://openrouter.ai/favicon/glyph.png` | fetched 2026-11-26; none published that we found |
@@ -40,6 +42,5 @@ Read 2026-11-21. Each needs a decision or a request from whoever publishes beats
 
 | Service (rows it would show on) | What its owner says |
 | --- | --- |
-| Anthropic (Claude Code) | anthropic.com/legal/trademark-guidelines and Claude Code's legal page: saying in plain text that a product runs Claude Code is fine; any use of the logo needs written permission |
-| Meta (Meta, Muse Code plan, Muse Code) | meta.com/brand/resources/meta/company-brand: "All usage of the Meta logo requires approval", through a Meta contact's Brand Review request. The same page lets you refer to Meta's trademarks by name where that's needed to describe a product's relationship to a Meta one ("Built with Llama"), and says that is not a trademark license. So the name in text is fine and the logo isn't, yet |
+| Meta (Media services API key) | meta.com/brand/resources/meta/company-brand: "All usage of the Meta logo requires approval", through a Meta contact's Brand Review request. Muse Code and the Muse Code plan use Muse's own mark (`muse.svg`); Meta's company logo isn't shipped |
 | Runway | runway.com/brand-guidelines: the symbol may stand in for the wordmark in small spaces, but the logo is never under 24px tall; the mark here is 16px |

@@ -737,7 +737,7 @@ button.big { padding: 8px 16px; font-size: var(--t-4); }
 .setup-agents { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 760px) { .setup-agents { grid-template-columns: 1fr; } }
 .setup-agent { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2); padding: 12px; display: flex; flex-direction: column; gap: 8px; min-height: 132px; }
-.setup-agent.ok { border-color: var(--agent-line); }
+.setup-agent.ok { border-color: var(--line-2); }
 .setup-agent.chosen { border-color: var(--agent); box-shadow: 0 0 0 1px var(--agent) inset; }
 .setup-agent-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-height: 22px; }
 .setup-agent-head button.link { padding: 0; white-space: nowrap; }
