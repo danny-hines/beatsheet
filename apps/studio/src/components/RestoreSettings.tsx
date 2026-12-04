@@ -83,14 +83,7 @@ export function RestoreSection() {
       {info.rubberband && (
         <section>
           <h4>Pitch &amp; speed</h4>
-          <div className={`setup-service ${info.rubberband.state === "ready" ? "ok" : ""}`}>
-            <div className="setup-service-head">
-              <strong>Rubber Band</strong>
-              <span className="dim small">on {OS.here}</span>
-              <span className="pill">{info.rubberband.state === "ready" ? "Installed" : "Fallback"}</span>
-            </div>
-            <div className="dim small">{info.rubberband.detail}</div>
-          </div>
+          <RubberbandCard s={info.rubberband} onChange={() => void refresh()} />
         </section>
       )}
       {info.visionPrep && (
@@ -179,6 +172,39 @@ function ToolCard({ s, onChange }: { s: ToolStatus; onChange: () => void }) {
 }
 
 /** Demucs (htdemucs) local stem separation installer card. */
+/** Rubber Band: found where a package manager put it, or (on Windows) installed and removed here. */
+function RubberbandCard({ s, onChange }: { s: RubberbandStatus; onChange: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const call = async (method: string, path: string) => {
+    setBusy(true);
+    await fetch(`/api/settings/rubberband${path}`, { method }).catch(() => undefined);
+    setBusy(false);
+    onChange();
+  };
+  const ready = s.state === "ready";
+  return (
+    <div className={`setup-service ${ready ? "ok" : ""}`}>
+      <div className="setup-service-head">
+        <strong>Rubber Band</strong>
+        <span className="dim small">on {OS.here}{s.install !== undefined || s.own ? " · GPL" : ""}</span>
+        <span className="pill">{ready ? "Installed" : "Fallback"}</span>
+        <span className="spacer" />
+        {!ready && s.install !== undefined && (
+          <button className="primary" disabled={busy} onClick={() => void call("POST", "/install")}>
+            {busy ? "Installing…" : `Install · ${mb(s.install)}`}
+          </button>
+        )}
+        {ready && s.own && (
+          <button disabled={busy} onClick={() => void call("DELETE", "")}>
+            Remove
+          </button>
+        )}
+      </div>
+      <div className="dim small">{s.detail}</div>
+    </div>
+  );
+}
+
 function DemucsCard({ s, onChange }: { s: DemucsStatus; onChange: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
@@ -204,7 +230,7 @@ function DemucsCard({ s, onChange }: { s: DemucsStatus; onChange: () => void }) 
         <span className="spacer" />
         {(s.state === "missing" || s.state === "error") && (
           <button className="primary" onClick={() => void call("POST", "/install")}>
-            {s.state === "error" ? "Try again" : "Install · ~2.5 GB"}
+            {s.state === "error" ? "Try again" : `Install · ~${mb(s.bytes ?? 2.5e9)}`}
           </button>
         )}
         {installing && <button onClick={() => void call("POST", "/cancel")}>Stop</button>}

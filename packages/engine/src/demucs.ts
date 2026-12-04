@@ -1,7 +1,8 @@
 /**
  * Demucs (htdemucs, MIT-licensed) on this computer: separates voices from music & ambience (`two-stem`: vocals +
  * no_vocals) or into 4 stems (`four-stem`: vocals, drums, bass, other). Settings installs it inside beatsheet's
- * own folder with uv + a managed Python 3.12 venv; Remove deletes the folder.
+ * own folder with uv + a managed Python 3.12 venv; Remove deletes the folder. It runs on an NVIDIA card where there's
+ * one (CUDA), on Apple silicon (MPS), and otherwise on the processor.
  *
  * Used by:
  * - `separate_stems`: splits any clip or song into lossless WAV stems (and optional audio assets).
@@ -21,12 +22,40 @@ import { containerTrouble, HERE, inContainer, venvPython } from "./platform.ts";
 import { dropCache, du, findUv, stream } from "./pyenv.ts";
 import { SETTINGS_DIR } from "./settings.ts";
 import { loadProject, updateFile } from "./store.ts";
+import { thisMachine, type Machine } from "./whispercpp.ts";
 
 const exec = promisify(execFile);
 
 const PYTHON = "3.12";
-const NEEDS_GB = 4;
 const PACKAGES = ["demucs==4.0.1", "soundfile==0.13.1"];
+/**
+ * PyTorch built for an NVIDIA card (CUDA 12.8). Windows has to be given it: the one PyPI hands a PC runs on the
+ * processor only. 2.8 is the last whose torchaudio writes the stems itself (through soundfile); from 2.9 it wants
+ * TorchCodec, which on Windows wants ffmpeg's libraries beside it.
+ */
+const TORCH_CUDA = { index: "https://download.pytorch.org/whl/cu128", packages: ["torch==2.8.0", "torchaudio==2.8.0"] };
+
+export type DemucsDevice = "cuda" | "mps" | "cpu";
+
+/** What separation runs on: an NVIDIA card, Apple silicon, or the processor. */
+export function demucsDevice(m: Machine): DemucsDevice {
+  if (m.platform === "darwin") return m.arch === "arm64" ? "mps" : "cpu";
+  return m.nvidia && m.arch === "x64" ? "cuda" : "cpu";
+}
+
+/** The PyTorch to install before Demucs, where the plain one wouldn't use the card. */
+export const cudaTorch = (m: Machine) => (m.platform === "win32" && demucsDevice(m) === "cuda" ? TORCH_CUDA : undefined);
+
+/** What an install takes on disk, about: PyTorch for a card is most of it. */
+export const demucsBytes = (m: Machine) => (cudaTorch(m) ? 7e9 : 2.5e9);
+
+/** What a device is called in Settings. */
+const whereWords = (device: DemucsDevice, m: Machine) => (device === "cuda" ? (m.nvidia ?? "the NVIDIA card") : device === "mps" ? "Apple silicon" : "CPU");
+
+/** This machine, as far as it's been asked: until demucsMachine() has answered, without a card. */
+let machine: Machine = { platform: process.platform, arch: process.arch };
+/** Finds out what this machine has (once, the question whisper asks too), so demucsStatus() can say what an install would be. */
+export const demucsMachine = async (): Promise<Machine> => (machine = await thisMachine());
 
 export const DEMUCS_DIR = join(SETTINGS_DIR, "demucs");
 const paths = {
@@ -44,7 +73,10 @@ export const STEMS_FOR: Record<StemMode, StemName[]> = {
   "four-stem": ["vocals", "drums", "bass", "other"],
 };
 
-type Ready = { version: string; at: string; speed: number; where: string; bytes: number };
+type Ready = { version: string; at: string; speed: number; where: string; bytes: number; device?: DemucsDevice };
+
+/** What an install runs on: what its check found, or for one from before that was written down, what it said. */
+export const readyDevice = (r: Pick<Ready, "device" | "where">): DemucsDevice => r.device ?? (r.where === "Apple silicon" ? "mps" : "cpu");
 export type DemucsStatus = {
   state: "unsupported" | "missing" | "installing" | "ready" | "error";
   detail: string;
@@ -82,9 +114,14 @@ export function demucsStatus(): DemucsStatus {
   if (why) return { state: "unsupported", detail: why };
   if (install && !install.done) return { state: "installing", detail: install.stage, stage: install.stage, progress: install.progress, log: install.log.slice(-6) };
   const ready = demucsReadReady();
-  if (ready) return { state: "ready", detail: `Ready on ${ready.where} · ${ready.speed.toFixed(2)}× real time`, bytes: ready.bytes, at: ready.at, ready };
+  if (ready) {
+    // An install made before it could use the card stays on the processor until it's installed again.
+    const idle = readyDevice(ready) === "cpu" && demucsDevice(machine) === "cuda" ? ` · Remove and install again to run it on ${whereWords("cuda", machine)}` : "";
+    return { state: "ready", detail: `Ready on ${ready.where} · ${ready.speed.toFixed(2)}× real time${idle}`, bytes: ready.bytes, at: ready.at, ready };
+  }
   if (install?.error) return { state: "error", detail: install.error, log: install.log.slice(-6) };
-  return { state: "missing", detail: "Not installed (~2.5 GB with PyTorch & htdemucs weights)" };
+  const bytes = demucsBytes(machine);
+  return { state: "missing", detail: `Not installed (~${bytes / 1e9} GB with PyTorch & htdemucs weights)`, bytes };
 }
 
 const uvEnv = async () => ({
@@ -111,9 +148,13 @@ export function installDemucs(): DemucsStatus {
       mkdirSync(DEMUCS_DIR, { recursive: true });
       const boxed = inContainer(DEMUCS_DIR);
       if (boxed) throw new Error(containerTrouble(boxed));
+      const m = await demucsMachine();
+      const torch = cudaTorch(m);
       const free = statfsSync(DEMUCS_DIR);
       const gb = (free.bavail * free.bsize) / 1e9;
-      if (gb < NEEDS_GB) throw new Error(`Needs about ${NEEDS_GB} GB free; ${HERE} has ${gb.toFixed(1)} GB`);
+      // The downloads sit beside what they unpack to until the install is done.
+      const needs = Math.ceil((demucsBytes(m) / 1e9) * 1.6);
+      if (gb < needs) throw new Error(`Needs about ${needs} GB free; ${HERE} has ${gb.toFixed(1)} GB`);
       rmSync(paths.ready, { force: true });
 
       job.stage = "Setting up Python";
@@ -125,17 +166,19 @@ export function installDemucs(): DemucsStatus {
         await stream(uv, ["venv", "--python", PYTHON, paths.venv], { env: e, signal: job.abort.signal, onLine: log });
       }
       job.progress = 0.16;
-      job.stage = "Installing Demucs (PyTorch + htdemucs)";
-      log("$ uv pip install demucs soundfile");
       let seen = 0;
-      await stream(uv, ["pip", "install", "--python", paths.python, ...PACKAGES], {
-        env: e,
-        signal: job.abort.signal,
-        onLine: (line) => {
-          log(line);
-          if (/^(Resolved|Downloading|Downloaded|Prepared|Installed|Built|Audited)/i.test(line.trim())) job.progress = Math.min(0.65, 0.16 + ++seen * 0.04);
-        },
-      });
+      const onLine = (line: string) => {
+        log(line);
+        if (/^(Resolved|Downloading|Downloaded|Prepared|Installed|Built|Audited)/i.test(line.trim())) job.progress = Math.min(0.65, 0.16 + ++seen * 0.04);
+      };
+      if (torch) {
+        job.stage = `Installing PyTorch for ${whereWords("cuda", m)} (about 3 GB)`;
+        log(`$ uv pip install ${torch.packages.join(" ")} (CUDA 12.8)`);
+        await stream(uv, ["pip", "install", "--python", paths.python, "--index-url", torch.index, ...torch.packages], { env: e, signal: job.abort.signal, onLine });
+      }
+      job.stage = torch ? "Installing Demucs (htdemucs)" : "Installing Demucs (PyTorch + htdemucs)";
+      log("$ uv pip install demucs soundfile");
+      await stream(uv, ["pip", "install", "--python", paths.python, ...PACKAGES], { env: e, signal: job.abort.signal, onLine });
       job.progress = 0.68;
       dropCache(join(DEMUCS_DIR, "cache"), log);
 
@@ -144,7 +187,7 @@ export function installDemucs(): DemucsStatus {
       const bytes = await du(DEMUCS_DIR);
       writeFileSync(
         paths.ready,
-        JSON.stringify({ version: PACKAGES[0]!, at: new Date().toISOString(), speed: check.speed, where: check.where, bytes } satisfies Ready, null, 2),
+        JSON.stringify({ version: PACKAGES[0]!, at: new Date().toISOString(), speed: check.speed, where: check.where, device: check.device, bytes } satisfies Ready, null, 2),
       );
       job.progress = 1;
       log(`Ready on ${check.where}: 2s check clip separated in ${(check.speed * 2).toFixed(1)}s.`);
@@ -169,16 +212,16 @@ export function removeDemucs() {
   install = undefined;
 }
 
-async function selfCheck(log: (l: string) => void, signal?: AbortSignal): Promise<{ speed: number; where: string }> {
+async function selfCheck(log: (l: string) => void, signal?: AbortSignal): Promise<{ speed: number; where: string; device: DemucsDevice }> {
   const work = join(tmpdir(), `beatsheet-demucs-check-${process.pid}-${Date.now().toString(36)}`);
   mkdirSync(work, { recursive: true });
   try {
     const sample = join(work, "check.wav");
     await exec("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2", "-ac", "2", "-c:a", "pcm_s16le", sample]);
     const t0 = Date.now();
-    const { where } = await runDemucs(sample, join(work, "out"), "two-stem", { signal, onLine: log });
+    const { where, device } = await runDemucs(sample, join(work, "out"), "two-stem", { signal, onLine: log });
     const elapsed = Math.max(0.1, (Date.now() - t0) / 1000);
-    return { speed: Math.round((elapsed / 2) * 100) / 100, where };
+    return { speed: Math.round((elapsed / 2) * 100) / 100, where, device };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -192,21 +235,24 @@ export async function runDemucs(
   outDir: string,
   mode: StemMode = "two-stem",
   opts: { signal?: AbortSignal; onLine?: (line: string) => void } = {},
-): Promise<{ stems: Record<string, string>; where: string }> {
+): Promise<{ stems: Record<string, string>; where: string; device: DemucsDevice }> {
   if (!existsSync(paths.python)) throw new Error("Demucs isn't installed on this computer (Settings → Restoring)");
   mkdirSync(outDir, { recursive: true });
   mkdirSync(paths.torch, { recursive: true });
-  // Prefer MPS on Apple Silicon when PyTorch supports it, otherwise CPU.
-  const device = process.platform === "darwin" && process.arch === "arm64" ? "mps" : "cpu";
+  // What the install's check ran on; while it's being checked, the best this machine has. The processor is the way back.
+  const m = await thisMachine();
+  const ready = demucsReadReady();
+  const device = ready ? readyDevice(ready) : demucsDevice(m);
   const baseArgs = ["-I", "-B", "-m", "demucs.separate", "-n", "htdemucs", ...(mode === "two-stem" ? ["--two-stems", "vocals"] : []), "-o", outDir];
   const env = { ...process.env, TORCH_HOME: paths.torch, PYTORCH_ENABLE_MPS_FALLBACK: "1" };
 
   const signal = opts.signal ?? new AbortController().signal;
-  let used = device;
+  let used: DemucsDevice = device;
   try {
     await stream(paths.python, [...baseArgs, "-d", device, inWav], { env, signal, onLine: opts.onLine ?? (() => {}) });
   } catch (err) {
     if (device !== "cpu" && !signal.aborted) {
+      opts.onLine?.(`It didn't run on ${whereWords(device, m)}; trying the processor`);
       used = "cpu";
       await stream(paths.python, [...baseArgs, "-d", "cpu", inWav], { env, signal, onLine: opts.onLine ?? (() => {}) });
     } else {
@@ -222,7 +268,7 @@ export async function runDemucs(
     if (existsSync(file)) stems[name] = file;
   }
   if (!Object.keys(stems).length) throw new Error(`Demucs finished without producing stems in ${folder}`);
-  return { stems, where: used === "mps" ? "Apple silicon" : "CPU" };
+  return { stems, where: whereWords(used, m), device: used };
 }
 
 /**

@@ -1,19 +1,23 @@
 /**
  * Pitch-preserving time stretching and formant-preserving pitch shifting via Rubber Band CLI (`rubberband --fine
  * --formant`), with an automatic ffmpeg `asetrate`+`aresample`+`atempo` fallback when the `rubberband` binary isn't
- * installed.
+ * installed. On the Mac that's Homebrew's; Windows has no package for it, so Settings → Restoring installs the
+ * project's own build (GPL, 2 MB) into beatsheet's folder.
  *
  * Paired with `demucs.ts`, `shiftAudio(..., { keepMusic: true })` shifts ONLY the separated vocal stem and remixes
  * the untouched background music & ambience — ideal for character replacement (`swap`) and playful voice edits.
  */
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { Asset } from "@beatsheet/schema";
 import { separateStems, type DemucsRunner } from "./demucs.ts";
 import { assetPath, BUILT, cleanPath, pitchPath } from "./paths.ts";
+import { run as runLaunch, unzipCommand } from "./platform.ts";
+import { download, type Download } from "./pyenv.ts";
+import { SETTINGS_DIR } from "./settings.ts";
 import { loadProject, updateFile } from "./store.ts";
 
 const exec = promisify(execFile);
@@ -23,46 +27,134 @@ export type RubberbandStatus = {
   binary?: string;
   version?: string;
   detail: string;
+  /** What Settings can download and install here (Windows), in bytes; absent where a package manager has it. */
+  install?: number;
+  /** It's the copy Settings installed, which Settings can remove. */
+  own?: boolean;
 };
 
-const CANDIDATES = () =>
-  [
+/** Where Settings puts it on Windows. */
+export const RUBBERBAND_DIR = join(SETTINGS_DIR, "rubberband");
+
+type Build = Download & { name: string };
+/**
+ * The project's own command-line build for Windows (GPL; its COPYING.txt stays beside it). It publishes no checksum;
+ * this is of the file as downloaded on 2026-12-03. Windows on ARM runs the x64 build.
+ */
+const BUILDS: Record<string, Build> = {
+  "win32-x64": {
+    name: "rubberband-4.0.0-gpl-executable-windows.zip",
+    url: "https://breakfastquay.com/files/releases/rubberband-4.0.0-gpl-executable-windows.zip",
+    bytes: 1_765_785,
+    sha256: "f2d47fc64dbb42f6cc62edf7933ac4fa89d8f0ef8b9cf97b6afc263a7fe05644",
+  },
+};
+
+/** The build Settings can install on this machine, if there's one. */
+export function rubberbandBuild(platform: string = process.platform, arch: string = process.arch): Build | undefined {
+  return BUILDS[`${platform}-${arch}`] ?? (platform === "win32" && arch === "arm64" ? BUILDS["win32-x64"] : undefined);
+}
+
+function findIn(dir: string, name: string): string | undefined {
+  if (!existsSync(dir)) return undefined;
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isFile() && e.name === name) return p;
+    const hit = e.isDirectory() ? findIn(p, name) : undefined;
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** The copy Settings installed, if it's there. */
+const ownRubberband = () => findIn(join(RUBBERBAND_DIR, "bin"), "rubberband.exe");
+
+const CANDIDATES = () => {
+  const own = ownRubberband();
+  return [
     ...(BUILT.bin ? [join(BUILT.bin, process.platform === "win32" ? "rubberband.exe" : "rubberband")] : []),
+    ...(own ? [own] : []),
     "/opt/homebrew/bin/rubberband",
     "/usr/local/bin/rubberband",
     "/usr/bin/rubberband",
     "rubberband",
   ];
+};
 
 /** Finds the `rubberband` CLI binary on this computer, if present. */
 export function findRubberband(): { binary: string; version: string } | undefined {
   for (const bin of CANDIDATES()) {
-    if (bin.includes("/") && !existsSync(bin)) continue;
-    try {
-      const out = execFileSync(bin, ["-V"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3000 });
-      const version = out.trim().split("\n")[0]?.trim() || "installed";
-      return { binary: bin, version };
-    } catch {
-      // Try next candidate.
-    }
+    if ((isAbsolute(bin) || bin.includes("/")) && !existsSync(bin)) continue;
+    // Some builds say their version on stdout, some (4.0.0 on Windows) on stderr.
+    const r = spawnSync(bin, ["-V"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 3000, windowsHide: true });
+    if (r.error || r.status !== 0) continue;
+    const version = (r.stdout.trim() || r.stderr.trim()).split(/\r?\n/)[0]?.trim() || "installed";
+    return { binary: bin, version };
   }
   return undefined;
 }
 
+/** How to get it where it's missing: Settings' own install on Windows, Homebrew on the Mac. */
+export function rubberbandHint(platform: string = process.platform, arch: string = process.arch): string {
+  if (rubberbandBuild(platform, arch)) return "install Rubber Band here for R3 formant-preserving quality";
+  if (platform === "darwin") return "install rubberband via Homebrew: `brew install rubberband` for R3 formant-preserving quality";
+  return "install the rubberband command-line program (rubberband-cli) for R3 formant-preserving quality";
+}
+
+let installing: Promise<void> | undefined;
+let installError: string | undefined;
+
 export function rubberbandStatus(): RubberbandStatus {
   const found = findRubberband();
+  const build = rubberbandBuild();
   if (found) {
     return {
       state: "ready",
       binary: found.binary,
       version: found.version,
       detail: `Rubber Band ${found.version} (high-quality formant-preserving pitch & speed)`,
+      ...(found.binary === ownRubberband() ? { own: true } : {}),
     };
   }
   return {
     state: "fallback",
-    detail: "Using ffmpeg fallback (install rubberband via Homebrew: `brew install rubberband` for R3 formant-preserving quality)",
+    detail: installError ? `Using ffmpeg fallback. Installing Rubber Band didn't work: ${installError}` : `Using ffmpeg fallback (${rubberbandHint()})`,
+    ...(build ? { install: build.bytes } : {}),
   };
+}
+
+/** Downloads the pinned build into beatsheet's folder, unpacks it and checks it answers. It's 2 MB, so this waits for it. */
+export function installRubberband(): Promise<void> {
+  const build = rubberbandBuild();
+  if (!build) return Promise.reject(new Error(`Rubber Band has no build to install on ${process.platform} ${process.arch}`));
+  return (installing ??= (async () => {
+    try {
+      installError = undefined;
+      const out = join(RUBBERBAND_DIR, "bin");
+      rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      mkdirSync(out, { recursive: true });
+      const zip = join(RUBBERBAND_DIR, build.name);
+      await download(build, zip, AbortSignal.timeout(5 * 60_000), () => {});
+      await runLaunch(unzipCommand(zip, out), { timeout: 60_000 });
+      rmSync(zip, { force: true });
+      const binary = ownRubberband();
+      if (!binary) throw new Error(`There's no rubberband.exe in ${build.name}`);
+      const r = spawnSync(binary, ["-V"], { encoding: "utf8", timeout: 5000, windowsHide: true });
+      if (r.error || r.status !== 0) throw new Error(`It didn't start: ${r.error?.message ?? r.stderr.trim().split("\n")[0] ?? `exit ${r.status}`}`);
+    } catch (err) {
+      rmSync(RUBBERBAND_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      installError = err instanceof Error ? err.message : String(err);
+      throw err;
+    } finally {
+      installing = undefined;
+    }
+  })());
+}
+
+/** Takes Settings' copy away; one from a package manager stays. */
+export function removeRubberband() {
+  if (installing) throw new Error("It's still installing");
+  rmSync(RUBBERBAND_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
 /** Builds a chained ffmpeg `atempo=...` filter for any positive speed factor (each stage stays in [0.5, 2.0]). */

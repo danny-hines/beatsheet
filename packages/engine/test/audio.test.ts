@@ -89,6 +89,19 @@ describe("Rubber Band pitch shifting & pitch-preserving time stretch", () => {
     expect(audio.atempoChain(1.5)).toBe("atempo=1.5");
   });
 
+  it("has a pinned build for Settings to install on Windows, and says how to get it elsewhere", () => {
+    const build = audio.rubberbandBuild("win32", "x64");
+    expect(build?.url).toMatch(/^https:\/\/breakfastquay\.com\/files\/releases\/rubberband-[\d.]+-gpl-executable-windows\.zip$/);
+    expect(build?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(build?.bytes).toBeGreaterThan(1e6);
+    expect(audio.rubberbandBuild("win32", "arm64")).toBe(build);
+    expect(audio.rubberbandBuild("darwin", "arm64")).toBeUndefined();
+    expect(audio.rubberbandBuild("linux", "x64")).toBeUndefined();
+    expect(audio.rubberbandHint("win32", "x64")).toMatch(/install Rubber Band here/);
+    expect(audio.rubberbandHint("darwin", "arm64")).toMatch(/brew install rubberband/);
+    expect(audio.rubberbandHint("linux", "x64")).toMatch(/rubberband-cli/);
+  });
+
   it("pitch-shifts and time-stretches WAVs with Rubber Band (or ffmpeg fallback) keeping exact target duration", async () => {
     const work = join(root, "wav-test");
     mkdirSync(work, { recursive: true });
@@ -126,6 +139,32 @@ describe("Demucs stem separation & vocal-only pitch shifting", () => {
     }
     return out;
   };
+
+  it("runs on an NVIDIA card where there's one, on Apple silicon, and otherwise on the processor", () => {
+    const pc = { platform: "win32" as const, arch: "x64", nvidia: "NVIDIA GeForce RTX 4090" };
+    expect(demucs.demucsDevice(pc)).toBe("cuda");
+    expect(demucs.demucsDevice({ platform: "win32", arch: "x64" })).toBe("cpu");
+    expect(demucs.demucsDevice({ platform: "linux", arch: "x64", nvidia: "NVIDIA RTX A4000" })).toBe("cuda");
+    expect(demucs.demucsDevice({ platform: "darwin", arch: "arm64" })).toBe("mps");
+    expect(demucs.demucsDevice({ platform: "darwin", arch: "x64" })).toBe("cpu");
+  });
+
+  it("gives Windows the PyTorch built for the card, pinned before torchaudio needed TorchCodec to write a file", () => {
+    const torch = demucs.cudaTorch({ platform: "win32", arch: "x64", nvidia: "NVIDIA GeForce RTX 4090" });
+    expect(torch?.index).toMatch(/download\.pytorch\.org\/whl\/cu\d+$/);
+    expect(torch?.packages).toEqual(["torch==2.8.0", "torchaudio==2.8.0"]);
+    // Without a card there's nothing to build for; Linux's own PyTorch already has CUDA; the Mac has none.
+    expect(demucs.cudaTorch({ platform: "win32", arch: "x64" })).toBeUndefined();
+    expect(demucs.cudaTorch({ platform: "linux", arch: "x64", nvidia: "NVIDIA RTX A4000" })).toBeUndefined();
+    expect(demucs.cudaTorch({ platform: "darwin", arch: "arm64" })).toBeUndefined();
+    expect(demucs.demucsBytes({ platform: "win32", arch: "x64", nvidia: "NVIDIA GeForce RTX 4090" })).toBeGreaterThan(demucs.demucsBytes({ platform: "win32", arch: "x64" }));
+  });
+
+  it("keeps an install on what its check ran on, and one from before that was recorded on what it said", () => {
+    expect(demucs.readyDevice({ device: "cuda", where: "NVIDIA GeForce RTX 4090" })).toBe("cuda");
+    expect(demucs.readyDevice({ where: "Apple silicon" })).toBe("mps");
+    expect(demucs.readyDevice({ where: "CPU" })).toBe("cpu");
+  });
 
   it("includes Demucs in the fixer catalog under stems", () => {
     const pick = chooseFixer("stems", { demucs: { state: "ready", speed: 0.2, where: "on Apple silicon" } }, { seconds: 60 });

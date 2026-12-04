@@ -453,7 +453,8 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
     // Restoring: the programs that clean sound and restore picture here, and what each fixer can do here.
     if (id === "restore" && req.method === "GET") {
       const { fixerStates } = await import("./clean.ts");
-      const { demucsStatus } = await import("./demucs.ts");
+      const { demucsMachine, demucsStatus } = await import("./demucs.ts");
+      await demucsMachine();
       const { rubberbandStatus } = await import("./audio.ts");
       const { visionPrepStatus } = await import("./visiontools.ts");
       return json(res, 200, {
@@ -477,8 +478,22 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       }
       if (!action && req.method === "GET") return json(res, 200, visionPrepStatus());
     }
+    if (id === "rubberband") {
+      const { installRubberband, removeRubberband, rubberbandStatus } = await import("./audio.ts");
+      // It's a 2 MB download, so the answer waits for it; what went wrong is in the status.
+      if (action === "install" && req.method === "POST") {
+        await installRubberband().catch(() => {});
+        return json(res, 200, rubberbandStatus());
+      }
+      if (!action && req.method === "DELETE") {
+        removeRubberband();
+        return json(res, 200, rubberbandStatus());
+      }
+      if (!action && req.method === "GET") return json(res, 200, rubberbandStatus());
+    }
     if (id === "demucs") {
-      const { cancelDemucsInstall, demucsStatus, installDemucs, removeDemucs } = await import("./demucs.ts");
+      const { cancelDemucsInstall, demucsMachine, demucsStatus, installDemucs, removeDemucs } = await import("./demucs.ts");
+      await demucsMachine();
       if (action === "install" && req.method === "POST") return json(res, 202, installDemucs());
       if (action === "cancel" && req.method === "POST") {
         cancelDemucsInstall();
