@@ -76,19 +76,24 @@ const CS: Record<string, { what: string; references: string[] }> = {
   speech: { what: "Windows' own voices", references: ["System.Speech"] },
 };
 
-/** The Windows helper's .exe, building it if needed. */
-export function windowsHelper(name: "credentials" | "speech"): Promise<string> {
-  if (process.platform !== "win32") return Promise.reject(new Error(`${CS[name]!.what} needs Windows.`));
-  const source = join(RESOURCES, "packages", "engine", "native", `${name}.cs`);
-  const hash = createHash("sha256").update(readFileSync(source)).digest("hex").slice(0, 12);
-  const dir = join(SETTINGS_DIR, "bin");
-  const exe = join(dir, `beatsheet-${name}-${hash}.exe`);
+const csSource = (name: string) => join(RESOURCES, "packages", "engine", "native", `${name}.cs`);
+/** A Windows helper's file name, which carries its source's fingerprint, as the Swift ones' do. */
+const csFile = (name: string) => `beatsheet-${name}-${createHash("sha256").update(readFileSync(csSource(name))).digest("hex").slice(0, 12)}.exe`;
+
+/**
+ * Compiles a Windows helper into `dir`, unless this version of its source is already built there, and removes builds
+ * of earlier versions. The desktop app's build makes them ahead, so an installed app carries them (and they can be
+ * signed with it) instead of compiling on the person's PC.
+ */
+export function buildWindowsHelper(name: "credentials" | "speech", dir: string): Promise<string> {
+  const source = csSource(name);
+  const exe = join(dir, csFile(name));
   if (existsSync(exe)) return Promise.resolve(exe);
-  let p = building.get(name);
+  let p = building.get(exe);
   if (!p) {
     p = (async () => {
       mkdirSync(dir, { recursive: true });
-      const tmp = join(dir, `beatsheet-${name}-${hash}.${process.pid}.tmp.exe`);
+      const tmp = exe.replace(/\.exe$/, `.${process.pid}.tmp.exe`);
       // Assemblies load by name first, so the compiler gets their real paths (System.Speech lives in the GAC).
       const refs = CS[name]!.references;
       const script = [
@@ -108,8 +113,16 @@ export function windowsHelper(name: "credentials" | "speech"): Promise<string> {
       renameSync(tmp, exe);
       for (const f of readdirSync(dir)) if (f.startsWith(`beatsheet-${name}-`) && join(dir, f) !== exe) rmSync(join(dir, f), { force: true });
       return exe;
-    })().finally(() => building.delete(name));
-    building.set(name, p);
+    })().finally(() => building.delete(exe));
+    building.set(exe, p);
   }
   return p;
+}
+
+/** The Windows helper's .exe: the one the desktop app's build made when it's this version of the source, else built now. */
+export function windowsHelper(name: "credentials" | "speech"): Promise<string> {
+  if (process.platform !== "win32") return Promise.reject(new Error(`${CS[name]!.what} needs Windows.`));
+  const built = BUILT.bin && join(BUILT.bin, csFile(name));
+  if (built && existsSync(built)) return Promise.resolve(built);
+  return buildWindowsHelper(name, join(SETTINGS_DIR, "bin"));
 }

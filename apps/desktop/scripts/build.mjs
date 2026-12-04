@@ -1,7 +1,7 @@
 // Bundles the main process and preload, and the pieces the app runs in place of the source: the MCP server, the
-// video composition, (on a Mac) the Swift helpers, and ffmpeg when it's been built. beatsheet's own packages
-// (TypeScript sources) are bundled in; everything else (sharp, Remotion, Electron itself) is loaded from node_modules
-// at run time.
+// video composition, the Swift helpers (on a Mac) or the C# ones (on Windows), and ffmpeg when it's been built.
+// beatsheet's own packages (TypeScript sources) are bundled in; everything else (sharp, Remotion, Electron itself) is
+// loaded from node_modules at run time.
 import { build } from "esbuild";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -34,6 +34,18 @@ if (process.platform === "darwin") {
   for (const name of ["vision", "speech"]) {
     try {
       await buildSwiftHelper(name, join(here, "../dist/bin"), SWIFT_TARGET);
+    } catch (err) {
+      console.warn(`The ${name} helper wasn't built ahead: ${err.message}`);
+    }
+  }
+}
+// The same on Windows for its C# helpers (keys in Credential Manager, Windows' own voices): made here, the installed
+// app carries them, so nothing is compiled on the person's PC and they can be signed with the app.
+if (process.platform === "win32") {
+  const { buildWindowsHelper } = await import("../../../packages/engine/src/native.ts");
+  for (const name of ["credentials", "speech"]) {
+    try {
+      await buildWindowsHelper(name, join(here, "../dist/bin"));
     } catch (err) {
       console.warn(`The ${name} helper wasn't built ahead: ${err.message}`);
     }

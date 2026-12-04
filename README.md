@@ -215,11 +215,14 @@ npm install
 node scripts/doctor.ts                # checks Node, ffmpeg, uv, the agents, the links and the card; changes nothing
 npm run desktop                       # the app, from this folder
 npm run app                           # makes apps\desktop\release\beatsheet-win32-x64\beatsheet.exe and a Start menu shortcut
+npm run dist                          # makes the installer: apps\desktop\release\dist\beatsheet-<version>-x64-setup.exe
 npm run dev                           # or the studio in a browser at http://localhost:5180
 npm run check                         # typecheck, tests, validate the examples
 ```
 
 Like the Mac's `beatsheet.app`, the Windows build is a personal one linked to this folder: rebuild it after pulling changes. File Explorer shows Electron's icon on the `.exe` itself; the window, the taskbar and the shortcut show beatsheet's.
+
+`npm run dist` makes the installer for a PC without this folder: it installs for the person who runs it (in their own `AppData`, no administrator needed), keeps their projects and the agents' recipes in `Videos\beatsheet`, and needs no Node. `npm run dist -- --dir` makes just the app, in `release\dist\win-unpacked\`, which is quicker for trying it. Two things it doesn't have yet. It isn't signed, so Windows says it's from an unknown publisher and SmartScreen warns before it runs. And it carries ffmpeg only when `apps\desktop\vendor\win32-x64\` holds `ffmpeg.exe`, `ffprobe.exe` and an `FFMPEG.txt` saying what they were built from; without them the installed app uses the ffmpeg on the PATH (`winget install Gyan.FFmpeg`) and says so when there's none. It writes `latest.yml` and the installer's blockmap beside it, which with the installer are what an installed app updates from.
 
 **SAM 3.1, installed from Settings.** Settings → On this PC → SAM 3.1: paste the Hugging Face token (it's checked against the model before it's kept, in Credential Manager), then **Install**. In one go, inside `%LOCALAPPDATA%\beatsheet\sam3`: uv if there isn't one, Python 3.12, PyTorch 2.10 for CUDA 12.8, `triton-windows` 3.6, Meta's code at a pinned commit, and the model at a pinned revision, downloaded in resumable pieces and checked against Hugging Face's SHA-256. Then it cuts out the truck in one of Meta's demo pictures on the card. **Remove** deletes the folder (the token stays). The worker works around three things in Meta's code: `start_session` passing an argument SAM 3.1 doesn't take ([sam3#544](https://github.com/facebookresearch/sam3/issues/544)), a decoder that insists on Flash Attention, which PyTorch for Windows doesn't have ([#523](https://github.com/facebookresearch/sam3/issues/523), [#532](https://github.com/facebookresearch/sam3/issues/532)), and Triton. If `triton-windows` won't load or can't build a kernel on the card, the three small steps that need it run on the processor instead; the install log says which (`Triton: ok`, or why not). Clips are cut down with ffmpeg before SAM reads them: 1920 px and up to 30 s on a 24 GB card, 1280 px and 20 s on a 12 GB one like the 5070, which also keeps frames in the computer's memory and follows at most 8 things at once.
 
@@ -265,7 +268,7 @@ Steps that need Danny: anything signed in or paid for (agent sign-in, the Eleven
 - Agents on an API key instead of a CLI.
 - Recording a signed-in page as video. The agent can browse it in your Chrome, but only you can record it (Record → Screen); a window recorder the agent can start and stop is next.
 - Keeping Codex away from the Keychain: keys are stored with the `security` command, so a shell in Codex's sandbox can read them. They need storing where only beatsheet can read them.
-- A released version. `npm run dist` makes a signed, notarized app and DMG that update themselves, but none has been published yet, and there's no Windows installer.
+- A released version. `npm run dist` makes a signed, notarized app and DMG that update themselves, but none has been published yet. On Windows it makes an installer that isn't signed yet and doesn't carry its own ffmpeg.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the reasoning.
 
