@@ -3,10 +3,13 @@
 //   npm run release                      this computer's build of the version in apps/desktop/package.json
 //   npm run release -- --notes notes.md  with something to say above the list of files (kept by later runs)
 //   npm run release -- --dry-run         says what it would do, and touches nothing on GitHub
+//   npm run release -- --replace         when the draft was made from an older commit: deletes it and makes it again
 //
 // A version is released from two computers: the Mac makes the draft (the DMG, the zip apps update from, and the
 // sources of the ffmpeg inside), and the PC adds its installer to the same draft. Either can go first. Both have to
 // build the same commit, pushed to main; the tag v<version> is made at that commit when the draft is published.
+// When the code has moved on since the draft was made, --replace starts the draft again from this computer's build,
+// and the other computer builds that commit and adds its own.
 //
 // It only ever makes or adds to a draft, which nobody sees and no installed app finds. Publishing is a person's step,
 // on GitHub or with the command this prints. A published release isn't touched: to change one, release a new version.
@@ -29,6 +32,7 @@ const desktop = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(desktop, "..", "..");
 const out = join(desktop, "release", "dist");
 const dryRun = process.argv.includes("--dry-run");
+const replace = process.argv.includes("--replace");
 const notesArg = process.argv.indexOf("--notes");
 const notesFile = notesArg > 0 ? process.argv[notesArg + 1] : undefined;
 const MARK = "<!-- files: everything below is written by npm run release -->";
@@ -38,7 +42,8 @@ const stop = (message) => {
   process.exit(1);
 };
 const git = (...args) => execFileSync("git", args, { cwd: repo }).toString().trim();
-const gh = (args, opts = {}) => execFileSync("gh", args, { cwd: repo, stdio: ["ignore", "pipe", "pipe"], ...opts }).toString();
+// What gh printed, or nothing when its output went straight to the terminal (an upload's progress).
+const gh = (args, opts = {}) => execFileSync("gh", args, { cwd: repo, stdio: ["ignore", "pipe", "pipe"], ...opts })?.toString() ?? "";
 
 const { version, updates } = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8"));
 let channel;
@@ -98,7 +103,12 @@ try {
   if (!/release not found/i.test(said)) stop(`GitHub didn't answer about ${tag}: ${said.trim().split("\n")[0]}`);
 }
 if (existing && !existing.isDraft) stop(`${tag} is already published (${existing.url}). A published release stays as it is: set a new version in apps/desktop/package.json.`);
-if (existing && existing.targetCommitish !== head) stop(`the draft of ${tag} was made from ${existing.targetCommitish.slice(0, 7)}, and this build is from ${head.slice(0, 7)}. Both computers build the same commit: check it out and run \`npm run dist\` again, or delete the draft and start over.`);
+if (existing && existing.targetCommitish !== head) {
+  if (!replace) stop(`the draft of ${tag} was made from ${existing.targetCommitish.slice(0, 7)}, and this build is from ${head.slice(0, 7)}. Both computers build the same commit. To start the draft again from this build, run \`npm run release -- --replace\`; the other computer then builds ${head.slice(0, 7)} and adds its own.`);
+  console.log(`${dryRun ? "Would delete" : "Deleting"} the draft of ${tag} made from ${existing.targetCommitish.slice(0, 7)} (${existing.assets.length} files), to make it again from ${head.slice(0, 7)}.`);
+  if (!dryRun) gh(["release", "delete", tag, "--repo", where, "--yes"]);
+  existing = undefined;
+}
 if (existing && existing.isPrerelease !== !!channel) stop(`the draft of ${tag} is ${existing.isPrerelease ? "" : "not "}marked a pre-release, which doesn't fit version ${version}. Delete the draft and run this again.`);
 // The two computers' ffmpeg sources may share a name; they have to be the same file then.
 for (const file of sources) {

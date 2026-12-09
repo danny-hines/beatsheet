@@ -2,6 +2,29 @@
 
 For the Claude session on Danny's Windows PC (the RTX 4090). The Windows port was written on the Mac and passes every test there, but none of it has run on Windows yet. Your job is to prove it on this PC and fix what breaks.
 
+## Now: the Windows half of the first release (written on the Mac, 2026-12-09)
+
+beatsheet is about to be released for the first time, for Mac and Windows together. The first version out is a beta, `0.2.0-beta.1`, to prove installing and updating on real machines before `0.2.0`. The Mac's half is in a draft release on GitHub. This PC's job is the Windows half. Read the README's "To publish a version" paragraphs and the top of `apps/desktop/scripts/release.mjs` first: they say how a release is made and what `npm run release` refuses.
+
+Do these in order, and record each under Results as before.
+
+1. **Pull, and check.** `git pull`, then `npm run check`. If npm has rewritten `package-lock.json` (see Watch out), put it back with `git checkout -- package-lock.json`: a build with uncommitted changes can't be released.
+2. **`gh`.** `npm run release` uses GitHub's `gh` command, signed in as Danny. If it isn't installed or signed in, ask Danny (`winget install GitHub.cli`, then he runs `gh auth login` himself).
+3. **Give the app its own ffmpeg.** The installer only carries ffmpeg when `apps\desktop\vendor\win32-x64\` holds `ffmpeg.exe`, `ffprobe.exe` and `FFMPEG.txt` (`vendor` isn't in git). What it has to be:
+   - ffmpeg 7.1 or later (HEIC), a GPL build with what the Mac's has: libx264, libvpx, libopus, libmp3lame, libvidstab and libdav1d (`scripts/build-ffmpeg.sh` has the Mac's configure line), plus NVENC and whatever else the engine uses on Windows. Check what the engine asks ffmpeg for before choosing.
+   - It's under the GPL, so the exact sources it was built from go out beside the app. Put them in `apps\desktop\vendor\win32-x64\sources\`; `npm run release` uploads that folder and refuses when the app carries ffmpeg and it's empty. If a source archive has the same name as one of the Mac's but isn't the same file, rename it.
+   - `FFMPEG.txt` says what it is, where each piece came from and its SHA-256, as the Mac's does (`apps/desktop/vendor/darwin-arm64/FFMPEG.txt` on the Mac; the top of `build-ffmpeg.sh` writes it).
+   - Make it repeatable: a script in `scripts/` that fetches or builds it with pinned SHA-256s, as Rubber Band's install is pinned. A ready-made GPL build is fine if its publisher gives the matching sources; building from source is better if it's not a day's work. Ask Danny before downloading anything.
+   - Then prove the installed app uses it: with no ffmpeg on the PATH, a project still imports footage and exports.
+4. **Build and install.** `npm run dist`, then run `apps\desktop\release\dist\beatsheet-0.2.0-beta.1-x64-setup.exe` from Explorer as Danny would, not from inside Claude's container. On the installed app, do the checklist steps that have never been done: export (10), recording (12), and SAM 3.1 cut-outs (14), plus the app opening, an agent turn, and **Get Beta Versions** being ticked in Help (it's a beta, so it should be).
+5. **Add it to the draft.** With everything above working:
+   - If you changed no tracked files: check out the commit the draft was made from (`gh release view v0.2.0-beta.1 --json targetCommitish`), run `npm run dist` and `npm run release`, and go back to `main`. Write up Results only after that, since the write-up is itself a commit.
+   - If you had to change code: commit and push it, `npm run dist`, then `npm run release -- --replace`, which deletes the Mac's draft and starts it again from this PC's build. Say so at the top of Results, with the commit: the Mac then has to pull, `npm run dist` and `npm run release` to put its half back.
+   - `npm run release -- --dry-run` first, either way. It sends nothing and says what would go.
+6. **Don't publish.** The draft is Danny's to publish. Don't delete a release other than through `--replace`, and don't make a tag.
+
+Still open after this, for later sessions: signing the installer (Danny is getting the certificate; until then SmartScreen warns, and the release notes say how to get past it), and proving an update: once `0.2.0-beta.1` is published and installed, a `0.2.0-beta.2` should arrive by itself.
+
 ## Start here
 
 1. `git pull` on `main`: the Mac may have pushed since.
