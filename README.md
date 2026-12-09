@@ -25,13 +25,19 @@ The app can carry its own ffmpeg instead: `scripts/build-ffmpeg.sh` builds ffmpe
 
 The installed app updates itself from where `"updates"` in `apps/desktop/package.json` says (an electron-builder publish entry): this repository's releases on GitHub. It checks a little after starting and every few hours, downloads a newer version in the background, then asks once whether to restart; otherwise the update goes in on the next quit. **Check for Updates…** is in the beatsheet menu (Help on Windows). `npm run dist` also writes `latest-mac.yml`, which is how an installed app learns of a version; nothing is uploaded for you. macOS only installs an update into an app signed with a Developer ID. Opening the installed app a second time brings the first forward rather than starting another.
 
-To publish a version: set `"version"` in `apps/desktop/package.json`, run `npm run dist` on a Mac with the certificate, and make a release tagged `v<version>` holding the DMG (what people download), the zip, its blockmap and `latest-mac.yml` (what installed apps update from), with the ffmpeg sources from `apps/desktop/vendor/sources/`. As a draft, which nobody sees until you publish it on GitHub:
+To publish a version: set `"version"` in `apps/desktop/package.json`, commit and push, then on a Mac with the certificate:
 
 ```bash
-gh release create v0.1.0 --draft --title "beatsheet 0.1.0" apps/desktop/release/dist/beatsheet-0.1.0-arm64.dmg apps/desktop/release/dist/beatsheet-0.1.0-arm64-mac.zip apps/desktop/release/dist/beatsheet-0.1.0-arm64-mac.zip.blockmap apps/desktop/release/dist/latest-mac.yml apps/desktop/vendor/sources/*
+npm run dist
 ```
 
-Installed apps only see published releases, and take the newest.
+```bash
+npm run release
+```
+
+`npm run release` puts the build in a draft release tagged `v<version>`: the DMG (what people download), the zip, its blockmap and `latest-mac.yml` (what installed apps update from), and the ffmpeg sources from `apps/desktop/vendor/sources/`. The same two commands on the PC, at the same commit, add the Windows installer to that draft. It refuses a build that isn't the one it's describing: another version or commit, uncommitted changes, or a Mac app that isn't signed and notarized. `npm run release -- --dry-run` says what it would do and sends nothing. A draft is seen by nobody; publishing it, on GitHub or with the command the script prints, is what lets installed apps find it, and they take the newest.
+
+There are two channels. A version like `0.3.0` is a released one, which every installed app takes. A version like `0.3.0-beta.1` is a beta: its release is marked a pre-release, so it isn't what GitHub or the site offers to download, and only apps with **Get Beta Versions** ticked (beside Check for Updates…) take it. Someone who installs a beta keeps getting betas until they untick it; unticking waits for the next released version.
 
 ## How it works
 

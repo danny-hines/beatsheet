@@ -28,9 +28,11 @@
 // repository's releases, or { "provider": "generic", "url": "https://…/" } for a folder on a web server
 // (BEATSHEET_UPDATE_URL names such a folder for one build, for trying it). With one set, this also writes
 // latest-mac.yml beside the zip: put the three (the yml, the zip and its blockmap) where the entry points, with the
-// DMG for people to download (for GitHub, a release tagged v<version>; the README has the command). Nothing is
-// uploaded from here. With none set, the app doesn't look for updates. On Windows the three are latest.yml, the
-// installer and its blockmap.
+// DMG for people to download (for GitHub, a release tagged v<version>: `npm run release` puts them in a draft of one).
+// Nothing is uploaded from here. With none set, the app doesn't look for updates. On Windows the three are latest.yml,
+// the installer and its blockmap. A beta version (0.3.0-beta.1) is built the same way, with the same file names;
+// what makes it a beta for the apps that look is that its release is marked a pre-release (updates.ts).
+// It also writes build.json, saying what was built and from which commit, which `npm run release` goes by.
 //
 // Windows. The installer isn't signed yet: Windows says it's from an unknown publisher, and SmartScreen warns before
 // it runs. The app carries its C# helpers ready-made (build.mjs). It carries ffmpeg only when one has been put in
@@ -255,6 +257,10 @@ await packageApp({
     npmRebuild: false,
     nodeGypRebuild: false,
     publish: feed,
+    // The file an installed app reads is latest-mac.yml (latest.yml) for a beta too. Named after the channel, the
+    // channel would also be written into the app, and a beta that stopped taking betas would look for a file that
+    // released versions don't have.
+    detectUpdateChannel: false,
     // With a certificate, an app that came out unsigned is a failure, not a warning.
     forceCodeSigning: signed,
     // Electron runs as Node for beatsheet's MCP server (agent/cli.ts), so that switch stays as Electron ships it: on.
@@ -339,6 +345,11 @@ if (signed && !dirOnly) {
       writeFileSync(yml, text.replace(entry, `sha512: ${fingerprint(dmg)}\n    size: ${statSync(dmg).size}`));
     }
   }
+}
+// What `npm run release` checks before anything goes to GitHub: which version and commit this is, and how it's signed.
+if (!dirOnly) {
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo }).toString().trim();
+  writeFileSync(join(out, "build.json"), `${JSON.stringify({ version, platform: process.platform, arch, commit, uncommitted: !!changed, signed, notarized: notarize, ownFfmpeg, feed }, null, 2)}\n`);
 }
 console.log(`\nMade ${relative(repo, app)} (${megabytes(app)} MB)`);
 if (!dirOnly) for (const f of readdirSync(out).filter((f) => /\.(dmg|zip|exe)$/.test(f))) console.log(`     ${relative(repo, join(out, f))} (${Math.round(statSync(join(out, f)).size / 1048576)} MB)`);

@@ -4,15 +4,20 @@
  * app quits. Nothing restarts on its own: an agent may be in the middle of a turn. The menu has the same thing on
  * demand (Check for Updates…, which becomes Restart to Update once one is ready).
  *
+ * Two channels. Released versions are what everyone gets. Beta versions (0.3.0-beta.1: releases marked as
+ * pre-releases on GitHub) come as well to anyone who ticks Get Beta Versions in the menu, or who installed a beta to
+ * begin with. Unticking it waits for the next released version: nothing is ever put back to an older one. The choice
+ * is kept in updates.json beside the settings.
+ *
  * Where it looks is decided when the app is built: scripts/dist.mjs writes the feed (the "updates" entry of
  * package.json) into the app as app-update.yml. An app built without one doesn't look, and has no menu item.
  * On a Mac an update only goes in if the app is signed with a Developer ID: macOS checks the new copy's signature
  * against the running one.
  */
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { app, dialog, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
-import { updateMenu, type UpdateState } from "./update-menu.ts";
+import { betaMenu, followsBeta, isBeta, updateMenu, type UpdateState } from "./update-menu.ts";
 
 const FIRST_LOOK = 15_000;
 const LOOK_EVERY = 4 * 60 * 60_000;
@@ -25,6 +30,8 @@ let log: (line: string) => void = () => {};
 let asked = false;
 let offered: string | undefined;
 let updater: typeof import("electron-updater").autoUpdater | undefined;
+let beta = false;
+let choiceFile: string | undefined;
 
 const set = (next: UpdateState) => {
   state = next;
@@ -35,6 +42,41 @@ const set = (next: UpdateState) => {
 export function updateMenuItem(): MenuItemConstructorOptions | undefined {
   const item = updateMenu(state);
   return item && { ...item, click: () => void chosen() };
+}
+
+/** The tick for beta versions, beside the item above. */
+export function betaMenuItem(): MenuItemConstructorOptions | undefined {
+  const item = betaMenu(state, beta);
+  return item && { ...item, click: () => void chooseBeta(!beta) };
+}
+
+/** What the person has said about beta versions, if anything. */
+function choice(): boolean | undefined {
+  try {
+    const saved = JSON.parse(readFileSync(choiceFile!, "utf8")) as { beta?: unknown };
+    return typeof saved.beta === "boolean" ? saved.beta : undefined;
+  } catch {
+    return undefined; // never chosen, or a file that can't be read
+  }
+}
+
+function keep(value: boolean) {
+  try {
+    mkdirSync(dirname(choiceFile!), { recursive: true });
+    writeFileSync(choiceFile!, `${JSON.stringify({ beta: value }, null, 2)}\n`);
+  } catch (err) {
+    log(`couldn't keep the choice of beta versions: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function chooseBeta(value: boolean) {
+  beta = value;
+  keep(value);
+  if (updater) updater.allowPrerelease = value;
+  log(`beta versions: ${value ? "on" : "off"}`);
+  changed();
+  // Turned on, there may be one to get already. Turned off, there's nothing new to find.
+  if (value) await look();
 }
 
 const tell = (message: string, detail?: string) => {
@@ -77,7 +119,7 @@ async function look() {
  * Starts looking for updates, when this app was built with somewhere to look. `onChange` is called whenever the menu
  * item should be drawn again; `unattended` (a check without a person at the screen) keeps the dialogs away.
  */
-export async function startUpdates(opts: { window: () => BrowserWindow | null; onChange: () => void; logFile: string; unattended?: boolean }): Promise<void> {
+export async function startUpdates(opts: { window: () => BrowserWindow | null; onChange: () => void; logFile: string; choiceFile: string; unattended?: boolean }): Promise<void> {
   if (!app.isPackaged || !existsSync(join(process.resourcesPath, "app-update.yml"))) return;
   window = opts.window;
   changed = opts.onChange;
@@ -96,6 +138,14 @@ export async function startUpdates(opts: { window: () => BrowserWindow | null; o
   updater = loaded.autoUpdater ?? (loaded as unknown as { default?: typeof loaded }).default?.autoUpdater;
   if (!updater) throw new Error("the updater didn't load");
   updater.autoDownload = true;
+  // Someone who installed a beta keeps getting them once it becomes a released version, until they say otherwise.
+  choiceFile = opts.choiceFile;
+  const said = choice();
+  beta = followsBeta(said, app.getVersion());
+  if (said === undefined && isBeta(app.getVersion())) keep(true);
+  // Without this the updater asks GitHub for the latest release, which is never a pre-release. With it, it takes the
+  // newest of either kind. No channel is named: naming one lets the updater put an older version in.
+  updater.allowPrerelease = beta;
   updater.autoInstallOnAppQuit = true;
   updater.logger = { info: (m: unknown) => log(String(m)), warn: (m: unknown) => log(`warning: ${String(m)}`), error: (m: unknown) => log(`error: ${String(m)}`), debug: () => {} };
 

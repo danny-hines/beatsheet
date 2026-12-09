@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeTheme, session, shell, systemPreferences, type MenuItemConstructorOptions } from "electron";
 // Pure helpers only: the rest of the engine reads its folders as it loads, so it's loaded later (studioUrl).
 import { appDataDir } from "../../../packages/engine/src/platform.ts";
-import { startUpdates, updateMenuItem } from "./updates.ts";
+import { betaMenuItem, startUpdates, updateMenuItem } from "./updates.ts";
 
 // The engine's folders default to the repo: what it ships with (BEATSHEET_RESOURCES) and the person's projects and
 // recipes (BEATSHEET_WORKSPACE). An installed app sets those two apart (rootsFrom in the engine's paths.ts).
@@ -208,12 +208,13 @@ function screenCapture() {
 function menu() {
   if (WINDOWS) return windowsMenu();
   const send = (command: string) => () => win?.webContents.send("beatsheet:menu", command);
-  // Check for Updates…, when this app looks for them (updates.ts); drawn again as an update comes in.
-  const update = updateMenuItem();
+  // Check for Updates… and Get Beta Versions, when this app looks for them (updates.ts); drawn again as an update
+  // comes in.
+  const update = [updateMenuItem(), betaMenuItem()].filter((item) => !!item);
   const template: MenuItemConstructorOptions[] = [
     {
       label: "beatsheet",
-      submenu: [{ role: "about" }, ...(update ? [update] : []), { type: "separator" }, { label: "Settings…", accelerator: "Cmd+,", click: send("settings") }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "quit" }],
+      submenu: [{ role: "about" }, ...update, { type: "separator" }, { label: "Settings…", accelerator: "Cmd+,", click: send("settings") }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "quit" }],
     },
     {
       label: "File",
@@ -302,7 +303,7 @@ function windowsMenu() {
       submenu: [{ role: "reload" }, { role: "toggleDevTools", accelerator: "F12" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }],
     },
     { role: "windowMenu" },
-    { label: "&Help", submenu: [...(updateMenuItem() ? [updateMenuItem()!, { type: "separator" as const }] : []), { label: "About beatsheet", click: () => void dialog.showMessageBox({ title: "beatsheet", message: "beatsheet", detail: `Version ${app.getVersion()}\n${REPO}` }) }] },
+    { label: "&Help", submenu: [...(updateMenuItem() ? [updateMenuItem()!, ...(betaMenuItem() ? [betaMenuItem()!] : []), { type: "separator" as const }] : []), { label: "About beatsheet", click: () => void dialog.showMessageBox({ title: "beatsheet", message: "beatsheet", detail: `Version ${app.getVersion()}\n${REPO}` }) }] },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -343,7 +344,7 @@ app.whenReady().then(async () => {
   currentOrigin = await studioUrl();
   console.log(`beatsheet: studio at ${currentOrigin}`);
   // Before the window: an unattended check waits in openWindow until its picture is taken.
-  if (INSTALLED) startUpdates({ window: () => win, onChange: menu, logFile: join(process.env.BEATSHEET_RUNTIME!, "updates.log"), unattended: UNATTENDED }).catch((err) => console.error(`beatsheet: updates are off: ${err instanceof Error ? err.message : String(err)}`));
+  if (INSTALLED) startUpdates({ window: () => win, onChange: menu, logFile: join(process.env.BEATSHEET_RUNTIME!, "updates.log"), choiceFile: join(process.env.BEATSHEET_HOME || appDataDir(), "updates.json"), unattended: UNATTENDED }).catch((err) => console.error(`beatsheet: updates are off: ${err instanceof Error ? err.message : String(err)}`));
   await openWindow();
   app.on("activate", () => !win && void openWindow());
 });
