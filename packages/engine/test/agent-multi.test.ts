@@ -189,6 +189,8 @@ describe("multi-project concurrent agents in AgentStudio", () => {
     await studio.resume("claude", "prev-gamma", "gamma", "main");
     await studio.send("initial", undefined, "gamma");
     created[1]!.finishTurn();
+    // A configured default agent can mask a lost cut by finding the same session via fallback.
+    expect(currentTurn("gamma")?.cut).toBe("main");
     studio.stop("gamma");
 
     // Now alpha is still running while gamma has no open slot; pickup("gamma") resumes gamma without touching alpha.

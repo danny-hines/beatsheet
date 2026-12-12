@@ -1,0 +1,178 @@
+/**
+ * Short directing notes for an agent writing a prompt. Keep the recipes in step with
+ * .agents/skills/make and the reference names in the provider adapters. fitModel
+ * decides eligibility and price. These notes explain how to use the selected inputs.
+ */
+import {
+  castPackFor,
+  hasTimelineAudioRef,
+  isCameraBlockout,
+  isCameraSheet,
+  isVoiceAudioRef,
+  type CatalogModel,
+  type FitOk,
+  type MakeRequest,
+  type ModelRoute,
+} from "./make.ts";
+
+function still(id: string): string {
+  switch (id) {
+    case "nano-banana":
+    case "nano-banana-2.1":
+      return "Lead with composition, camera position and light in full sentences. For edits, name the target, one change and what stays fixed. Return to the original before stacking edits.";
+    case "gpt-image":
+    case "gpt-image-sunburst":
+      return "Give the intended use and crop, then place, subject, details and constraints. Quote exact lettering with its location. Repeat what an edit must preserve.";
+    case "seedream-5-5":
+      return "Keep the brief compact. Pair HEX colors with materials, quote lettering with language and placement, and scope each reference narrowly, e.g. “Image 2 supplies only the palette.”";
+    case "flux-3-image":
+    case "flux3-klein":
+      return "Write a complete caption of the finished frame, including the change, light and layout. Bind details by position, e.g. “the woman from the first picture in the coat from the second.”";
+    case "minimax-h3-image":
+      return "Specify lens, light and composition. Assign one job to each picture in order, such as subject, setting or materials.";
+    case "mai-image-2.7":
+      return "Identify the target region, state the change precisely and list protected details such as face, framing, type and colors.";
+    case "muse-image":
+      return "For a scene, request a single uninterrupted frame. Describe the subject in their setting and keep reference grids out of the composition.";
+    default:
+      return "Describe the finished frame in order of importance, with subject placement, camera, light, palette and any exact lettering.";
+  }
+}
+
+function moving(model: CatalogModel, route?: ModelRoute, req?: MakeRequest): string {
+  const id = model.id;
+  if (id.startsWith("kling-")) {
+    const action = req?.start ? "From the locked frame, describe only changes" : "Stage the opening, action and landing pose";
+    return `Use 2–5 short sentences. ${action}. Name the camera move, direction and pace, e.g. “Slow clockwise orbit. As the door opens, Jo turns and holds.”`;
+  }
+  if (id.startsWith("seedance-")) {
+    const opening = req?.multiShot ? "Open each shot" : "For one shot, say “one continuous shot, no cuts”. Open";
+    return `${opening} on action. Set screen positions, contact and reaction, e.g. “Screen left, Jo catches the case. Her shoulders dip under its weight.”`;
+  }
+  if (id === "magi-2") {
+    return "Open with a 3–5 sentence SYNOPSIS. Give each shot one physical action, lens, height and camera side. End with exact action counts. Omit grain, halation, bloom and flare cues.";
+  }
+  if (id === "wan-3") {
+    return `Pair shot size and angle with a move, e.g. “low medium close-up, slow push in”. ${req?.multiShot ? "Mark each change of framing." : "Say “one continuous shot” to discourage cuts."} Give each speaker a tone and pace.`;
+  }
+  if (id.startsWith("wan-2.2")) return "Give one shot size and angle, subject, action, then background. Describe foreground motion against the distance for parallax.";
+  if (id === "minimax-h3" && route?.via === "comfy") {
+    return "Anchor <Picture 1> at 0.00s. Write integrated_multimodal_description starting with [Shot 1], then overall_soundscape and non_diegetic_music (N/A for none).";
+  }
+  if (id.startsWith("minimax-h3") || id === "heygen-video-1") {
+    return "Briefly establish style, subject and setting even with a board. Weave camera motion into the action in order, e.g. “she turns as the camera eases in.” Describe each voice on first use.";
+  }
+  if (id.startsWith("gemini-omni-")) return "Put the camera first, then subject, action, setting and light. Place beats in [0–3s] ranges. Plan a wide or tall composition.";
+  if (id.startsWith("grok-imagine-video-")) return "Use plain sentences for subject motion, camera move and the sound each action makes.";
+  if (id === "happyhorse-1.1") return "Name one clear camera move. Tie each visible action to its sound, e.g. “the latch clicks as the bolt slides home.”";
+  return "Name the opening pose, subject motion, one camera move and the final pose needed at the cut.";
+}
+
+function references(model: CatalogModel, route: ModelRoute | undefined, req: MakeRequest | undefined, video: boolean): string[] {
+  const lines: string[] = [];
+  const cap = route?.takes?.refs ?? model.takes.refs ?? 0;
+  const sheet = isCameraSheet(req?.camera);
+  const pictures = (req?.packedRefs?.length ?? req?.refs?.length ?? 0) + Number(sheet);
+  if (video) {
+    if (req?.end) lines.push("Keep both endpoint frames fixed. Describe the motion that connects them.");
+    if (req?.start && !model.takes.startWithRefs) {
+      if (cap) lines.push('A locked start excludes separate references. For cast sheets, move the board to refs: ["board"] with includeCastRefs: true and unlock both endpoints.');
+      return lines;
+    }
+    if (route?.endpoints.start && !route.endpoints.text && !cap) lines.push('Supply start: "board" and compose all identities in that first frame.');
+    else if (!cap && model.takes.start) lines.push('For likeness, build it into start: "board". This route takes no separate picture references.');
+  }
+  if (!cap) return video ? lines : ["Text only here. Describe every feature in words or choose a model with picture references for cast continuity."];
+
+  // fal uses handles for these two adapters. Other routes receive ordinary numbered labels.
+  const handles = route?.via === "fal" && (route.shape === "seedance-2.5" || route.shape === "kling-4");
+  const label = handles ? "@Image1" : "Image 1";
+  if (video && !req?.start) {
+    if (req?.extend) lines.push("Continue the tail’s pose, light and camera momentum directly into the next action. Skip the recap.");
+    else if (isCameraBlockout(req?.camera)) {
+      const guide = sheet ? `${label} is the blockout sheet` : "The first video is the blockout";
+      lines.push(`${guide}. Match framing and timing, map stand-ins to named characters and rebuild the real scene.`);
+    } else if (req?.camera) lines.push("The first video supplies the camera path. Specify which subjects and scenery to replace.");
+    else if (!pictures && !req?.rawPrompt) lines.push('For a board showing mid-action, use refs: ["board"] with includeCastRefs: true and describe how the action begins.');
+  }
+  const frames = video && model.takes.startWithRefs ? Number(!!req?.start) + Number(!!req?.end) : 0;
+  if (video && model.takes.startWithRefs) {
+    lines.push(`A locked start can keep cast pictures with includeCastRefs: true. Start and end each use one of ${cap} image slots.`);
+  }
+  if (!req || pictures || req.rawPrompt || !video) {
+    const usage = req ? `${pictures}/${cap - frames}` : `Up to ${cap}`;
+    const count = route ? `${usage} picture references, numbered from ${label}. ` : "";
+    const pack = castPackFor(model, route) === "split-single" ? " Prefer a single portrait for identity." : "";
+    const roles = req?.rawPrompt
+      ? "With rawPrompt, numbered handles suppress automatic picture labels. Bind each slot in packed order."
+      : "Name cast with @id. Describe manual references in order before the automatically labeled cast pictures.";
+    lines.push(`${count}${roles}${pack}`);
+  }
+  return lines;
+}
+
+const staged = "This route stages clips through another connected provider at temporary public HTTPS URLs. Trim to just the material needed.";
+
+function media(model: CatalogModel, route?: ModelRoute, req?: MakeRequest): string[] {
+  if (req?.start) return [];
+  const lines: string[] = [];
+  const fal = route?.via === "fal" && route.shape === "seedance-2.5";
+  const hasCameraClip = !!req?.camera && !isCameraSheet(req.camera);
+  if (model.takes.camera) {
+    const max = model.takes.maxVideos ?? 1;
+    const voices = route?.voiceVideoFallback ? req?.audioRefs?.filter(isVoiceAudioRef).length ?? 0 : 0;
+    const used = Number(hasCameraClip) + (req?.videoRefs?.length ?? 0) + voices;
+    const extra = route?.voiceVideoFallback ? " Only voice audioRefs work here. Each becomes a black-screen video and uses one slot." : "";
+    const count = req ? `${used}/${max}` : `Up to ${max}`;
+    lines.push(`${count} video slots${fal ? " from @Video1" : ""}, camera clip first, then videoRefs. Use cast-video for face and voice, prop-scale for size, set-tour for geography.${extra}`);
+  }
+  const audio = route?.takes?.audio ?? model.takes.audio;
+  if (audio && route) {
+    lines.push(`In audioRefs${fal ? " (@Audio1)" : ""}, use voice for timbre, speech for exact lines and music for beat sync. Up to ${audio.max} clips, ${audio.minSeconds}–${audio.maxSeconds}s each and ${audio.maxTotalSeconds}s total.`);
+  }
+  if ((route?.stageMedia?.video && (hasCameraClip || req?.videoRefs?.length)) || (route?.stageMedia?.audio && req?.audioRefs?.length)) {
+    lines.push(staged);
+  }
+  return lines;
+}
+
+/** The first line also stands alone in a model list. No project, network or provider credentials needed. */
+export function modelDirection(model: CatalogModel, route?: ModelRoute, req?: MakeRequest, fit?: FitOk): string[] {
+  if (req?.draft) return ["Finalize the selected draft on its original service. Only the saved draft ID is reused. Changing the prompt or references requires a fresh take."];
+  const via = fit?.route ?? req?.via;
+  route ??= via ? model.routes.find((r) => r.via === via) : model.routes.length === 1 ? model.routes[0] : undefined;
+  const video = (req?.op ?? model.ops[0]) === "video";
+  if (!video) return [still(model.id), ...references(model, route, req, false)];
+  if (model.takes.speech) {
+    const source = req?.clip || !model.takes.start ? "clip" : model.takes.clip && !req ? "board or clip" : "board";
+    const noPrompt = ["sync", "kling-lipsync", "latentsync", "veed-fabric", "h3-max-lipsync"].includes(route?.shape ?? "");
+    const prompt = noPrompt ? "This route ignores prompt text." : "Direct manner, gestures and camera only. Leave the words to the audio.";
+    const lines = [`Supply the exact audio via speech. Choose a ${source} with one speaker facing camera, eyes open and mouth clear. ${prompt}`];
+    if (route?.stageMedia?.audio && req?.speech) lines.push(staged);
+    return lines;
+  }
+  if (model.takes.drive) {
+    const source = "Match the board’s framing, people and positions to the first frame of drive. The board gives identity and the clip gives motion.";
+    if (model.id === "kling-motion") return [source, "Keep the scene description short. The driver’s sound is omitted."];
+    const who = model.id === "wan-2.2-animate" ? "Focus on a single performer" : "Identify each performer by placement and clothing";
+    return [source, `${who}, then describe the setting, light and camera.`];
+  }
+
+  const lines = [moving(model, route, req), ...references(model, route, req, true)];
+  if (req?.multiShot) {
+    const length = fit?.seconds ? `${fit.seconds}s` : "the generated duration";
+    lines.push(`Mark HARD CUT boundaries${model.id === "magi-2" ? " at whole seconds" : ""}. Make the ranges add up to ${length}.`);
+  }
+  if (model.maxPromptChars) lines.push(`Keep the complete prompt including reference labels within ${model.maxPromptChars} characters.`);
+  lines.push(...media(model, route, req));
+  if (hasTimelineAudioRef(req?.audioRefs)) lines.push("Sync from frame one. The cut keeps its own soundtrack and mutes generated audio.");
+  else if (!model.sound) lines.push("Silent here. Leave dialogue and sound cues out of the prompt.");
+  else if (req?.audioRefs?.some((a) => a.kind === "asset" && a.role === "dialogue")) lines.push("Keep the speaker’s mouth visible and match lip timing to the dialogue clip.");
+  else if (model.id.startsWith("seedance-")) {
+    lines.push("For generated speech, quote one speaker at a time at 2.5–3 words/s. Request no subtitles and direct expression without mouth mechanics. Name room sounds and exclude score if the cut supplies music.");
+  } else if (route?.via !== "comfy") lines.push("Name the sounds in the scene. Request no score when the cut supplies music.");
+  if (route?.draft && req?.quality !== "final") {
+    lines.push(`Review a rough with count: 1. Reuse its asset ID with fromDraft within ${route.draft.expiresDays} days to finish that exact take on this service.`);
+  } else if (model.takes.draft && route && !route.draft) lines.push("This route generates roughs and finals separately. A final can change the performance.");
+  return lines;
+}

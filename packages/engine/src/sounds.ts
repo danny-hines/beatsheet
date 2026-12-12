@@ -636,16 +636,34 @@ export async function importSfx(
   return { asset, reused: false };
 }
 
+type SoundRequest = { prompt: string; seconds?: number; label?: string; loop?: boolean };
+
+export function planSfx(req: SoundRequest) {
+  const text = req.prompt.trim();
+  if (!text) throw new Error("Describe the sound to make");
+  const seconds = req.seconds === undefined ? undefined : Math.min(30, Math.max(0.5, req.seconds));
+  return {
+    provider: "elevenlabs",
+    input: { text, ...(seconds ? { duration_seconds: seconds } : {}), ...(req.loop ? { loop: true } : {}), prompt_influence: 0.5 },
+    direction: [
+      "Try search_sfx first. Name the sound source, material, distance and room.",
+      req.loop
+        ? "Ask for a continuous texture with steady level and no distinct entrance or exit. Specify the loop length."
+        : "Describe one event, its attack and decay. Allow enough time for the tail and align the cue to its peak.",
+    ],
+  };
+}
+
 /** Makes a sound effect with ElevenLabs and adds it to the project's assets (kind sfx), for sfx cues to use by id. */
-export async function generateSfx(projectId: string, req: { prompt: string; seconds?: number; label?: string; loop?: boolean }): Promise<Asset> {
+export async function generateSfx(projectId: string, req: SoundRequest): Promise<Asset> {
   if (!readSettings().services.elevenlabs) throw new Error("Making sound effects needs an ElevenLabs key; the person can add one in Settings → Media services. The built-in sounds (search_sfx) work without one.");
   const key = await getSecret("elevenlabs");
   if (!key) throw new Error("The ElevenLabs key isn't in the Keychain any more. The person can add it again in Settings → Media services.");
-  const seconds = req.seconds === undefined ? undefined : Math.min(30, Math.max(0.5, req.seconds));
+  const { input } = planSfx(req);
   const res = await fetch("https://api.elevenlabs.io/v1/sound-generation?output_format=mp3_44100_128", {
     method: "POST",
     headers: { "xi-api-key": key, "content-type": "application/json" },
-    body: JSON.stringify({ text: req.prompt, ...(seconds ? { duration_seconds: seconds } : {}), ...(req.loop ? { loop: true } : {}), prompt_influence: 0.5 }),
+    body: JSON.stringify(input),
     signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) {
@@ -663,6 +681,6 @@ export async function generateSfx(projectId: string, req: { prompt: string; seco
     id: `sfx-${base}`,
     label: req.label ?? req.prompt.slice(0, 60),
     tags: ["sfx"],
-    provenance: { source: "generated", provider: "elevenlabs", model: "eleven_text_to_sound_v2", prompt: req.prompt, createdAt: new Date().toISOString() },
+    provenance: { source: "generated", provider: "elevenlabs", model: "eleven_text_to_sound_v2", prompt: input.text, createdAt: new Date().toISOString() },
   });
 }

@@ -10,7 +10,7 @@ const USAGE = `beatsheet <command>
 
   import <folder> --id <id> [--title <title>] [--song <file>]   new project from a folder of footage
   song <project> <file> [--cut <id>]                             set a cut's music (analyses beats and sections)
-  assemble <project> [--cut <id>] [--length <seconds>]           deterministic first cut on the beat
+  assemble <project> [--cut <id>] [--length <seconds>] [--strategy auto|highlights|chronological] [--preview]
   cache <project>                                                make any missing preview copies and thumbnails
   render <project> [--cut <id>] [--format <id>] [--draft]        export an MP4
   analyze <file>                                                 print a song's beat grid and sections
@@ -23,7 +23,7 @@ async function main() {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
-    options: { id: { type: "string" }, title: { type: "string" }, song: { type: "string" }, cut: { type: "string" }, length: { type: "string" }, format: { type: "string" }, draft: { type: "boolean" } },
+    options: { strategy: { type: "string" }, preview: { type: "boolean" }, id: { type: "string" }, title: { type: "string" }, song: { type: "string" }, cut: { type: "string" }, length: { type: "string" }, format: { type: "string" }, draft: { type: "boolean" } },
   });
   switch (cmd) {
     case "import": {
@@ -39,8 +39,10 @@ async function main() {
     case "assemble": {
       const id = need(positionals[0]);
       const { project, version } = loadProject(id, values.cut);
-      const { project: next, summary } = autoAssemble(project, { targetLength: values.length ? Number(values.length) : undefined });
-      saveProject(id, next, version);
+      const strategy = values.strategy ?? "auto";
+      if (strategy !== "auto" && strategy !== "highlights" && strategy !== "chronological") throw new Error("Expected --strategy auto, highlights or chronological");
+      const { project: next, summary } = autoAssemble(project, { strategy, targetLength: values.length ? Number(values.length) : undefined });
+      if (!values.preview) saveProject(id, next, version);
       summary.forEach((s) => log(s));
       const tl = resolveTimeline(next);
       log(`First cut: ${formatTime(tl.duration)}, ${tl.shots.length} shots${tl.diagnostics.length ? `, ${tl.diagnostics.length} timing problems` : ""}`);

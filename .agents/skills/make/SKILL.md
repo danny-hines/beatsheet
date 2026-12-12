@@ -9,7 +9,9 @@ description: Make stills and clips in beatsheet with generate, and keep them con
 
 ## The tools
 
+- `search_moments` finds useful media already in the project. Check the evidence with `clip_preview` or `look_at_assets` before commissioning another take.
 - `list_models`: which models could make a request (for a shot, several shots, or a sheet), what each would cost and take, and why the others can't (too long, the wrong shape, no start frame, no key). With `shots`, what a whole pass would cost with each model.
+- `plan_generation` previews the same arguments as `generate`, without uploads or jobs. `context` is for you. `plans` shows the per-model direction, prompt (`told`), picture roles, sound and motion inputs, source offset, duration, price for all requested takes and warnings. Use a named model for directing advice even if it isn't connected.
 - `set_blockout`: attaches or updates a 1:1 3D camera blockout directly on a shot (`shot.blockout`) using `kit:Previs` presets or custom coded scenes — never create a separate cut for a blockout.
 - `generate`: starts the takes and returns at once. Takes for a placeholder or generated shot (or `shots`) land on it: the first take is the one it shows, then the first clip over a still, then the first final over a rough. A `sheet` adds stills to a cast member's pictures.
 - `jobs`: where they've got to, with `wait` to hold until they're in (stills take seconds, clips minutes). A take that failed says why.
@@ -24,9 +26,14 @@ For deep model-specific directing craft, read [seedance.md](seedance.md) before 
 
 ## Cheap before expensive
 
-With Auto's picks, a still costs about 4¢, a rough five-second clip about 20¢, a final about 80¢ (`list_models` prices the rest). So:
+Before a new setup, call `list_models` to shortlist models. Compare a representative shot with `plan_generation`, e.g. `{"project":"trip","shot":"catch","op":"video","models":["kling-4","seedance-2.5"],"count":1}`. Read each plan separately. The total is for ordering the whole batch. An unknown price is not a free take.
 
-1. **Boards:** stills for every shot (`op: "image"`, 2 takes each). Settle the story, the cast's look, the framing and the light here.
+- Write for the chosen model. For a locked Kling opening, direct what changes, the camera path and the final pose. For Seedance in References mode, establish the action already in progress, screen positions, contact and reaction. Use the reference names from that provider's preview.
+- Match the incoming and outgoing action. Check the selected draft, spoken lines and musical turns. Put the key action inside the visible portion starting at `sourceIn`. Inspect any rejected routes, missing people or dropped frame locks. Check `jobs` before repeating an in-flight take.
+- Preview the revised request with the chosen `model`, `via` and explicit `count`. Submit only that request. `generate` defaults to two takes except when finalizing a draft. Start with one when testing a new setup. A preview gives no spending approval.
+- For sound, check `search_sfx` first. Preview a bespoke effect with `generate_sfx` and `preview: true`. Use `loop: true` for steady beds. For a score, preview `generate_music` with `fromCut: true` when picture timing exists. Both previews work without an ElevenLabs connection.
+
+1. **Boards:** stills for shots that need them (`op: "image"`). Order a second take when comparing directions. Settle the story, the cast's look, the framing and the light here.
 2. **Roughs:** clips (`op: "video"`, 1–2 takes) — **choose the directing mode per shot** rather than blindly passing `start: "board"` on everything (see [Choosing how to direct a clip](#choosing-how-to-direct-a-clip) below). Most action, character, and likeness-sensitive shots do better in **References mode** (`refs: ["board"]`, `includeCastRefs: true` — or `includeCastRefs: true` alone with a detailed shot prompt) or with a **3D camera blockout** (`camera: "blockout"`, `includeCastRefs: true`) than with a locked start frame. Judge the motion and the cut.
 3. **Finals:** once the cut holds, the shots that stay made again with the best model (`quality: "final"`, 1 take), carrying forward the directing mode that worked for each shot's rough — or for Seedance 2.5 roughs made on fal, Tein, Runway or Higgsfield, pass `fromDraft: "take"` (or the draft asset id) to finalize that exact 480p draft at 1080p without re-rolling (valid for 14 days on fal and 7 days on Tein, Runway and Higgsfield).
 

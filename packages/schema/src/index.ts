@@ -13,6 +13,7 @@ export * from "./fit.ts";
 export * from "./color.ts";
 export * from "./make.ts";
 export * from "./catalog.ts";
+export * from "./direction.ts";
 export * from "./transcript.ts";
 export * from "./restore.ts";
 export * from "./edit.ts";

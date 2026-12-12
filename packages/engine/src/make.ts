@@ -38,6 +38,7 @@ import {
   HTTPS_VIDEO_HOSTS,
   isCameraBlockout,
   isCameraSheet,
+  isVoiceAudioRef,
   lintPrompt,
   missingFromFrames,
   OWN_HARDWARE,
@@ -1845,7 +1846,7 @@ export const turnBudget = () => readSettings().make?.turnBudgetUsd ?? 5;
 type Plan = { ask: MakeAsk; req: FullRequest; fit: FitOk; shape: string; lint: PromptLint[] };
 
 /** Checks a request and picks its model (the one asked for, else Auto), without starting anything. */
-function plan(projectId: string, ask: MakeAsk): Plan {
+export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: PlannedTake } {
   const { req, choices } = makeChoices(projectId, ask);
   const where = ask.shot ? `Shot "${ask.shot}": ` : "";
   if (!req.prompt) throw new Error(`${where}say what to make: a prompt, or a shot whose description says it`);
@@ -1932,16 +1933,12 @@ function plan(projectId: string, ask: MakeAsk): Plan {
     }
   }
   const route = model.routes.find((r) => r.via === fit!.route && r.endpoints[shapeOf(full)] === fit!.endpoint)!;
-  const lint = lintPrompt({
-    model: fit!.model,
-    op: full.op,
-    prompt: full.sent,
-    seconds: fit!.seconds,
-    hasAttachedAudio: !!(full.audioRefs?.length || full.speech || full.videoRefs?.some((v) => v.kind === "cast-video" || (v.kind === "clip" && v.keepAudio !== false))),
-    editDepth: full.editDepth,
-    maxPromptChars: model.maxPromptChars,
-  });
-  return { ask, req: full, fit, shape: route.shape, lint };
+  const picked = { ask, req: full, fit, shape: route.shape };
+  const take = describeTake(project.cut.id, picked);
+  const lint = take.lint ?? [];
+  const error = lint.find((l) => l.severity === "error");
+  if (error) throw new Error(where + error.message);
+  return { ...picked, take, lint };
 }
 
 /**
@@ -1990,7 +1987,8 @@ export function estimate(
  * `spendable`, requests estimated to cost more than that in all are refused before anything is sent.
  */
 export function startMakeAll(projectId: string, asks: MakeAsk[], opts: { spendable?: number } = {}): { plans: (Plan & { jobs: MakeJob[] })[]; usd: number } {
-  const plans = asks.map((ask) => plan(projectId, ask));
+  // Validate the adapter's expanded prompt for every request before writing even the first job.
+  const plans = asks.map((ask) => previewTake(projectId, ask));
   const usd = Math.round(plans.reduce((sum, p) => sum + (p.fit.usd ?? 0), 0) * 1000) / 1000;
   assertSpendable(usd, opts);
   const cut = loadProject(projectId, asks[0]?.cut).project.cut.id;
@@ -2066,7 +2064,10 @@ export function startMakeAll(projectId: string, asks: MakeAsk[], opts: { spendab
  * the person can look it over before it's paid for; picking it starts the same request (startPlanned).
  */
 export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
-  const { req: r, fit, shape, lint } = plan(projectId, ask);
+  return previewTake(projectId, ask).take;
+}
+
+function describeTake(cut: string, { ask, req: r, fit, shape }: Omit<Plan, "lint">): PlannedTake {
   // The request is built for its service as it would be when sent, with each picture standing in for where it'd be
   // uploaded: the pictures found in it are the ones that go (a start frame and references don't go together on some),
   // and its words are the ones the service reads, with what's added about the pictures and the blockout.
@@ -2103,19 +2104,18 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
     muteAudio: r.draft ? undefined : hasTimelineAudioRef(r.audioRefs) || undefined,
   };
   let built: Record<string, unknown> | undefined;
-  try {
-    if (fit.route === "tein") built = teinInput(shape, fit.endpoint, stand);
-    else if (fit.route === "fal") built = falInput(shape, stand);
-    else if (fit.route === "runway") built = runwayInput(shape, fit.endpoint, { ...stand, refs: r.op === "video" && r.start && shape !== "kling_4" ? undefined : stand.refs }).body;
-    else if (fit.route === "higgsfield") built = higgsfieldInput(shape, fit.endpoint, { ...stand, refs: r.start && shape !== "kling-v4.0" ? undefined : stand.refs }).body;
-    else if (fit.route === "openrouter")
-      built =
-        r.op === "image"
-          ? openrouterImageInput(shape, fit.endpoint, stand)
-          : openrouterVideoInput(shape, fit.endpoint, { ...stand, refs: r.start ? undefined : stand.refs });
-  } catch {
-    // A shape built some other way: the request as asked for.
-  }
+  if (fit.route === "tein") {
+    // Like stepTein, append voice-only audio as video references after any regular ones.
+    const voices = stand.audioRefs?.filter((a) => a.role === "voice").map((a) => ({ ...a, role: "voice-video" as const }));
+    built = teinInput(shape, fit.endpoint, { ...stand, audioRefs: undefined, videoRefs: [...(stand.videoRefs ?? []), ...(voices ?? [])] });
+  } else if (fit.route === "fal") built = falInput(shape, stand);
+  else if (fit.route === "runway") built = runwayInput(shape, fit.endpoint, { ...stand, refs: r.op === "video" && r.start && shape !== "kling_4" ? undefined : stand.refs }).body;
+  else if (fit.route === "higgsfield") built = higgsfieldInput(shape, fit.endpoint, { ...stand, refs: r.start && shape !== "kling-v4.0" ? undefined : stand.refs }).body;
+  else if (fit.route === "openrouter")
+    built =
+      r.op === "image"
+        ? openrouterImageInput(shape, fit.endpoint, stand)
+        : openrouterVideoInput(shape, fit.endpoint, { ...stand, refs: r.start ? undefined : stand.refs });
   const sent = built && JSON.stringify(built);
   const refParts = r.packedRefs?.length
     ? r.packedRefs.map((p) =>
@@ -2144,9 +2144,10 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
   ];
   const told = built && [built.prompt, built.promptText, built.text].find((x): x is string => typeof x === "string");
   const free = PLAN_ROUTES.includes(fit.route) || fit.route === "comfy";
-  const finalTold = r.draft ? `Finalize 480p draft ${r.draft.asset} at 1080p: ${r.prompt}` : (told ?? r.sent ?? r.prompt);
+  // A pure lip-sync endpoint may only take video and audio. Don't show it receiving direction it ignores.
+  const finalTold = r.draft ? `Finalize 480p draft ${r.draft.asset} at 1080p: ${r.prompt}` : (told ?? (built && r.speech ? "" : r.sent));
   const fitModelObj = CATALOG.find((m) => m.id === fit.model);
-  const finalLint = lintPrompt({
+  const finalLint = r.draft ? [] : lintPrompt({
     model: fit.model,
     op: r.op,
     prompt: finalTold,
@@ -2155,10 +2156,30 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
     editDepth: r.editDepth,
     maxPromptChars: fitModelObj?.maxPromptChars,
   });
+  // A complete prompt may name slots by hand. Count the actual packed inputs, not the
+  // original assets (one composite is one picture, and a camera sheet goes first).
+  if (!r.draft && finalTold) {
+    const slots = {
+      image: (sheet ? 1 : 0) + refParts.filter((p) => !sent || sent.includes(JSON.stringify(p._tag))).length,
+      video: Number(!!stand.camera) + (stand.videoRefs?.length ?? 0) + (fit.route === "tein" ? (r.audioRefs?.filter(isVoiceAudioRef).length ?? 0) : 0),
+      audio: fit.route === "tein" ? 0 : stand.audioRefs?.length ?? 0,
+    };
+    const missing = new Set<string>();
+    for (const match of r.prompt.matchAll(/(?:@|\b)(Image|Video|Audio) *(\d+)\b/gi)) {
+      if (!match[0].startsWith("@") && !r.rawPrompt) continue;
+      const kind = match[1]!.toLowerCase() as keyof typeof slots;
+      if (+match[2]! < 1 || +match[2]! > slots[kind]) missing.add(match[0]);
+    }
+    if (missing.size) finalLint.push({
+      id: "missing-reference", severity: "warn",
+      message: `No reference slot for ${[...missing].slice(0, 8).join(", ")}. Check the packed order before generating.`,
+      detail: `Packed ${slots.image} picture, ${slots.video} video and ${slots.audio} audio references. Locked frames are separate.`,
+    });
+  }
   return {
     ask: ask as Record<string, unknown>,
     op: r.op,
-    cut: loadProject(projectId, ask.cut).project.cut.id,
+    cut,
     ...(ask.shot ? { shot: ask.shot } : {}),
     ...(ask.sheet ? { sheet: ask.sheet } : {}),
     model: fit.model,
@@ -2177,7 +2198,7 @@ export function planTake(projectId: string, ask: MakeAsk): PlannedTake {
     ...(r.videoRefs?.length ? { videoRefs: r.videoRefs } : {}),
     ...(r.extend ? { extend: r.extend } : {}),
     ...(r.draft ? { fromDraft: r.draft.asset } : {}),
-    ...(finalLint.length ? { lint: finalLint } : lint.length ? { lint } : {}),
+    ...(finalLint.length ? { lint: finalLint } : {}),
     told: finalTold,
   };
 }
@@ -3075,7 +3096,7 @@ async function teinVoiceVideoArgs(
   mkdirSync(work, { recursive: true });
   const out: FalVideoRef[] = [];
   for (const [i, ar] of list.entries()) {
-    if (ar.kind !== "voice" && !(ar.kind === "asset" && ar.role === "voice")) continue;
+    if (!isVoiceAudioRef(ar)) continue;
     const a = project.assets.find((x) => x.id === ar.asset);
     if (!a) throw new FalError(`The audio reference "${ar.asset}" isn't in the project any more`, true);
     const clean = cleanPath(dir, a);

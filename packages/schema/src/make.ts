@@ -77,7 +77,7 @@ export type ModelRoute = {
    * In US dollars, from the service's own page. Estimates, not quotes. `finalPerSecond`: for a model that makes both,
    * a final's price, when finals are made larger than roughs (Wan 3.0's roughs at 480p, its finals at 1080p).
    * `minimum`: the least one take costs, for a service that bills a short take as a longer one.
-   * `camera`: for a take that follows a clip's camera, where the service has its own rate for that and bills the
+   * `camera`: for a take with a reference video, where the service has its own rate for that and bills the
    * clip's seconds as well as the take's; `least` is the fewest seconds it bills, as a share of the take's on top of
    * them, rounded up to a whole second (Tein: two thirds, so a 10-second take bills 17 at least). `takeOnly`: the
    * service has its own rate for such a take but bills only the take's seconds at it, not the clip's (Higgsfield).
@@ -287,6 +287,10 @@ export type Fit = FitOk | { ok: false; model: string; label: string; why: Why };
  * from the one to the other.
  */
 export const HANDLE = 0.5;
+
+/** A character sample or an explicit voice track can supply timbre through a voice-only video adapter. */
+export const isVoiceAudioRef = (a: AudioRef): a is Extract<AudioRef, { kind: "voice" }> | (Extract<AudioRef, { kind: "asset" }> & { role: "voice" }) =>
+  a.kind === "voice" || (a.kind === "asset" && a.role === "voice");
 
 /** Whether an audio reference is locked to the cut's own timeline (music or voiced lines). */
 export const isTimelineAudioRef = (a: AudioRef): boolean => a.kind === "music" || a.kind === "speech";
@@ -554,6 +558,28 @@ function aspectFor(model: CatalogModel, wanted: string | undefined): { aspect?: 
 }
 
 /**
+ * Total duration of the reference videos the adapter sends. Each route's existing video rate and minimum
+ * apply to the combined estimate. The engine resolves full-asset references to source ranges before fitting.
+ */
+export function referenceVideoSeconds(route: ModelRoute, req: Pick<MakeRequest, "camera" | "videoRefs" | "audioRefs" | "draft">): number | undefined {
+  if (req.draft) return req.draft.cameraSeconds;
+  const cam = req.camera;
+  let duration = cam && !isCameraSheet(cam) && cam.to > cam.from ? cam.to - cam.from : 0;
+  if (Array.isArray(req.videoRefs)) {
+    for (const ref of req.videoRefs) {
+      if (ref?.to !== undefined && ref.to > (ref.from ?? 0)) duration += ref.to - (ref.from ?? 0);
+    }
+  }
+  // Tein receives each voice as a separate whole-second reference clip (wrapAudioAsBlackVideo).
+  if (route.voiceVideoFallback && Array.isArray(req.audioRefs)) {
+    for (const a of req.audioRefs) {
+      if (a && isVoiceAudioRef(a) && a.to > a.from) duration += Math.min(15, Math.max(2, Math.ceil(a.to - a.from - 1e-3)));
+    }
+  }
+  return duration > 0 ? Math.round(duration * 1000) / 1000 : undefined;
+}
+
+/**
  * What a request would cost on a route: per image, or per second of video (a final's own rate when it has one), at
  * least the route's least a take costs, times the takes. When `finalizing` is true and the route discounts draft
  * finalization (Tein's 3%), that discount is applied.
@@ -757,7 +783,7 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   if (!there.length) return no({ kind: "fit", reason: `Nowhere runs ${model.label} with ${given[shape]}` });
   // A route can take less than the model does elsewhere (no end frame on your own card, tighter or no audio references).
   const audioOn = (r: ModelRoute): AudioTake | false | undefined => (r.takes?.audio !== undefined ? r.takes.audio : model.takes.audio);
-  const voiceOnlyAudio = !!audioRefs?.length && audioRefs.every((a) => a.kind === "voice");
+  const voiceOnlyAudio = !!audioRefs?.length && audioRefs.every(isVoiceAudioRef);
   const maxVids = model.takes.maxVideos ?? (model.takes.camera ? 1 : 0);
   const takesAudioHere = (r: ModelRoute) => {
     if (!audioRefs) return true;
@@ -813,7 +839,7 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   const rank = (via: string) => (OWN_HARDWARE.includes(via) ? 0 : preferred && via === preferred ? 1 : 2);
   const ready = routes
     .filter(({ r }) => state(r).state === "ready" && !unusable(r) && !stagingBlock(r))
-    .map(({ r, seconds }) => ({ r, seconds, usd: costOn(r, req.op, seconds, count, req.quality, followed), balance: (state(r) as { balanceUsd?: number }).balanceUsd }))
+    .map(({ r, seconds }) => ({ r, seconds, usd: costOn(r, req.op, seconds, count, req.quality, referenceVideoSeconds(r, req)), balance: (state(r) as { balanceUsd?: number }).balanceUsd }))
     .sort((a, b) => rank(a.r.via) - rank(b.r.via) || (a.usd ?? Infinity) - (b.usd ?? Infinity));
   const affordable = ready.filter((x) => x.balance === undefined || x.usd === undefined || x.usd <= x.balance);
   if (affordable.length) {
@@ -2240,7 +2266,7 @@ export function draftOf(asset: Asset | undefined, catalog: readonly CatalogModel
   const prov = asset?.provenance;
   const draftRef = prov?.draft;
   if (!asset || asset.kind !== "video" || !prov || !draftRef?.id) return undefined;
-  const params = (prov.params ?? {}) as { model?: string; seconds?: number; camera?: Camera; quality?: Quality };
+  const params = (prov.params ?? {}) as { model?: string; seconds?: number; camera?: Camera; quality?: Quality; videoRefs?: VideoRef[]; audioRefs?: AudioRef[] };
   const routeId = prov.provider;
   const model =
     (typeof params.model === "string" ? catalog.find((m) => m.id === params.model) : undefined) ??
@@ -2273,8 +2299,7 @@ export function draftOf(asset: Asset | undefined, catalog: readonly CatalogModel
     }
   }
   const seconds = typeof params.seconds === "number" && params.seconds > 0 ? params.seconds : asset.duration !== undefined ? Math.max(1, Math.round(asset.duration)) : undefined;
-  const cam = params.camera;
-  const cameraSeconds = cam && !isCameraSheet(cam) && cam.to > cam.from ? Math.round((cam.to - cam.from) * 1000) / 1000 : undefined;
+  const cameraSeconds = referenceVideoSeconds(route, { camera: params.camera, videoRefs: params.videoRefs, audioRefs: params.audioRefs });
   return {
     ok: true,
     draftId: draftRef.id,

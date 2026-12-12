@@ -54,6 +54,8 @@ export function yourTurn(id: string, ask?: HandOff, cut?: string) {
   const prev = currentTurn(id);
   const before = prev?.who === "agent" ? prev.before : undefined;
   const was = before ? readSnapshot(id, before) : undefined;
+  // Automatic handback has no explicit cut. Keep the session tied to the cut it was working on.
+  const turnCut = cut ?? prev?.cut;
   updateFile(id, (d) => {
     const changes = was ? describeChanges(was, d) : undefined;
     const session = prev?.session;
@@ -61,7 +63,7 @@ export function yourTurn(id: string, ask?: HandOff, cut?: string) {
       who: "you",
       since: new Date().toISOString(),
       ...(ask ? { ask } : {}),
-      ...(cut ? { cut } : {}),
+      ...(turnCut ? { cut: turnCut } : {}),
       ...(before ? { before } : {}),
       ...(changes?.length ? { changes } : {}),
       ...(session ? { session } : {}),

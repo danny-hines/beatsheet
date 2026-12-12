@@ -44,6 +44,7 @@ import {
   lineVoice,
   whoSpeaks,
   MAKE_OPS,
+  modelDirection,
   providersOf,
   SFX_CATALOG,
   SFX_CATEGORIES,
@@ -61,6 +62,7 @@ import {
   type CastPackStrategy,
   type Commercial,
   type Fit,
+  type MakeRequest,
   type PlannedTake,
   type Project,
   type SubjectTrack,
@@ -72,13 +74,15 @@ import { PLAN_ROUTES } from "./plans.ts";
 import { presenceFromEnv, removePresence, writePresence, type Presence } from "./agents.ts";
 import { addAsset, addSong, importMedia } from "./ingest.ts";
 import { KIT_PROPS } from "@beatsheet/video/catalog";
-import { generateMusic } from "./generate.ts";
+import { searchMoments } from "./moments.ts";
+import { planGeneration } from "./preflight.ts";
+import { generateMusic, planMusic } from "./generate.ts";
 import { absentFrom, cancelJobs, connectedStates, describeJob, driveJobs, estimate, isOpen, listJobs, makeChoices, planTake, preferredProvider, retryJobs, spentThisTurn, startMakeAll, turnBudget, type AudioRefAsk, type MakeAsk, type SheetKind } from "./make.ts";
 import { compareFrames, reviewCut, storyboardSheet } from "./review.ts";
 import { addFont } from "./fonts.ts";
 import { footagePalette, previewLooks } from "./looks.ts";
 import { importSceneFile, listScenes, writeScene } from "./scenes.ts";
-import { generateSfx, importSfx, listSoundFolders, searchSfx } from "./sounds.ts";
+import { generateSfx, planSfx, importSfx, listSoundFolders, searchSfx } from "./sounds.ts";
 import { narrate } from "./narrate.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject } from "./subjects.ts";
 import { designVoicePreviews, listVoices, saveDesignedVoice, voiceName } from "./voices.ts";
@@ -111,6 +115,8 @@ The look (/look): the colours, fonts, grain and grade that titles, captions, sce
 Designed scenes: a shot doesn't have to be footage. Coded shots draw anything: kinetic type, a stat that counts up, cards, a before/after split, a phone showing the site, labelled callouts on a picture, a 3D model exploding into its parts. Design them for this project: first a design system from its look (a motif from the product, or from what's in the footage: a postcard, a horizon line, a film strip; a motion character), then the moments that carry the video (the hook, the reveal, the end card) as React components written for it with write_scene, from its real parts, numbers and screens (the motion skill has the API, the process and a checklist). Ready-made kit scenes need no code ({"kind":"coded","component":"kit:Title","props":{...}}; list_kit shows them) and suit quick utility shots; a video made mostly of them looks like every other. With narration, turn on /captions; put sound effects on moments with /sfx cues (built-in sounds by name, or generate_sfx). Before handing a cut back, run review_cut, fix what it finds, and critique its design pass.
 
 Pages behind a login (a Google Photos album, a dashboard, a private doc): the person's Chrome is signed in, so use it when you can reach it: the claude-in-chrome tools (Claude Code), your own browser tool's chrome backend (Codex), or the chrome-devtools tools (attached to their running Chrome; if they can't connect, ask the person to turn on remote debugging once at chrome://inspect/#remote-debugging and allow the connection Chrome asks about). The person is asked before you act on each site. To bring media in from there, download it in Chrome (it lands in ~/Downloads; Google Photos zips a multi-photo download) and pass the files or zip to import_media, which skips what the project already has: compare with list_assets first rather than downloading everything. Without those tools, your own browsers aren't signed in to anything: hand_off with kind "provide" and need "chrome", saying what you'll do there; the card gives the person a button that lets you use their Chrome (or they can download the files and tell you where they are). Never read a browser's saved logins or cookies.
+
+Before spending, search_moments for usable footage or audio and inspect promising ranges with clip_preview. For a montage, try first_cut with preview true. For a still or clip, use list_models to shortlist and plan_generation for the specific shot, model and provider. Read its direction, then adjust the prompt, reference roles and duration and preview again. Compare one take per model with count 1. Generate only the selected request. For music and sound effects, use preview true on generate_music and generate_sfx to inspect the prompt first.
 
 Making media: generate_music makes a song (with the person's ElevenLabs key) and sets it as a cut's music. generate makes pictures and video (with the person's connected services or ComfyUI): give it a placeholder or generated shot (or several, with shots) and it makes takes for them, with each shot's length, the cut's shape and the shot's description filling in whatever you don't say. Make stills first (op "image") to settle framing, look and cast cheaply as boards, then choose per shot how to direct its video rather than defaulting every shot to a locked start frame:
 - References + @cast sheets (op "video", refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed shot prompt and no board): best default for most action, character and likeness-sensitive shots. Stills usually capture the middle of the action (making a locked start frame open awkwardly), and start-frame-only clips get no character sheets so faces drift easily. References mode passes the board as a visual/scene reference alongside every @mentioned character's face and outfit sheets without locking frame 1 (works on MAGI-2, Wan 3.0, Seedance 2.5, Kling 4.0, MiniMax H3, HappyHorse 1.1).
@@ -219,6 +225,24 @@ server.registerTool(
     }
     return text(rows.length ? rows.join("\n") : "Nothing matches.");
   },
+);
+
+server.registerTool(
+  "search_moments",
+  {
+    description: "Find usable moments before making new media. Ranks logged moments, transcript spans, subjects, sounds and asset metadata across the project. Returns matching evidence and source seconds for clip_preview. Inspect the range before cutting. No media analysis or service calls.",
+    inputSchema: {
+      project: projectArg,
+      cut: cutArg,
+      query: z.string().max(256).optional().describe("Words to find together, e.g. cliff jump or a speaker and phrase. Omit to rank highlights."),
+      ids: z.array(z.string()).optional(),
+      kind: z.enum(["video", "image", "audio"]).optional(),
+      seconds: z.number().positive().max(60).optional().describe("Require this much source material around the hit. Default up to 3s."),
+      filter: z.enum(["all", "used", "unused"]).optional().describe("Whether the asset appears in this cut"),
+      limit: z.number().int().min(1).max(30).optional(),
+    },
+  },
+  async ({ project: id, ...opts }) => text(JSON.stringify(searchMoments(id, opts))),
 );
 
 server.registerTool(
@@ -343,7 +367,7 @@ server.registerTool(
 server.registerTool(
   "first_cut",
   {
-    description: "Deterministic first cut on the beat: picks the stretch of the song around its first drop, cuts faster where the music is louder, and fills the cuts with footage in the order it was shot (skipping rejects, landing logged moments early in their shots). Replaces the shots on the picture and text tracks. Improve on it afterwards with edit_project.",
+    description: "Build a beat-synced first cut using the song's energy, ratings and logged moments. Preview the choices before replacing the cut. An explicit include list sets the order.",
     inputSchema: {
       project: projectArg,
       cut: cutArg,
@@ -351,13 +375,30 @@ server.registerTool(
       music: z.string().optional().describe("Song (music asset id); default the cut's own, else the project's first"),
       startSection: z.string().optional().describe("Music section id to start in"),
       include: z.array(z.string()).optional().describe("Asset ids to use, in this order"),
-      beatsPerCut: z.object({ low: z.number().optional(), mid: z.number().optional(), high: z.number().optional() }).optional(),
+      strategy: z.enum(["auto", "chronological", "highlights"]).optional().describe("Auto uses highlights with logged material. Chronological follows capture order."),
+      preview: z.boolean().optional().describe("Return the proposed shots and reasoning without saving"),
+      beatsPerCut: z.object({ low: z.number().int().positive().optional(), mid: z.number().int().positive().optional(), high: z.number().int().positive().optional() }).optional(),
       title: z.union([z.string(), z.literal(false)]).optional().describe("Title card text, or false for none"),
     },
   },
-  async ({ project: id, cut, ...opts }) => {
+  async ({ project: id, cut, preview, ...opts }) => {
     const { project, version } = loadProject(id, cut);
     const { project: next, summary } = autoAssemble(project, opts);
+    if (preview) {
+      const { shots, diagnostics } = resolveTimeline(next);
+      const byId = new Map(next.shots.map((s) => [s.id, s]));
+      return text(JSON.stringify({
+        preview, summary, diagnostics,
+        shots: shots.map(({ id, start, end, sourceIn }) => {
+          const shot = byId.get(id)!;
+          const c = shot.content;
+          return {
+            id, start, end, sourceIn, at: shot.start, intent: shot.intent, content: shotContentSummary(shot, next),
+            ...(c.kind === "clip" ? { asset: c.asset, sync: c.sync, speed: c.speed, reframe: c.reframe } : {}),
+          };
+        }),
+      }));
+    }
     saveProject(id, next, version);
     return text(`${summary.join("\n")}\n\n${overview(id, project.cut.id)}`);
   },
@@ -539,10 +580,15 @@ server.registerTool(
   {
     description:
       "Make a bespoke sound effect from a description with the person's ElevenLabs key (\"crowd cheering in a small office\", \"3D printer nozzle whirring\"), added as an asset for /sfx cues. Check `search_sfx` first — the 327 built-in CC0 studio sounds & ambient beds plus the person's local SFX folders are instant and free.",
-    inputSchema: { project: projectArg, prompt: z.string(), seconds: z.number().min(0.5).max(30).optional(), label: z.string().optional() },
+    inputSchema: {
+      project: projectArg, prompt: z.string(), seconds: z.number().min(0.5).max(30).optional(), label: z.string().optional(),
+      loop: z.boolean().optional().describe("Request a seamless loop for a continuous bed"),
+      preview: z.boolean().optional().describe("Inspect the request and sound design guidance without spending or saving"),
+    },
   },
-  async ({ project: id, prompt, seconds, label }) => {
-    const a = await generateSfx(id, { prompt, seconds, label });
+  async ({ project: id, preview, ...req }) => {
+    if (preview) return text(JSON.stringify({ preview, ...planSfx(req) }));
+    const a = await generateSfx(id, req);
     return text(`Made ${a.id} (${a.duration?.toFixed(1)}s). Use it as {"id":"…","sound":"${a.id}","at":{…}} in /sfx.`);
   },
 );
@@ -860,10 +906,13 @@ server.registerTool(
       fromCut: z.boolean().optional().describe("Inspect the cut's resolved shot timestamps, intents and pacing to enrich the prompt with timecoded visual turns & target duration"),
       label: z.string().optional().describe("A name for it"),
       use: z.boolean().optional().describe("Make it the cut's music (default true)"),
+      preview: z.boolean().optional().describe("Inspect the scoring brief, duration and direction without spending or saving"),
     },
   },
-  async ({ project: id, cut, prompt, seconds, instrumental, fromCut, label, use }) => {
-    const a = await generateMusic(id, { prompt, seconds, instrumental, fromCut, label, cut, use });
+  async ({ project: id, preview, ...req }) => {
+    if (preview) return text(JSON.stringify({ preview, ...planMusic(id, req) }));
+    const { cut, use } = req;
+    const a = await generateMusic(id, req);
     return text(
       `Made "${a.label}" (${a.id}): ${a.duration ? formatTime(a.duration) : "?"}, ${a.grid?.bpm} BPM, sections ${a.sections?.map((s) => `${s.label} (${s.id}) at ${formatTime(s.start)}`).join(", ")}.${
         use === false
@@ -1171,11 +1220,13 @@ const minutes =(s?: number) => (s === undefined ? "" : s < 90 ? `about ${Math.ro
 const costAt = (x: { route: string; usd?: number }) => (PLAN_ROUTES.includes(x.route) ? "no charge, from the plan's allowance" : x.route === "comfy" ? "no charge, on the person's own graphics card" : usd(x.usd));
 /** When what a route makes isn't free to use commercially: "Not for commercial use: …". */
 const commercialLine = (c: Commercial | undefined) => (c ? ` ${commercialWords(c).replace(/^./, (x) => x.toUpperCase())}: ${c.why}.` : "");
-const fitLine = (f: Fit) => {
-  const note = CATALOG.find((m) => m.id === f.model)?.note;
+const fitLine = (f: Fit, req?: MakeRequest) => {
+  const model = CATALOG.find((m) => m.id === f.model);
+  const note = model?.note;
   if (!f.ok) return `- ${f.label} (${f.model}): ${f.why.reason}`;
   const also = f.also?.length ? ` Also on ${f.also.map((x) => `${x.where} (via "${x.route}", ${costAt(x)}${x.commercial ? `, ${commercialWords(x.commercial)}` : ""}${x.note ? `; ${x.note}` : ""})`).join(" and ")}.` : "";
-  return `- ${f.label} (${f.model}) on ${f.where} (via "${f.route}"): ${[f.seconds && `${f.seconds}s`, f.aspect, costAt(f), minutes(f.wait)].filter(Boolean).join(", ")}.${commercialLine(f.commercial)}${f.note ? ` ${f.note}` : ""}${also} ${note ?? ""}`.trimEnd();
+  const direction = req && model && modelDirection(model, model.routes.find((r) => r.via === f.route), req, f)[0];
+  return `- ${f.label} (${f.model}) on ${f.where} (via "${f.route}"): ${[f.seconds && `${f.seconds}s`, f.aspect, costAt(f), minutes(f.wait)].filter(Boolean).join(", ")}.${commercialLine(f.commercial)}${f.note ? ` ${f.note}` : ""}${also} ${note ?? ""}${direction ? ` ${direction}` : ""}`.trimEnd();
 };
 
 server.registerTool(
@@ -1223,7 +1274,7 @@ server.registerTool(
     const out = [
       `For ${req.op === "image" ? "a still" : `a ${req.quality ?? "rough"} clip`}${req.seconds ? ` to fill ${req.seconds}s` : ""}, ${how}${req.drive ? `, following ${req.drive.asset} from ${req.drive.from}s to ${req.drive.to}s` : ""}${req.camera ? `, keeping the camera of ${"blockout" in req.camera ? `shot ${req.camera.shot}'s blockout` : "cut" in req.camera ? `the blockout in cut ${req.camera.cut}` : req.camera.asset} from ${req.camera.from}s to ${req.camera.to}s` : ""}${req.speech ? `, saying ${"lines" in req.speech ? `line${req.speech.lines.length === 1 ? "" : "s"} ${req.speech.lines.join(", ")}` : `${req.speech.asset} from ${req.speech.from}s to ${req.speech.to}s`}` : ""}${audioSummary}${req.count && req.count > 1 ? `, ${req.count} takes` : ""}${req.cast.length ? `, with @${req.cast.join(", @")}` : ""}: ${choices.auto ? `Auto would use ${choices.auto.label} on ${choices.auto.where}.` : "nothing can make this now."}`,
     ];
-    out.push(...absent);
+    out.push(...absent, `Estimates use ${args.count ?? 1} take(s). Use plan_generation to inspect the prompt, references and total before generate (default 2, or 1 for draft finalization).`);
     const states = connectedStates();
     const pref = preferredProvider(req.op, states);
     const kind = req.op === "image" ? "stills" : "video";
@@ -1237,11 +1288,33 @@ server.registerTool(
     } else {
       out.push(`No service is connected for ${kind} yet.`);
     }
-    if (choices.ready.length) out.push("Ready:", ...choices.ready.map(fitLine));
-    if (choices.setup.length) out.push("Needs something from the person (a key in Settings → Media services, or ComfyUI in Settings → Making):", ...choices.setup.map(fitLine));
-    if (choices.unfit.length) out.push("Can't make this:", ...choices.unfit.map(fitLine));
+    if (choices.ready.length) out.push("Ready:", ...choices.ready.map((f) => fitLine(f, req)));
+    if (choices.setup.length) out.push("Needs something from the person (a key in Settings → Media services, or ComfyUI in Settings → Making):", ...choices.setup.map((f) => fitLine(f, req)));
+    if (choices.unfit.length) out.push("Can't make this:", ...choices.unfit.map((f) => fitLine(f, req)));
     return text(out.join("\n"));
   },
+);
+
+const generationArgs = {
+  ...makeArgs,
+  count: z.number().int().min(1).max(4).optional().describe("How many takes (default 2; 1 is usual for a sheet or a final, and default 1 when finalizing a draft)"),
+  model: z.string().optional().describe("A model id from list_models; default Auto, the first ready one of the quality asked for"),
+  models: z
+    .array(z.string())
+    .optional()
+    .describe("Several model ids from list_models instead of model: the same request made with each, count takes apiece, to compare (a cast member's sheets from two or three still models) and keep the best"),
+  via: z.string().optional().describe('Where to make it, when list_models says a model runs in more than one ready place (e.g. "fal", "openrouter", "tein", "runway", "higgsfield", "openai", "chatgpt", "comfy"). Default: your own hardware when it can make it, else the person\'s preferred service if set, else the cheapest or free ready route'),
+  anyway: z.boolean().optional().describe("Make a clip that was held because a character it's about isn't in its frames: you've looked and they are there (an edit that didn't name them), or they aren't meant to be seen"),
+};
+const generationAsks = (args: MakeToolArgs) => asksFor({ ...args, count: args.count ?? (args.fromDraft ? 1 : 2) });
+
+server.registerTool(
+  "plan_generation",
+  {
+    description: "Preview generate without starting jobs, uploading or spending. Same inputs and take counts. See shot context, model-specific direction, actual prompt and picture roles, timing, cost, missing cast and budget checks. Compare models with models and count 1, then generate just the winner. A named model gives guidance even if disconnected.",
+    inputSchema: generationArgs,
+  },
+  async ({ project: id, anyway, ...args }) => text(JSON.stringify(planGeneration(id, generationAsks(args), anyway))),
 );
 
 server.registerTool(
@@ -1249,20 +1322,10 @@ server.registerTool(
   {
     description:
       'Make pictures or video with the person\'s services: takes for a shot (or several shots at once), or a reference sheet for a cast member. A placeholder shot becomes a generated shot as its first take lands; the first take is the one it shows, then the first clip over a still, then the first final over a rough. Usually: make boards first (op image, cents each) to settle look and staging, then judge per video shot between (1) References mode (refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed start-to-finish prompt) for most action, character and likeness-sensitive shots so mid-action stills aren\'t locked as frame 1 and character sheets travel with the clip; (2) 3D camera blockout + references (camera: "blockout", includeCastRefs: true, optionally refs: ["board"]) when exact camera moves or staging matter; or (3) locked start (+ optional end) for continuations from still_from_clip, calm/establishing/lettered shots, exact A->B transitions, motion copy (drive), or lip sync (speech) — and Kling 4.0 can combine start (+ end) with includeCastRefs: true. Seedance 2.5 roughs on fal, Tein, Runway and Higgsfield run in draft mode and save a provider draft id: pass fromDraft: "take" (or a draft asset id) to finalize that exact 480p take at 1080p without re-rolling. Also supports multimodal reference audio (audioRefs: music beat, voiced lines, character voice timbre, or an audio clip) on MAGI-2, Seedance 2.5, Wan 3.0, and MiniMax H3 on Runway. Makes 2 takes unless you say otherwise (1 when finalizing a draft). Returns at once; stills land in seconds and clips in a few minutes, and jobs says where they are. Spends the person\'s money: refused past what a turn may spend without asking, and a pass over many shots starts all or nothing.',
-    inputSchema: {
-      ...makeArgs,
-      count: z.number().int().min(1).max(4).optional().describe("How many takes (default 2; 1 is usual for a sheet or a final, and default 1 when finalizing a draft)"),
-      model: z.string().optional().describe("A model id from list_models; default Auto, the first ready one of the quality asked for"),
-      models: z
-        .array(z.string())
-        .optional()
-        .describe("Several model ids from list_models instead of model: the same request made with each, count takes apiece, to compare (a cast member's sheets from two or three still models) and keep the best"),
-      via: z.string().optional().describe('Where to make it, when list_models says a model runs in more than one ready place (e.g. "fal", "openrouter", "tein", "runway", "higgsfield", "openai", "chatgpt", "comfy"). Default: your own hardware when it can make it, else the person\'s preferred service if set, else the cheapest or free ready route'),
-      anyway: z.boolean().optional().describe("Make a clip that was held because a character it's about isn't in its frames: you've looked and they are there (an edit that didn't name them), or they aren't meant to be seen"),
-    },
+    inputSchema: generationArgs,
   },
   async ({ project: id, anyway, ...args }) => {
-    const asks = asksFor({ ...args, count: args.count ?? (args.fromDraft ? 1 : 2) });
+    const asks = generationAsks(args);
     const held = anyway ? [] : absentLines(absentFrom(id, asks));
     if (held.length)
       return text([
@@ -2238,7 +2301,7 @@ server.registerTool(
         [
           `Relighting ${asset} (${formatTime(p.from)}–${formatTime(p.to)}, ${p.seconds}s)${p.preset ? ` with preset "${p.preset.label}"` : ""}:`,
           best ? `Auto: ${best.label} on ${best.where} (${costAt(best)}, ${minutes(best.wait)}).` : "No connected model can run reference-video relighting right now (connect Tein, fal, Runway, Higgsfield or OpenRouter).",
-          ...p.choices.ready.slice(0, 4).map(fitLine),
+          ...p.choices.ready.slice(0, 4).map((f) => fitLine(f)),
         ].join("\n"),
       );
     }
@@ -2290,7 +2353,7 @@ server.registerTool(
         [
           `Restyling ${asset} (${formatTime(p.from)}–${formatTime(p.to)}, ${p.seconds}s × ${p.count}):`,
           best ? `Auto: ${best.label} on ${best.where} (${costAt(best)}, ${minutes(best.wait)}).` : "No connected model can run reference-video restyling right now (connect Tein, fal, Runway, Higgsfield or OpenRouter).",
-          ...p.choices.ready.slice(0, 4).map(fitLine),
+          ...p.choices.ready.slice(0, 4).map((f) => fitLine(f)),
         ].join("\n"),
       );
     }
@@ -2387,7 +2450,7 @@ server.registerTool(
         [
           `Re-angling ${p.sourceLabel} (${formatTime(p.from)}–${formatTime(p.to)} → ${p.seconds}s padded):`,
           best ? `Auto: ${best.label} on ${best.where} (${costAt(best)}, ${minutes(best.wait)}).` : "No connected model supports reference-video re-angling right now (connect Tein, fal, Runway, Higgsfield or OpenRouter).",
-          ...p.choices.ready.slice(0, 4).map(fitLine),
+          ...p.choices.ready.slice(0, 4).map((f) => fitLine(f)),
         ].join("\n"),
       );
     }
@@ -2711,7 +2774,7 @@ server.registerTool(
           `Swapping ${asset} (${formatTime(p.from)}–${formatTime(p.to)}, ${p.mode} mode) to @${p.member.id} (${p.pics.length} ref picture${p.pics.length === 1 ? "" : "s"}):`,
           p.visionReady ? "Local vision prep (MediaPipe + OpenCV): ready." : "Local vision prep not installed yet — install in Settings → Restoring before running.",
           best ? `Auto: ${best.label} on ${best.where} (${costAt(best)}, ${minutes(best.wait)}).` : "No connected model can run this swap right now (real people require Tein).",
-          ...p.choices.ready.slice(0, 4).map(fitLine),
+          ...p.choices.ready.slice(0, 4).map((f) => fitLine(f)),
         ].join("\n"),
       );
     }
@@ -2778,7 +2841,7 @@ server.registerTool(
           `Transferring facial performance from ${p.driver.id} (${formatTime(p.from)}–${formatTime(p.to)}) onto ${p.targetLabel}:`,
           p.visionReady ? "Local MediaPipe face tracker: ready." : "Local MediaPipe vision prep not installed yet — install in Settings → Restoring before running.",
           best ? `Auto: ${best.label} on ${best.where} (${costAt(best)}, ${minutes(best.wait)}).` : "No connected model can run reference-video performance transfer right now.",
-          ...p.choices.ready.slice(0, 4).map(fitLine),
+          ...p.choices.ready.slice(0, 4).map((f) => fitLine(f)),
         ].join("\n"),
       );
     }
@@ -3056,7 +3119,7 @@ server.registerTool(
         let make: PlannedTake | undefined;
         if (asked) {
           const { anyway, ...args } = asked;
-          const ask = asksFor({ ...args, count: args.count ?? (args.fromDraft ? 1 : 2) })[0]!;
+          const ask = generationAsks(args)[0]!;
           try {
             const held = anyway ? [] : absentLines(absentFrom(id, [ask]));
             if (held.length) unplanned.push(`"${o.label}": ${held.join(" ")} ${ABSENT_WHY} If you've looked and they're there, add anyway: true to its make.`);

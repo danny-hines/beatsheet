@@ -2087,6 +2087,17 @@ describe("Seedance 2.5 draft-to-final completion", () => {
       cameraSeconds: 5,
     });
 
+    // Finalizing must price the same video inputs as the rough, including wrapped voice clips.
+    const mixed = draftAsset({ id: "mixed" }, {
+      provider: "tein", model: "seedance-2-5", draft: { id: "mixed-1" },
+      params: {
+        model: "seedance-2.5", quality: "rough", seconds: 5, camera: { asset: "blk", from: 1, to: 6 },
+        videoRefs: [{ kind: "clip", asset: "rig", from: 1, to: 4 }],
+        audioRefs: [{ kind: "asset", role: "voice", asset: "a", from: 0, to: 2.4 }],
+      },
+    });
+    expect(draftOf(mixed, CATALOG, now)).toMatchObject({ ok: true, cameraSeconds: 11 });
+
     // Expired draft reports expired: true and is excluded by finalizableDraft.
     const expired = draftAsset({}, { draft: { id: "fal_old", expiresAt: "2026-11-20T00:00:00Z" } });
     expect(draftOf(expired, CATALOG, now)).toEqual({

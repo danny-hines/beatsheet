@@ -86,11 +86,13 @@ export class AgentStudio extends EventEmitter {
   /** A version an update didn't reach (the CLI's own channel is behind npm's): not offered again. */
   private unreached = new Map<AgentId, string>();
 
-  constructor(
-    private makeAdapter: (id: AgentId) => AgentAdapter = make,
-    private maxIdle = DEFAULT_MAX_IDLE,
-  ) {
+  private readonly makeAdapter: (id: AgentId) => AgentAdapter;
+  private readonly maxIdle: number;
+
+  constructor(makeAdapter: (id: AgentId) => AgentAdapter = make, maxIdle = DEFAULT_MAX_IDLE) {
     super();
+    this.makeAdapter = makeAdapter;
+    this.maxIdle = maxIdle;
   }
 
   /** View of the most recently active session (or off), for callers that don't name a project. */
