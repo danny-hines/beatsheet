@@ -2,18 +2,41 @@
 
 Deploy once per editor. A Worker serves the player, a private R2 bucket holds the current MP4 for each link, and D1 stores revisions and feedback. The site works while the editor’s computer is off. It runs in **your** Cloudflare account. Check [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [R2](https://developers.cloudflare.com/r2/pricing/) and [D1](https://developers.cloudflare.com/d1/platform/pricing/) usage there. Larger exports and more viewers can incur charges.
 
-## Set up from Beatsheet
+## Set up your review site
 
-1. Sign in to Cloudflare and [enable R2](https://developers.cloudflare.com/r2/get-started/) in the account you want to use. The deploy button also requires a GitHub or GitLab account.
-2. In **Settings → Publishing**, choose **Generate key**. Copy it and keep the form open. Store a backup in your password manager. Anyone with this site key can publish, read feedback and delete reviews. Never paste your Cloudflare account token.
-3. Choose [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/danny-hines/beatsheet/tree/main/hosting/cloudflare). Cloudflare copies this template into your Git account. Give the Worker a unique name. Use a new D1 database for `DB` and a new **private** R2 bucket for `VIDEO`. Paste the generated key into the `PUBLISH_KEY` secret. Keep `npm run deploy` as the deploy command so the database migration runs.
-4. Copy the deployed Worker’s production address, such as `https://beatsheet-review.your-name.workers.dev`, into **Review site URL** and click **Connect**. Use the root address without a path. Beatsheet checks the key, database and bucket before saving the key in macOS Keychain or Windows Credential Manager. A 404 when visiting the root in a browser is normal.
+**Beatsheet generates the publishing key. Cloudflare gives you the review site URL.** You’ll copy the key into Cloudflare, then bring the URL back to Beatsheet.
 
-Cloudflare’s [deployment button](https://developers.cloudflare.com/workers/platform/deploy-buttons/) needs a public source repository with this folder on its main branch. For an unpublished checkout, use the standalone instructions below. If Cloudflare didn’t prompt for the key, add a **Secret** named `PUBLISH_KEY` in the Worker’s Variables and Secrets settings and deploy the change. Publishing stays disabled until the secret is set.
+Before you start, [enable R2 in your Cloudflare account](https://developers.cloudflare.com/r2/get-started/). You’ll also need a GitHub or GitLab account for the deploy button.
+
+### 1. In the Beatsheet desktop app — generate the key
+
+1. On Beatsheet’s home screen, click the **Settings** sliders beside **New project**. You can also press **⌘,** on Mac or **Ctrl+,** on Windows. Select **Publishing** in the left sidebar.
+2. In the **Cloudflare** panel, click **Generate key** beside the empty `PUBLISH_KEY` field, then **Copy key**.
+3. Save a backup in your password manager. Anyone with this key can publish, read feedback and delete reviews. You won’t need a Cloudflare API token.
+4. **Keep the Beatsheet form open.** Click [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/danny-hines/beatsheet/tree/main/hosting/cloudflare) to continue in your browser.
+
+### 2. In the Cloudflare dashboard — deploy the site
+
+1. Sign in and choose the account where you enabled R2. Connect GitHub or GitLab so Cloudflare can copy the template into your Git account.
+2. Give the Worker a unique name. Choose a new D1 database for `DB` and a new **private** R2 bucket for `VIDEO`.
+3. Paste the **key you copied from Beatsheet** into the `PUBLISH_KEY` secret. Keep `npm run deploy` as the deploy command so the database migration runs.
+4. Deploy the Worker. Once it’s live, copy its production URL, such as `https://beatsheet-review.your-name.workers.dev`. Copy only the address up to `.workers.dev`. A 404 at that address is normal.
+
+**If Cloudflare didn’t ask for the key**, open the deployed Worker in the [Cloudflare dashboard](https://dash.cloudflare.com/). Under **Settings → Variables and Secrets → Add**, choose **Secret**, name it `PUBLISH_KEY`, paste the Beatsheet key and click **Deploy**.
+
+### 3. Back in the Beatsheet desktop app — connect the site
+
+1. Return to the **Settings → Publishing** form you left open. Leave the publishing key in place.
+2. Paste the **Worker URL you copied from Cloudflare** into **Review site URL**. Click **Connect**.
+3. Look for **Connected** beside **Cloudflare**. Beatsheet checks the key, database and bucket before saving the key in macOS Keychain or Windows Credential Manager.
 
 ## Deploy from a checkout or standalone ZIP
 
-Work in a separate copy of this directory with Node.js 24 or later. These commands create resources in your Cloudflare account. Use fresh names if you already have resources with the defaults.
+This is an alternative to the [Cloudflare deploy button](https://developers.cloudflare.com/workers/platform/deploy-buttons/), which requires a public template repository. If you already connected your site, skip to [Publish and collect feedback](#publish-and-collect-feedback).
+
+**In Beatsheet**, generate and copy the publishing key as in step 1 above. Leave the form open and skip the deploy button.
+
+**In a terminal**, work in a separate copy of this directory with Node.js 24 or later. These commands create resources in your Cloudflare account. Use fresh names if you already have resources with the defaults.
 
 ```sh
 npm ci
@@ -29,11 +52,13 @@ npm run deploy
 npx wrangler secret put PUBLISH_KEY
 ```
 
-Paste the key generated in Beatsheet when prompted. Leave it out of the config file, command line and Git. Connect the Worker using step 4 above.
+Paste the key generated in Beatsheet at the terminal prompt. Leave it out of the config file, command line and Git. Copy the Worker URL printed by Wrangler.
+
+**Back in Beatsheet**, paste the Worker URL into **Review site URL** and click **Connect**.
 
 ## Publish and collect feedback
 
-- In **Export**, draft or render an **H.264 MP4**. A marked stretch works too. Select **Publish online**, choose a new link or an existing link for this cut and format, and choose an expiry (1–90 days, default 14). Turn off comments and approvals to make it view-only. Choose **Publish & copy link**.
+- In **Beatsheet → Export**, draft or render an **H.264 MP4**. A marked stretch works too. Select **Publish online**, choose a new link or an existing link for this cut and format, and choose an expiry (1–90 days, default 14). Turn off comments and approvals to make it view-only. Choose **Publish & copy link**.
 - Anyone who gets the link can watch the export, see the project and cut title and read the current version’s feedback. They can save or forward what they see. Reviewers supply their own names. An approval records feedback, with no identity verification or automatic action on the edit.
 - Publishing sends the title, options and finished video. Source files, local paths, the project document, other notes and generation credentials stay on the editor’s computer. The Worker accepts uploads in 8 MiB parts with a limit of 10,000 parts and 2,000 feedback items per link.
 - With the project open, Beatsheet checks for new feedback when idle. Use **Export → Sync feedback** to check immediately. Imported notes show the reviewed revision. Their times refer to the original export, including its starting offset. Subsequent timeline edits can move the material under a note. Feedback stays local until you choose to send it to an agent. Replies and resolutions in Beatsheet stay local.
