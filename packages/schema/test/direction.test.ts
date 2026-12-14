@@ -101,12 +101,46 @@ describe("model direction", () => {
   });
 
   it("distinguishes structured shots, local workflows, movement copy and speech-only jobs", () => {
-    expect(video("magi-2", "higgsfield", { multiShot: true })).toMatch(/SYNOPSIS.*whole seconds.*15000/s);
+    for (const via of ["higgsfield", "fal"]) {
+      const magi = video("magi-2", via, { multiShot: true, camera: { asset: "move", from: 1, to: 8 } });
+      expect(magi).toMatch(/SYNOPSIS.*whole seconds.*15000/s);
+      expect(magi).toMatch(/1\/5 video slots.*30s total.*5 clips.*30s total/s);
+    }
     expect(video("minimax-h3", "comfy")).toMatch(/<Picture 1>.*integrated_multimodal_description/s);
     expect(video("minimax-h3", "fal")).not.toContain("integrated_multimodal_description");
     expect(video("kling-motion", "fal")).toContain("first frame of drive");
     expect(video("kling-lipsync", "fal")).toContain("ignores prompt text");
     expect(video("kling-avatar-2-pro", "fal")).toContain("gestures");
+  });
+
+  it("uses the selected HappyWan mode for locked frames, references, edits and continuations", () => {
+    const camera = { asset: "tail", from: 0, to: 4 };
+    const end = video("happywan", "fal", { end: "landing" });
+    expect(end).toContain("last frame fixed");
+    expect(end).not.toMatch(/both endpoint|video slots|audioRefs|includeCastRefs/);
+    const multi = video("happywan", "fal", { multiShot: true, camera });
+    expect(multi).toMatch(/tenths of a second.*25000.*45s total.*10 clips.*45s total/s);
+    const edit = video("happywan", "fal", { camera, cameraKind: "restyle" });
+    expect(edit).toMatch(/time range.*Video 1 is the source.*Video 2.*audioRefs/s);
+    const extend = video("happywan", "fal", { camera, extend: camera });
+    expect(extend).toMatch(/last frame.*video inputs only.*new segment.*Video 2/s);
+    expect(extend).not.toMatch(/picture references|audioRefs|includeCastRefs/);
+  });
+
+  it("shows the shared reference budget on both FLUX variants, counting a sheet as one picture", () => {
+    for (const id of ["flux-3.1-fast", "flux-3.1"]) {
+      const text = video(id, "fal", {
+        refs: ["actor"],
+        camera: { blockout: true, cut: "main", shot: "push", from: 0, to: 7, mode: "sheet" },
+        videoRefs: [{ kind: "clip", asset: "voice", from: 0, to: 5 }],
+        audioRefs: [{ kind: "music", from: 0, to: 7 }],
+      });
+      expect(text).toMatch(/one to three.*2\/6 picture references.*separate performances.*4\/8 shared.*20s or less.*mutes generated audio/s);
+      expect(text).not.toMatch(/160s total|@Image1/);
+      const start = video(id, "fal", { start: "first" });
+      expect(start).toContain("locked opening");
+      expect(start).not.toMatch(/Image 1|shared reference slots/);
+    }
   });
 
   it("applies the selected still route’s reference cap and the model’s editing style", () => {

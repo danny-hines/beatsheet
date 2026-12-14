@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import {
   aspectOf,
   blockoutDuration,
@@ -43,6 +43,8 @@ import {
   missingFromFrames,
   OWN_HARDWARE,
   packCastPictures,
+  pictureBudget,
+  sharedCastPictures,
   parseCastKey,
   preferredOf,
   providersOf,
@@ -62,6 +64,7 @@ import {
   type AudioRef,
   type AudioRefRole,
   type Camera,
+  type CatalogModel,
   type CastMember,
   type CastPackStrategy,
   type Choices,
@@ -1069,7 +1072,7 @@ function boardOf(project: Project, shot: Shot | undefined): string | undefined {
 }
 
 /** Options controlling how `requestFor` packs cast references for a target model. */
-export type RequestPackOpts = { pictures?: number; strategy?: CastPackStrategy; videoAutoRefs?: boolean };
+export type RequestPackOpts = { pictures?: number; strategy?: CastPackStrategy; videoAutoRefs?: boolean; shared?: number };
 
 /**
  * The request in full. A shot fills in its length (for video), the cut's shape and its description; a sheet, a
@@ -1189,8 +1192,11 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   const uses = castOf(prompt, project.cast, [...(ask.cast ?? []), ...shotCast, ...(!member && lookStyle ? [lookStyle] : [])]);
   let start = ask.start === "board" ? boardOf(project, shot) : ask.start;
   if (ask.start === "board" && !start) throw new Error(`Shot "${ask.shot}" has no board yet: make stills for it first`);
+  const lockEndOnly = ask.model === "happywan" && !!ask.end && !start;
+  const nativeExtend = ask.model === "happywan" && !!ask.extend;
+  const inheritMotion = !lockEndOnly && !nativeExtend;
   // A take asked to keep a camera doesn't also copy the movement the shot's takes copied before.
-  const drive = ask.op === "video" ? driveFor(project, ask.drive === undefined && shot?.content.kind === "generated" && !ask.camera ? shot.content.drive : ask.drive, needs?.seconds) : undefined;
+  const drive = ask.op === "video" ? driveFor(project, inheritMotion && ask.drive === undefined && shot?.content.kind === "generated" && !ask.camera ? shot.content.drive : ask.drive, needs?.seconds) : undefined;
   const clip = ask.op === "video" ? clipFor(project, shot, ask.clip, needs?.seconds) : undefined;
   // The camera the shot's takes kept is kept again, unless this one is asked to follow or say something instead.
   // A shot from before shots kept it says nothing, so the take it shows is asked what it kept.
@@ -1209,21 +1215,22 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     if (!(to - from >= 0.1)) throw new Error(`Nothing to extend in "${extId}" between ${from}s and ${to}s`);
     extend = { asset: extAsset.id, from: r3(from), to: r3(to), ...(ask.extend.mode ? { mode: ask.extend.mode } : {}) };
   }
-  const lastCamera = shown && !ask.drive && !ask.speech && !ask.clip && !extend ? (shown.camera ?? cameraOfTake(project.assets.find((a) => a.id === shown.take))) : undefined;
+  const lastCamera = shown && !ask.drive && !ask.speech && !ask.clip && !extend && !lockEndOnly ? (shown.camera ?? cameraOfTake(project.assets.find((a) => a.id === shown.take))) : undefined;
   const keeps = extend ? { asset: extend.asset, from: extend.from, to: extend.to } : ask.camera === undefined ? lastCamera : ask.camera;
   const camera = ask.op === "video" && keeps ? cameraFor(projectId, project, shot, keeps, needs?.seconds, ask.aspect) : undefined;
   const resolvedCameraKind: CameraKind | undefined = extend ? "extend" : ask.cameraKind;
-  const said = ask.speech !== undefined ? ask.speech : shot?.content.kind === "generated" && shot.content.speech ? shot.content.speech : clip ? {} : undefined;
+  const said = ask.speech !== undefined ? ask.speech : inheritMotion && shown?.speech ? shown.speech : clip ? {} : undefined;
   const speech =
     ask.op === "video" && said
       ? speechFor(project, shot, said, clip ? clip.to - clip.from : needs?.seconds, uses.filter((u) => u.member.kind === "character").map((u) => u.member.id))
       : undefined;
-  const keptAudio = ask.audioRefs === undefined ? (shown && !ask.drive && !ask.speech && !ask.clip ? shown.audioRefs : undefined) : ask.audioRefs ?? undefined;
+  const inheritRefs = shown && !ask.drive && !ask.speech && !ask.clip && inheritMotion;
+  const keptAudio = ask.audioRefs === undefined ? (inheritRefs ? shown.audioRefs : undefined) : ask.audioRefs ?? undefined;
   const audioRefs =
     ask.op === "video" && keptAudio?.length
       ? audioRefsFor(projectId, project, shot, keptAudio, needs?.seconds, uses.filter((u) => u.member.kind === "character").map((u) => u.member.id))
       : undefined;
-  const keptVideos = ask.videoRefs === undefined ? (shown && !ask.drive && !ask.speech && !ask.clip ? shown.videoRefs : undefined) : ask.videoRefs ?? undefined;
+  const keptVideos = ask.videoRefs === undefined ? (inheritRefs ? shown.videoRefs : undefined) : ask.videoRefs ?? undefined;
   const videoRefs = ask.op === "video" && keptVideos?.length ? videoRefsFor(project, keptVideos) : undefined;
 
   const rawRefs = ask.refs?.map((id) => {
@@ -1303,7 +1310,9 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
       const lead = refs ? [...new Set(refs)] : [];
       const already = new Set([...lead, ...(start ? [start] : []), ...(ask.end && typeof ask.end === "string" ? [ask.end] : [])]);
       const castRoom = Math.max(0, pictures - lead.length);
-      const pictured = packCastPictures(uses, { max: castRoom, strategy, cast: project.cast }).filter((p) => p.composite || p.setSheet || !already.has(p.asset));
+      const pictured = typeof pack !== "number" && pack.shared
+        ? sharedCastPictures(uses, project.cast, strategy, castRoom, already)
+        : packCastPictures(uses, { max: castRoom, strategy, cast: project.cast }).filter((p) => p.composite || p.setSheet || !already.has(p.asset));
       if (pictured.length) {
         const leadPacked: PackedRef[] = lead.map((asset) => ({ kind: "asset", asset, role: "picture", label: project.assets.find((a) => a.id === asset)?.label }));
         const castPacked: PackedRef[] = pictured.map((p): PackedRef =>
@@ -1395,7 +1404,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   const usesRefToVideo = !!(camera || audioRefs?.length || videoRefs?.length);
   // A clip that ended on a frame ends on it again; one that copies movement, says a line, keeps a camera or uses audio/video refs doesn't take one.
   const lastEnd = ask.op === "video" && start && !along && !usesRefToVideo && shot?.content.kind === "generated" ? shot.content.end : undefined;
-  const end = usesRefToVideo ? undefined : ask.end === undefined ? lastEnd : (ask.end ?? undefined);
+  const end = usesRefToVideo && ask.model !== "happywan" ? undefined : ask.end === undefined ? lastEnd : (ask.end ?? undefined);
   const absent =
     ask.op === "video" && !clip
       ? missingFromFrames(project, [...(start && !usesRefToVideo ? [start] : []), ...(end ? [end] : []), ...(refs ?? [])], uses, [prompt, shot?.intent ?? ""])
@@ -1759,15 +1768,35 @@ const autoVideoCastRefs = (ask: MakeAsk) =>
   !ask.clip &&
   !ask.drive &&
   !ask.speech &&
+  !(ask.model === "happywan" && (ask.extend || (ask.end && !ask.start))) &&
   (!!ask.includeCastRefs || (!ask.refs?.length && !ask.start && (!!ask.camera || !!ask.audioRefs?.length || !!ask.videoRefs?.length || !!ask.extend)));
+
+function initialRequest(projectId: string, ask: MakeAsk) {
+  return autoVideoCastRefs(ask)
+    ? requestFor(projectId, ask, { pictures: ask.start ? (ask.end ? 8 : 9) : Math.max(ask.refs?.length ?? 0, 8), videoAutoRefs: true })
+    : requestFor(projectId, ask);
+}
+
+// A video picker must fit the same packed inputs as the final request. A clip or audio
+// reference on FLUX consumes one of the slots otherwise available to cast pictures.
+function videoRequest(projectId: string, ask: MakeAsk, base: FullRequest, model: CatalogModel): FullRequest {
+  if (base.op !== "video" || base.draft || ask.sheet || ask.clip || ask.drive || ask.speech) return base;
+  if ((ask.extend && model.routes.some((r) => r.endpoints.extend)) || (model.takes.endOnly && ask.end && !ask.start)) {
+    return ask.model === model.id ? base : requestFor(projectId, { ...ask, model: model.id });
+  }
+  if (!model.takes.maxTotalRefs || !base.cast.length || (!autoVideoCastRefs(ask) && (ask.start || ask.refs?.length))) return base;
+  const camera = base.camera ? isCameraSheet(base.camera) ? "sheet" : "video" : undefined;
+  const pictures = pictureBudget(model.takes.refs ?? 0, model.takes.maxTotalRefs, camera, base.videoRefs?.length ?? 0, base.audioRefs?.length ?? 0);
+  return requestFor(projectId, ask, { pictures, strategy: ask.castPack ?? castPackFor(model), videoAutoRefs: true, shared: model.takes.maxTotalRefs });
+}
 
 /** The clips among some requests that would have a model make someone up, and who. One that can't be made says so when it's started. */
 export function absentFrom(projectId: string, asks: MakeAsk[]): { shot?: string; who: string[] }[] {
   return asks.flatMap((ask) => {
     try {
-      const req = autoVideoCastRefs(ask)
-        ? requestFor(projectId, ask, { pictures: ask.start ? (ask.end ? 8 : 9) : Math.max(ask.refs?.length ?? 0, 8), videoAutoRefs: true })
-        : requestFor(projectId, ask);
+      const base = initialRequest(projectId, ask);
+      const model = ask.model && CATALOG.find((m) => m.id === ask.model);
+      const req = model ? videoRequest(projectId, ask, base, model) : base;
       const who = req.absent;
       return who?.length ? [{ shot: ask.shot, who }] : [];
     } catch {
@@ -1787,15 +1816,19 @@ function fewestStillRouteRefs(): number {
 
 /** The models for a request, sorted for a picker, with Auto first among the ready ones. */
 export function makeChoices(projectId: string, ask: MakeAsk): { req: FullRequest; choices: Choices } {
-  const req = autoVideoCastRefs(ask)
-    ? requestFor(projectId, ask, { pictures: ask.start ? (ask.end ? 8 : 9) : Math.max(ask.refs?.length ?? 0, 8), videoAutoRefs: true })
-    : requestFor(projectId, ask);
+  const req = initialRequest(projectId, ask);
   const probe =
     ask.op === "image" && (!ask.refs?.length || ask.includeCastRefs)
       ? requestFor(projectId, ask, Math.max(ask.refs?.length ?? 0, fewestStillRouteRefs()))
       : req;
   const states = connectedStates();
-  return { req, choices: chooseModels(CATALOG, probe, states, [], preferredProvider(req.op, states)) };
+  let selected = req;
+  const choices = chooseModels(CATALOG, probe, states, [], preferredProvider(req.op, states), (model) => {
+    const adapted = videoRequest(projectId, ask, probe, model);
+    if (model.id === ask.model && adapted.op === "video") selected = adapted;
+    return adapted;
+  });
+  return { req: selected, choices };
 }
 
 /** What the agent's jobs (and the services its tools used) have cost so far in its current turn (nothing when it isn't the agent's turn). */
@@ -1894,6 +1927,7 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
       if (retryChoices.auto) [full, fit] = [compressed, retryChoices.auto];
     }
     if (!fit) {
+      if (choices.ready.length) throw new Error(`${where}choose a model explicitly for this request: ${choices.ready.map((r) => r.model).join(", ")}`);
       const why = [...choices.setup, ...choices.unfit].map((f) => (f.ok ? "" : `${f.label}: ${f.why.reason}`)).filter(Boolean);
       throw new Error(why.length ? `${where}nothing can make this now. ${why.join(". ")}.` : `No model makes ${req.op === "image" ? "images" : "video"}`);
     }
@@ -1901,7 +1935,7 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
   // Picked: tailor cast reference packaging to this exact model + route's strategy and ref cap (separate face + outfit,
   // single portrait + outfit for grid-sensitive models, or procedural composite when ref slots are tight).
   const model = CATALOG.find((m) => m.id === fit!.model)!;
-  const pickedRoute = model.routes.find((r) => r.via === fit!.route && r.endpoints[shapeOf(full)] === fit!.endpoint);
+  const pickedRoute = model.routes.find((r) => r.via === fit!.route && r.endpoints[shapeOf(full, model)] === fit!.endpoint);
   const routeCap = pickedRoute?.takes?.refs ?? model.takes.refs ?? 0;
   const strategy = ask.castPack ?? castPackFor(model, pickedRoute);
   if (full.op === "image" && (!ask.refs?.length || ask.includeCastRefs) && routeCap > 0) {
@@ -1912,6 +1946,9 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
     }
   } else if (
     full.op === "video" &&
+    !model.takes.maxTotalRefs &&
+    !(full.extend && pickedRoute?.endpoints.extend) &&
+    !(full.end && !full.start) &&
     !ask.sheet &&
     !full.draft &&
     !full.clip &&
@@ -1932,7 +1969,13 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
       }
     }
   }
-  const route = model.routes.find((r) => r.via === fit!.route && r.endpoints[shapeOf(full)] === fit!.endpoint)!;
+  const route = model.routes.find((r) => r.via === fit!.route && r.endpoints[shapeOf(full, model)] === fit!.endpoint)!;
+  // Both MAGI-2 services otherwise default to landscape, even for a portrait board.
+  if (full.start && model.id === "magi-2") {
+    const board = project.assets.find((a) => a.id === full.start);
+    const format = project.formats[0]!;
+    fit = { ...fit, aspect: aspectOf(board?.width ?? format.width, board?.height ?? format.height, model.aspects) };
+  }
   const picked = { ask, req: full, fit, shape: route.shape };
   const take = describeTake(project.cut.id, picked);
   const lint = take.lint ?? [];
@@ -2491,16 +2534,25 @@ async function step(projectId: string, job: MakeJob, key: string | undefined) {
       input = falInput(job.shape, { prompt: r.prompt, quality: "final", draftId: r.draft.id });
     } else {
       const { project, dir } = loadProject(projectId, job.cut);
+      const flux = job.shape === "flux-3.1" || job.shape === "flux-3.1-fast";
+      const happy = job.shape === "happywan";
+      const videoLimit = flux ? { most: 50_000_000, said: "FLUX 3.1 accepts" }
+        : happy ? { most: 100_000_000, said: "HappyWan accepts" } : undefined;
+      const uploadFile = (file: string, mb?: number) => {
+        if (mb && statSync(file).size > mb * 1_000_000) throw new FalError(`"${basename(file)}" exceeds this model's ${mb} MB limit. Use a smaller reference.`, true);
+        return falUpload(key, file);
+      };
+      const uploadPicture = (file: string) => uploadFile(file, flux || happy ? 20 : undefined);
       const upload = (id: string) => {
         const a = project.assets.find((x) => x.id === id);
         if (!a) throw new FalError(`The picture "${id}" isn't in the project any more`, true);
-        return falUpload(key, assetPath(project, dir, a));
+        return uploadPicture(assetPath(project, dir, a));
       };
       // A cast member's own photos go cut out, and decoupled face+outfit pairs composite procedurally when packed that way.
-      const baseRefs = await prepareJobRefs(project, dir, r, (file) => falUpload(key, file));
-      const cam = await cameraArgs(projectId, project, dir, job, (f) => falUpload(key, f), baseRefs);
-      const aud = await audioRefArgs(project, dir, job, (f) => falUpload(key, f), ".wav");
-      const vids = await videoRefArgs(project, dir, job, (f) => falUpload(key, f));
+      const baseRefs = await prepareJobRefs(project, dir, r, uploadPicture);
+      const cam = await cameraArgs(projectId, project, dir, job, r.camera && isCameraSheet(r.camera) ? uploadPicture : uploadFile, baseRefs, videoLimit);
+      const aud = await audioRefArgs(project, dir, job, (f) => uploadFile(f, happy ? 15 : flux ? 20 : undefined), ".wav");
+      const vids = await videoRefArgs(project, dir, job, uploadFile, videoLimit);
       input = falInput(job.shape, {
         prompt: cam.prompt,
         quality: job.quality,
@@ -3240,7 +3292,7 @@ async function audioRefArgs(
   const list = job.request.audioRefs;
   if (!list?.length) return {};
   const model = CATALOG.find((m) => m.id === job.model);
-  const route = model?.routes.find((r) => r.via === job.route && r.endpoints[shapeOf(job.request)] === job.endpoint);
+  const route = model?.routes.find((r) => r.via === job.route && r.endpoints[shapeOf(job.request, model)] === job.endpoint);
   const routeAudio = route?.takes?.audio;
   const minSeconds = (routeAudio && typeof routeAudio === "object" ? routeAudio.minSeconds : model?.takes.audio?.minSeconds) ?? 2;
   const work = join(dir, ".cache", "audioref");
@@ -3693,7 +3745,9 @@ const qualityOf = (a: Asset | undefined) => a?.provenance?.params?.quality as Qu
  * first final over a rough, starting where takeLead says. The shot's fidelity moves up to match.
  */
 async function attach(projectId: string, job: MakeJob, asset: Asset) {
-  if (job.versionOf?.use) {
+  // Native edits can lose a few frames at the tail. Keep short results for review without switching any shots.
+  const shortEdit = job.model === "happywan" && job.versionOf && (asset.duration ?? 0) + 1 / (asset.fps || 24) < job.versionOf.to - job.versionOf.from;
+  if (job.versionOf?.use && !shortEdit) {
     const { useVersion } = await import("./restore.ts");
     try {
       useVersion(projectId, asset.id, { cut: job.cut });

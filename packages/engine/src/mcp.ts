@@ -76,6 +76,7 @@ import { presenceFromEnv, removePresence, writePresence, type Presence } from ".
 import { addAsset, addSong, importMedia } from "./ingest.ts";
 import { KIT_PROPS } from "@beatsheet/video/catalog";
 import { searchMoments } from "./moments.ts";
+import { ltxClip, ltxPlan, LtxOptions } from "./ltx.ts";
 import { planGeneration } from "./preflight.ts";
 import { generateMusic, planMusic } from "./generate.ts";
 import { absentFrom, cancelJobs, connectedStates, describeJob, driveJobs, estimate, isOpen, listJobs, makeChoices, planTake, preferredProvider, retryJobs, spentThisTurn, startMakeAll, turnBudget, type AudioRefAsk, type MakeAsk, type SheetKind } from "./make.ts";
@@ -989,7 +990,7 @@ const makeArgs = {
     .describe(
       'Asset id of the picture a video pixel-locks as frame 1, or "board" for each shot\'s chosen still. Best for continuing a previous clip (still_from_clip), calm/establishing/lettered shots, exact A->B transitions (with end), drive, or speech. For mid-action boards or character-likeness shots, prefer refs: ["board"] + includeCastRefs: true (or includeCastRefs: true with a detailed prompt) so frame 1 isn\'t stuck mid-action and cast sheets go along — or combine start + includeCastRefs: true on Kling 4.0',
     ),
-  end: z.string().nullable().optional().describe("Asset id of a picture a video ends on (requires start). A generated shot whose clips ended on a frame ends on it again unless this is null"),
+  end: z.string().nullable().optional().describe("Asset id of a picture a video ends on (HappyWan can take just the end frame, other models need start too). A generated shot whose clips ended on a frame ends on it again unless this is null"),
   refs: z
     .array(z.string())
     .optional()
@@ -1160,7 +1161,7 @@ const makeArgs = {
   multiShot: z
     .boolean()
     .optional()
-    .describe("Set true when intentionally generating a multi-shot 12–30s sequence (e.g. a full dialogue exchange to split_at_cuts and mine with comp_takes)"),
+    .describe("Set true when intentionally generating a multi-shot sequence of up to 45s on HappyWan (e.g. a full dialogue exchange to split_at_cuts and mine with comp_takes)"),
   rawPrompt: z
     .boolean()
     .optional()
@@ -1228,16 +1229,16 @@ const fitLine = (f: Fit, req?: MakeRequest) => {
   const model = CATALOG.find((m) => m.id === f.model);
   const note = model?.note;
   if (!f.ok) return `- ${f.label} (${f.model}): ${f.why.reason}`;
-  const also = f.also?.length ? ` Also on ${f.also.map((x) => `${x.where} (via "${x.route}", ${costAt(x)}${x.commercial ? `, ${commercialWords(x.commercial)}` : ""}${x.note ? `; ${x.note}` : ""})`).join(" and ")}.` : "";
+  const also = f.also?.length ? ` Also on ${f.also.map((x) => `${x.where} (via "${x.route}", ${costAt(x)}${x.manualOnly ? ", manual trial" : ""}${x.commercial ? `, ${commercialWords(x.commercial)}` : ""}${x.note ? `; ${x.note}` : ""})`).join(" and ")}.` : "";
   const direction = req && model && modelDirection(model, model.routes.find((r) => r.via === f.route), req, f)[0];
-  return `- ${f.label} (${f.model}) on ${f.where} (via "${f.route}"): ${[f.seconds && `${f.seconds}s`, f.aspect, costAt(f), minutes(f.wait)].filter(Boolean).join(", ")}.${commercialLine(f.commercial)}${f.note ? ` ${f.note}` : ""}${also} ${note ?? ""}${direction ? ` ${direction}` : ""}`.trimEnd();
+  return `- ${f.label} (${f.model}) on ${f.where} (via "${f.route}"): ${[f.seconds && `${f.seconds}s`, f.aspect, costAt(f), minutes(f.wait)].filter(Boolean).join(", ")}.${commercialLine(f.commercial)}${f.manualOnly ? " Trial route. Choose this model explicitly." : ""}${f.note ? ` ${f.note}` : ""}${also} ${note ?? ""}${direction ? ` ${direction}` : ""}`.trimEnd();
 };
 
 server.registerTool(
   "list_models",
   {
     description:
-      "Which models could make a picture or a clip (for a shot, a sheet, or as described), checked against every connected service and the person's own graphics card: the ones ready to use with where they run, what each would cost and how long it takes (and when what it makes there isn't free to use commercially, under its license), the ones that need a key or an install, and the ones that can't make this (too short, the wrong shape, no start frame) with why. With shots, what a whole pass would cost with each model. generate uses the first ready one (respecting the person's preferred service if set, else the best model and cheapest or free route) unless you name a model or via.",
+      "Which models could make a picture or a clip (for a shot, a sheet, or as described), checked against every connected service and the person's own graphics card: the ones ready to use with where they run, what each would cost and how long it takes (and when what it makes there isn't free to use commercially, under its license), the ones that need a key or an install, and the ones that can't make this (too short, the wrong shape, no start frame) with why. With shots, what a whole pass would cost with each model. Trial routes require an explicit model selection. Auto uses the first eligible route (respecting the person's preferred service if set, else the best model and cheapest or free route) unless you name a model or via.",
     inputSchema: { ...makeArgs, count: z.number().int().min(1).max(4).optional().describe("How many takes, for the estimate (default 1)") },
   },
   async ({ project: id, ...args }) => {
@@ -1272,11 +1273,11 @@ server.registerTool(
           ? refCount
             ? `from a start frame + ${refCount} reference picture${refCount === 1 ? "" : "s"}`
             : "from a start frame"
-          : refCount
+          : req.end ? "ending on a locked last frame" : refCount
             ? `from ${refCount} reference picture${refCount === 1 ? "" : "s"} (${req.aspect})`
             : req.aspect;
     const out = [
-      `For ${req.op === "image" ? "a still" : `a ${req.quality ?? "rough"} clip`}${req.seconds ? ` to fill ${req.seconds}s` : ""}, ${how}${req.drive ? `, following ${req.drive.asset} from ${req.drive.from}s to ${req.drive.to}s` : ""}${req.camera ? `, keeping the camera of ${"blockout" in req.camera ? `shot ${req.camera.shot}'s blockout` : "cut" in req.camera ? `the blockout in cut ${req.camera.cut}` : req.camera.asset} from ${req.camera.from}s to ${req.camera.to}s` : ""}${req.speech ? `, saying ${"lines" in req.speech ? `line${req.speech.lines.length === 1 ? "" : "s"} ${req.speech.lines.join(", ")}` : `${req.speech.asset} from ${req.speech.from}s to ${req.speech.to}s`}` : ""}${audioSummary}${req.count && req.count > 1 ? `, ${req.count} takes` : ""}${req.cast.length ? `, with @${req.cast.join(", @")}` : ""}: ${choices.auto ? `Auto would use ${choices.auto.label} on ${choices.auto.where}.` : "nothing can make this now."}`,
+      `For ${req.op === "image" ? "a still" : `a ${req.quality ?? "rough"} clip`}${req.seconds ? ` to fill ${req.seconds}s` : ""}, ${how}${req.drive ? `, following ${req.drive.asset} from ${req.drive.from}s to ${req.drive.to}s` : ""}${req.camera ? `, keeping the camera of ${"blockout" in req.camera ? `shot ${req.camera.shot}'s blockout` : "cut" in req.camera ? `the blockout in cut ${req.camera.cut}` : req.camera.asset} from ${req.camera.from}s to ${req.camera.to}s` : ""}${req.speech ? `, saying ${"lines" in req.speech ? `line${req.speech.lines.length === 1 ? "" : "s"} ${req.speech.lines.join(", ")}` : `${req.speech.asset} from ${req.speech.from}s to ${req.speech.to}s`}` : ""}${audioSummary}${req.count && req.count > 1 ? `, ${req.count} takes` : ""}${req.cast.length ? `, with @${req.cast.join(", @")}` : ""}: ${choices.auto ? `Auto would use ${choices.auto.label} on ${choices.auto.where}.` : choices.ready.length ? "choose a trial model explicitly." : "nothing can make this now."}`,
     ];
     out.push(...absent, `Estimates use ${args.count ?? 1} take(s). Use plan_generation to inspect the prompt, references and total before generate (default 2, or 1 for draft finalization).`);
     const states = connectedStates();
@@ -1302,7 +1303,7 @@ server.registerTool(
 const generationArgs = {
   ...makeArgs,
   count: z.number().int().min(1).max(4).optional().describe("How many takes (default 2; 1 is usual for a sheet or a final, and default 1 when finalizing a draft)"),
-  model: z.string().optional().describe("A model id from list_models; default Auto, the first ready one of the quality asked for"),
+  model: z.string().optional().describe("A model id from list_models; default Auto, which excludes trial routes"),
   models: z
     .array(z.string())
     .optional()
@@ -1325,7 +1326,7 @@ server.registerTool(
   "generate",
   {
     description:
-      'Make pictures or video with the person\'s services: takes for a shot (or several shots at once), or a reference sheet for a cast member. A placeholder shot becomes a generated shot as its first take lands; the first take is the one it shows, then the first clip over a still, then the first final over a rough. Usually: make boards first (op image, cents each) to settle look and staging, then judge per video shot between (1) References mode (refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed start-to-finish prompt) for most action, character and likeness-sensitive shots so mid-action stills aren\'t locked as frame 1 and character sheets travel with the clip; (2) 3D camera blockout + references (camera: "blockout", includeCastRefs: true, optionally refs: ["board"]) when exact camera moves or staging matter; or (3) locked start (+ optional end) for continuations from still_from_clip, calm/establishing/lettered shots, exact A->B transitions, motion copy (drive), or lip sync (speech) — and Kling 4.0 can combine start (+ end) with includeCastRefs: true. Seedance 2.5 roughs on fal, Tein, Runway and Higgsfield run in draft mode and save a provider draft id: pass fromDraft: "take" (or a draft asset id) to finalize that exact 480p take at 1080p without re-rolling. Also supports multimodal reference audio (audioRefs: music beat, voiced lines, character voice timbre, or an audio clip) on MAGI-2, Seedance 2.5, Wan 3.0, and MiniMax H3 on Runway. Makes 2 takes unless you say otherwise (1 when finalizing a draft). Returns at once; stills land in seconds and clips in a few minutes, and jobs says where they are. Spends the person\'s money: refused past what a turn may spend without asking, and a pass over many shots starts all or nothing.',
+      'Make pictures or video with the person\'s services: takes for a shot (or several shots at once), or a reference sheet for a cast member. A placeholder shot becomes a generated shot as its first take lands; the first take is the one it shows, then the first clip over a still, then the first final over a rough. Usually: make boards first (op image, cents each) to settle look and staging, then judge per video shot between (1) References mode (refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed start-to-finish prompt) for most action, character and likeness-sensitive shots so mid-action stills aren\'t locked as frame 1 and character sheets travel with the clip; (2) 3D camera blockout + references (camera: "blockout", includeCastRefs: true, optionally refs: ["board"]) when exact camera moves or staging matter; or (3) locked start (+ optional end) for continuations from still_from_clip, calm/establishing/lettered shots, exact A->B transitions, motion copy (drive), or lip sync (speech) — and Kling 4.0 can combine start (+ end) with includeCastRefs: true. Seedance 2.5 roughs on fal, Tein, Runway and Higgsfield run in draft mode and save a provider draft id: pass fromDraft: "take" (or a draft asset id) to finalize that exact 480p take at 1080p without re-rolling. Also supports multimodal reference audio (audioRefs: music beat, voiced lines, character voice timbre, or an audio clip) on HappyWan, FLUX 3.1, MAGI-2, Seedance 2.5, Wan 3.0, and MiniMax H3 on Runway. Makes 2 takes unless you say otherwise (1 when finalizing a draft). Returns at once; stills land in seconds and clips in a few minutes, and jobs says where they are. Spends the person\'s money: refused past what a turn may spend without asking, and a pass over many shots starts all or nothing.',
     inputSchema: generationArgs,
   },
   async ({ project: id, anyway, ...args }) => {
@@ -2275,6 +2276,25 @@ server.registerTool(
 );
 
 server.registerTool(
+  "ltx_clip",
+  {
+    description:
+      "Edit existing footage with LTX 2.5 on fal. Shot Edit propagates changes from edited stills across up to 241 frames at 20–30 fps. Reframe extends the picture around the source to a new aspect ratio for up to 60 seconds. Preview first for exact frame times, dimensions and estimated cost. With preview false, uploads the selected picture and edited stills, waits and adds a clip version with the original audio. Leaves every shot untouched. Repeat an interrupted request with the same options to resume.",
+    inputSchema: {
+      project: projectArg,
+      asset: z.string().describe("Source video asset id"),
+      ...LtxOptions.shape,
+      preview: z.boolean().optional().describe("Defaults to true. Set false to send this request and spend the quoted amount."),
+    },
+  },
+  async ({ project: id, asset, preview = true, ...opts }, { signal }) => {
+    if (preview) return text(JSON.stringify(ltxPlan(id, asset, opts), null, 2));
+    const r = await ltxClip(id, asset, { ...opts, signal, spendable: turnBudget() - spentThisTurn(id) });
+    return text(`Saved ${r.asset.id} as a version of ${r.asset.version!.of} starting at ${r.asset.version!.from}s (about $${r.costUsd.toFixed(3)}). No shots changed. Set content.version to "${r.asset.id}" on a covered clip shot to use it.`);
+  },
+);
+
+server.registerTool(
   "relight_clip",
   {
     description:
@@ -2352,6 +2372,14 @@ server.registerTool(
     const { restyleClip, restylePlan } = await import("./restyle.ts");
     if (only) {
       const p = restylePlan(id, asset, opts);
+      if (opts.model) {
+        const take = planTake(id, p.ask);
+        return text([
+          `Restyling ${asset} with ${take.label} on ${take.where}, ${p.seconds}s × ${p.count} (${usd(take.usd)}).`,
+          ...(opts.model === "happywan" ? ["Native edits can end about 0.2s early. Use use: false to review before applying."] : []),
+          take.told,
+        ].join("\n"));
+      }
       const best = p.choices.auto;
       return text(
         [

@@ -4,6 +4,7 @@ import { mark, putSource, sourceClock } from "../editing";
 import { hideBroken, imageUrl, posterUrl, proxyUrl, RANGE_DRAG, runJob, stripUrl, OS, pathParts } from "../lib";
 import { BoxLabel, followBox, SubjectBoxes, SubjectTools } from "./Subjects";
 import { CleanSound, RestoreClip, useCleanSound } from "./Restore";
+import { LtxClip } from "./LtxClip";
 import { ExtractLook, ExtractSphere, PerformClip, ReangleClip, RelightClip, RestyleClip, StemsAndPitch, SwapClip } from "./ChangeClip";
 import { guideOfAsset } from "./GuideCompare";
 import { actions, getState, setState, useProject, useStore } from "../store";
@@ -267,7 +268,7 @@ export function AssetView({ a }: { a: Asset }) {
       )}
       {a.version && (
         <p className="dim small">
-          A restored version of{" "}
+          {a.tags?.includes("ltx") ? "An edited version of " : "A restored version of "}
           <button className="link small" onClick={() => actions.select({ kind: "asset", id: a.version!.of })}>
             {project.assets.find((x) => x.id === a.version!.of)?.label ?? a.version.of}
           </button>{" "}
@@ -352,6 +353,7 @@ export function AssetView({ a }: { a: Asset }) {
       {isVideo && !a.cutout && !a.version && <RestoreClip a={a} t={t} />}
       {isVideo && !a.cutout && !a.version && <RelightClip a={a} t={t} />}
       {isVideo && !a.cutout && !a.version && <RestyleClip a={a} t={t} />}
+      {isVideo && !a.cutout && !a.version && <LtxClip key={`${projectId}-${a.id}`} a={a} t={t} />}
       {isVideo && !a.cutout && !a.version && <ReangleClip a={a} t={t} />}
       {isVideo && !a.cutout && !a.version && <SwapClip a={a} t={t} />}
       {isVideo && !a.cutout && !a.version && <PerformClip a={a} t={t} />}

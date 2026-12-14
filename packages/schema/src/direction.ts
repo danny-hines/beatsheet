@@ -9,6 +9,7 @@ import {
   isCameraBlockout,
   isCameraSheet,
   isVoiceAudioRef,
+  shapeOf,
   type CatalogModel,
   type FitOk,
   type MakeRequest,
@@ -52,6 +53,18 @@ function moving(model: CatalogModel, route?: ModelRoute, req?: MakeRequest): str
   if (id === "magi-2") {
     return "Open with a 3–5 sentence SYNOPSIS. Give each shot one physical action, lens, height and camera side. End with exact action counts. Omit grain, halation, bloom and flare cues.";
   }
+  if (id === "happywan") {
+    const task = req && shapeOf(req, model);
+    if (task === "extend") return "Continue from the last frame of Video 1. Preserve the action, light and camera momentum. Describe only the new segment.";
+    if (task === "edit") return "Identify the time range and change in Video 1. Specify which motion, faces and framing must stay fixed. Review the end of the edit for timing drift.";
+    if (req?.multiShot) return "Give each shot a contiguous time range. Use tenths of a second for key cuts and check where the action actually lands. Carry gaze and prop positions across cuts.";
+    return "Describe the opening pose, camera move and landing pose. Ask for one continuous shot when you need an uninterrupted take.";
+  }
+  if (id === "flux-3.1" || id === "flux-3.1-fast") {
+    return req?.start
+      ? "Start with the motion that follows the locked opening. Direct one camera move and describe the sound it reveals."
+      : "Use one to three references with distinct roles, such as Image 1 for the performer, Image 2 for the location and Video 1 for the camera move.";
+  }
   if (id === "wan-3") {
     return `Pair shot size and angle with a move, e.g. “low medium close-up, slow push in”. ${req?.multiShot ? "Mark each change of framing." : "Say “one continuous shot” to discourage cuts."} Give each speaker a tone and pace.`;
   }
@@ -74,6 +87,8 @@ function references(model: CatalogModel, route: ModelRoute | undefined, req: Mak
   const sheet = isCameraSheet(req?.camera);
   const pictures = (req?.packedRefs?.length ?? req?.refs?.length ?? 0) + Number(sheet);
   if (video) {
+    if (req && shapeOf(req, model) === "extend") return ["Native extension accepts video inputs only. The result contains just the new segment."];
+    if (req?.end && !req.start && model.takes.endOnly) return ["Keep the last frame fixed. Describe how the action reaches it. A locked last frame excludes separate references."];
     if (req?.end) lines.push("Keep both endpoint frames fixed. Describe the motion that connects them.");
     if (req?.start && !model.takes.startWithRefs) {
       if (cap) lines.push('A locked start excludes separate references. For cast sheets, move the board to refs: ["board"] with includeCastRefs: true and unlock both endpoints.');
@@ -92,7 +107,8 @@ function references(model: CatalogModel, route: ModelRoute | undefined, req: Mak
     else if (isCameraBlockout(req?.camera)) {
       const guide = sheet ? `${label} is the blockout sheet` : "The first video is the blockout";
       lines.push(`${guide}. Match framing and timing, map stand-ins to named characters and rebuild the real scene.`);
-    } else if (req?.camera) lines.push("The first video supplies the camera path. Specify which subjects and scenery to replace.");
+    } else if (req?.camera && shapeOf(req, model) === "edit") lines.push("Video 1 is the source. Additional videos start at Video 2.");
+    else if (req?.camera) lines.push("The first video supplies the camera path. Specify which subjects and scenery to replace.");
     else if (!pictures && !req?.rawPrompt) lines.push('For a board showing mid-action, use refs: ["board"] with includeCastRefs: true and describe how the action begins.');
   }
   const frames = video && model.takes.startWithRefs ? Number(!!req?.start) + Number(!!req?.end) : 0;
@@ -100,7 +116,9 @@ function references(model: CatalogModel, route: ModelRoute | undefined, req: Mak
     lines.push(`A locked start can keep cast pictures with includeCastRefs: true. Start and end each use one of ${cap} image slots.`);
   }
   if (!req || pictures || req.rawPrompt || !video) {
-    const usage = req ? `${pictures}/${cap - frames}` : `Up to ${cap}`;
+    const other = Number(!!req?.camera && !sheet) + (req?.videoRefs?.length ?? 0) + (req?.audioRefs?.length ?? 0);
+    const available = Math.max(0, Math.min(cap - frames, (model.takes.maxTotalRefs ?? Infinity) - other));
+    const usage = req ? `${pictures}/${available}` : `Up to ${cap}`;
     const count = route ? `${usage} picture references, numbered from ${label}. ` : "";
     const pack = castPackFor(model, route) === "split-single" ? " Prefer a single portrait for identity." : "";
     const roles = req?.rawPrompt
@@ -114,17 +132,28 @@ function references(model: CatalogModel, route: ModelRoute | undefined, req: Mak
 const staged = "This route stages clips through another connected provider at temporary public HTTPS URLs. Trim to just the material needed.";
 
 function media(model: CatalogModel, route?: ModelRoute, req?: MakeRequest): string[] {
-  if (req?.start) return [];
+  if (req?.start || req?.end) return [];
   const lines: string[] = [];
   const fal = route?.via === "fal" && route.shape === "seedance-2.5";
   const hasCameraClip = !!req?.camera && !isCameraSheet(req.camera);
+  if (model.takes.maxTotalRefs) {
+    const total = Number(!!req?.camera) + (req?.packedRefs?.length ?? req?.refs?.length ?? 0) + (req?.videoRefs?.length ?? 0) + (req?.audioRefs?.length ?? 0);
+    const count = req ? `${total}/${model.takes.maxTotalRefs}` : `Up to ${model.takes.maxTotalRefs}`;
+    const max = model.takes.camera?.max;
+    const trim = max && max === model.takes.audio?.maxSeconds ? ` Trim each video and audio clip to ${max}s or less.` : "";
+    return [`${count} shared reference slots across pictures, video and audio. Number each type separately from 1.${trim}`];
+  }
   if (model.takes.camera) {
     const max = model.takes.maxVideos ?? 1;
     const voices = route?.voiceVideoFallback ? req?.audioRefs?.filter(isVoiceAudioRef).length ?? 0 : 0;
     const used = Number(hasCameraClip) + (req?.videoRefs?.length ?? 0) + voices;
     const extra = route?.voiceVideoFallback ? " Only voice audioRefs work here. Each becomes a black-screen video and uses one slot." : "";
     const count = req ? `${used}/${max}` : `Up to ${max}`;
-    lines.push(`${count} video slots${fal ? " from @Video1" : ""}, camera clip first, then videoRefs. Use cast-video for face and voice, prop-scale for size, set-tour for geography.${extra}`);
+    const limit = model.takes.maxVideoSeconds ? ` Each clip must be ${model.takes.camera.min}–${model.takes.camera.max}s, with ${model.takes.maxVideoSeconds}s total including the first clip.` : "";
+    const native = req && shapeOf(req, model) === "extend";
+    const uses = native ? " Video 1 is the source. Additional videos start at Video 2." : " Use cast-video for face and voice, prop-scale for size, set-tour for geography.";
+    lines.push(`${count} video slots${fal ? " from @Video1" : ""}, camera clip first, then videoRefs.${limit}${uses}${extra}`);
+    if (native) return lines;
   }
   const audio = route?.takes?.audio ?? model.takes.audio;
   if (audio && route) {
@@ -159,6 +188,8 @@ export function modelDirection(model: CatalogModel, route?: ModelRoute, req?: Ma
   }
 
   const lines = [moving(model, route, req), ...references(model, route, req, true)];
+  if (model.id === "flux-3.1" || model.id === "flux-3.1-fast")
+    lines.push("Fast and Quality generate separate performances. Review the chosen take before switching.");
   if (req?.multiShot) {
     const length = fit?.seconds ? `${fit.seconds}s` : "the generated duration";
     lines.push(`Mark HARD CUT boundaries${model.id === "magi-2" ? " at whole seconds" : ""}. Make the ranges add up to ${length}.`);

@@ -142,7 +142,7 @@ export function heuristicMakePlan(projectId: string, opts: { cut?: string; shot?
   const aspect = aspectOf(format.width, format.height);
   const tl = resolveTimeline(project, format.id);
   const span = shot ? tl.shots.find((s) => s.id === shot.id) : undefined;
-  const shotSeconds = span && Number.isFinite(span.end - span.start) ? Math.max(2, Math.min(15, Math.round(span.end - span.start))) : undefined;
+  const shotSeconds = span && Number.isFinite(span.end - span.start) ? Math.max(2, Math.min(45, Math.round(span.end - span.start))) : undefined;
   const board = boardStillOf(project, shot);
 
   const text = opts.intent.trim();
@@ -152,9 +152,12 @@ export function heuristicMakePlan(projectId: string, opts: { cut?: string; shot?
   const people = realPeople(uses, project.assets);
   const hasCharacter = uses.some((u) => u.member.kind === "character");
   const imgChoices = chooseModels(CATALOG, { op: "image", prompt: text, aspect }, states, [], preferredProvider("image", states));
+  const secMatch = /\b(\d{1,2})\s*(?:s|sec|seconds?)\b/i.exec(text);
+  const seconds = secMatch ? Math.max(2, Math.min(45, Number(secMatch[1]))) : (shotSeconds ?? 5);
+
   const vidChoices = chooseModels(
     CATALOG,
-    { op: "video", prompt: text, quality: "rough", seconds: shotSeconds ?? 5, aspect, ...(people.length ? { realPeople: people } : {}) },
+    { op: "video", prompt: text, quality: "rough", seconds, aspect, ...(people.length ? { realPeople: people } : {}) },
     states,
     [],
     preferredProvider("video", states),
@@ -166,9 +169,6 @@ export function heuristicMakePlan(projectId: string, opts: { cut?: string; shot?
   const preset = PREVIS_MOVES.find((m) => lower.includes(m.id.replace(/-/g, " ")) || lower.includes(m.label.toLowerCase().split(" (")[0]!));
   const wantsBlockout = !!shot?.blockout || !!preset || /\b(blockout|camera move|orbit|dolly|crane|whip pan|bullet[- ]?time|steadicam|snorricam)\b/i.test(lower);
   const wantsLockedStart = /\b(start frame|first frame|end frame|continue from|last frame|establishing|static|locked[- ]?off|timelapse|sign|lettering|logo)\b/i.test(lower);
-  const secMatch = /\b(\d{1,2})\s*(?:s|sec|seconds?)\b/i.exec(text);
-  const seconds = secMatch ? Math.max(2, Math.min(30, Number(secMatch[1]))) : (shotSeconds ?? 5);
-
   const imgModel = imgChoices.auto;
   const stillDraft: MakeDraft = {
     op: "image",
@@ -274,7 +274,7 @@ export async function prepareMake(projectId: string, opts: { cut?: string; shot?
   const aspect = aspectOf(format.width, format.height);
   const states = connectedStates();
   const readyModels = CATALOG.flatMap((m) => {
-    const routes = m.routes.filter((r) => states[r.via]?.state === "ready" && !states[r.via]?.endpoints?.[Object.values(r.endpoints)[0] ?? ""]);
+    const routes = m.routes.filter((r) => !r.manualOnly && states[r.via]?.state === "ready" && !states[r.via]?.endpoints?.[Object.values(r.endpoints)[0] ?? ""]);
     if (!routes.length) return [];
     return [
       {
@@ -325,11 +325,13 @@ export async function prepareMake(projectId: string, opts: { cut?: string; shot?
       const op: MakeOp = raw.op === "image" || raw.op === "video" ? raw.op : base.op;
       const quality: Quality = raw.quality === "final" ? "final" : "rough";
       const model = typeof raw.model === "string" && readyIds.has(raw.model) ? raw.model : undefined;
-      const validRoute = model && typeof raw.via === "string" && readyModels.find((m) => m.id === model)?.routes.some((r) => r.via === raw.via) ? raw.via : undefined;
+      const routes = readyModels.find((m) => m.id === model)?.routes;
+      // Keep a suggested model on the established service when another route is a manual trial.
+      const validRoute = routes?.find((r) => r.via === raw.via)?.via ?? (routes?.length === 1 ? routes[0]?.via : undefined);
       const allowedModes: MakeInputMode[] = ["text", "board", "refs", "blockout", "drive", "speech"];
       const inputMode: MakeInputMode = typeof raw.inputMode === "string" && allowedModes.includes(raw.inputMode as MakeInputMode) ? (raw.inputMode as MakeInputMode) : base.inputMode;
       const blockoutPreset = typeof raw.blockoutPreset === "string" && PREVIS_BY_ID.has(raw.blockoutPreset) ? raw.blockoutPreset : base.blockoutPreset;
-      const seconds = typeof raw.seconds === "number" && Number.isFinite(raw.seconds) ? Math.max(2, Math.min(30, Math.round(raw.seconds))) : base.seconds;
+      const seconds = typeof raw.seconds === "number" && Number.isFinite(raw.seconds) ? Math.max(2, Math.min(45, Math.round(raw.seconds))) : base.seconds;
       const count = typeof raw.count === "number" && Number.isFinite(raw.count) ? Math.max(1, Math.min(4, Math.round(raw.count))) : base.count;
       const rawRefs = Array.isArray(raw.refs)
         ? raw.refs.filter((x): x is string => typeof x === "string" && project.assets.some((a) => a.id === x && a.kind === "image"))

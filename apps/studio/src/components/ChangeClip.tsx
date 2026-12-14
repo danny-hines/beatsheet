@@ -6,6 +6,7 @@
 import { formatTime, RELIGHT_CATEGORIES, RELIGHT_PRESETS, type Asset, type Choices, type ReangleBeat, type RelightCategory } from "@beatsheet/schema";
 import { useEffect, useState } from "react";
 import { runJob } from "../lib";
+import { fitOf, ModelPicker, pickOf } from "./Takes";
 import { actions, useProject, useStore } from "../store";
 
 const CAT_LABEL: Record<RelightCategory, string> = {
@@ -999,6 +1000,7 @@ export function RestyleClip({ a, t }: { a: Asset; t: number }) {
   const [castId, setCastId] = useState("");
   const [count, setCount] = useState(1);
   const [quality, setQuality] = useState<"rough" | "final">("rough");
+  const [model, setModel] = useState("");
   const [plan, setPlan] = useState<{ choices: Choices; seconds: number }>();
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
@@ -1016,6 +1018,7 @@ export function RestyleClip({ a, t }: { a: Asset; t: number }) {
       setPlan(undefined);
       return;
     }
+    setPlan(undefined);
     const q = new URLSearchParams({
       asset: a.id,
       from: String(range[0]),
@@ -1040,7 +1043,8 @@ export function RestyleClip({ a, t }: { a: Asset; t: number }) {
     return () => void (live = false);
   }, [open, hasChange, projectId, a.id, range, location, lighting, wardrobe, propsText, prompt, locationRef, lookRef, propRef, castId, count, quality]);
 
-  const auto = plan?.choices.auto;
+  const fit = fitOf(plan?.choices, model);
+  const audition = count > 1 || !!fit?.manualOnly;
 
   const go = async () => {
     setError("");
@@ -1058,7 +1062,8 @@ export function RestyleClip({ a, t }: { a: Asset; t: number }) {
           to: range[1],
           count,
           quality,
-          use: count === 1,
+          ...pickOf(model),
+          use: !audition,
           ...(location.trim() ? { location: location.trim() } : {}),
           ...(lighting.trim() ? { lighting: lighting.trim() } : {}),
           ...(wardrobe.trim() ? { wardrobe: wardrobe.trim() } : {}),
@@ -1186,7 +1191,7 @@ export function RestyleClip({ a, t }: { a: Asset; t: number }) {
             <label>
               Takes
               <select value={count} onChange={(e) => setCount(Number(e.target.value))}>
-                <option value={1}>1 (apply)</option>
+                <option value={1}>1 ({fit?.manualOnly ? "audition" : "apply"})</option>
                 <option value={2}>2 (audition)</option>
                 <option value={3}>3 (audition)</option>
               </select>
@@ -1194,19 +1199,18 @@ export function RestyleClip({ a, t }: { a: Asset; t: number }) {
             <label>
               Quality
               <select value={quality} onChange={(e) => setQuality(e.target.value as "rough" | "final")}>
-                <option value="rough">Rough (480p)</option>
-                <option value="final">Final (1080p)</option>
+                <option value="rough">Rough</option>
+                <option value="final">Final</option>
               </select>
             </label>
           </div>
-          {auto && (
-            <p className="dim small">
-              {auto.label} on {auto.where}
-              {auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}
-            </p>
+          {hasChange && <ModelPicker choices={plan?.choices} model={model} setModel={setModel} />}
+          {fit?.model === "happywan" && (
+            <p className="dim small">Native edits can end about 0.2s early. Review the new version before using it on the timeline.</p>
           )}
+          {hasChange && plan && !fit && <p className="dim small">Choose an available model or shorten the selection.</p>}
           <div className="make-row">
-            <button className="primary" disabled={busy || !hasChange} onClick={() => void go()}>
+            <button className="primary" disabled={busy || !hasChange || !fit} onClick={() => void go()}>
               {busy ? "Starting…" : count > 1 ? `Restyle (${count} takes)` : "Restyle clip"}
             </button>
             <button className="link small" onClick={() => setOpen(false)}>

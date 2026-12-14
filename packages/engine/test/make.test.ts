@@ -502,7 +502,8 @@ describe("making takes for a shot", () => {
 
   it("refuses what can't be made before sending anything", () => {
     expect(() => make.startMake(PROJECT, { op: "video", shot: "s2", start: "nope" })).toThrow('no asset "nope"');
-    expect(() => make.startMake(PROJECT, { op: "video", prompt: "a long walk", seconds: 40 })).toThrow(/Makes up to (10|15|30)s; this shot is 40s/);
+    expect(() => make.startMake(PROJECT, { op: "video", prompt: "a long walk", seconds: 40 })).toThrow(/choose a model explicitly.*happywan/);
+    expect(() => make.startMake(PROJECT, { op: "video", prompt: "a long walk", seconds: 46 })).toThrow(/Makes up to 45s; this shot is 46s/);
     expect(() => make.startMake(PROJECT, { op: "video", shot: "s2", model: "nano-banana" })).toThrow("doesn't make video");
     expect(seen.submits).toHaveLength(0);
   });

@@ -32,6 +32,7 @@ export type { SwapMode, SwapOpts } from "./swap.ts";
 export type { PerformOpts, TrackFaceOpts } from "./perform.ts";
 export { reangleClip, reanglePlan, type ReangleOpts } from "./reangle.ts";
 export { restyleClip, restylePlan, type RestyleOpts } from "./restyle.ts";
+export { ltxClip, ltxPlan, LtxOptions, type LtxOpts, type LtxPlan } from "./ltx.ts";
 export {
   BLENDER_SUGGESTED,
   buildBlenderDriverScript,

@@ -134,7 +134,7 @@ export function sendFile(req: IncomingMessage, res: ServerResponse, file: string
 
 export type Job = {
   id: string;
-  kind: "render" | "publish" | "import" | "install" | "subjects" | "record" | "narrate" | "transcribe" | "clean" | "restore" | "angles" | "stems" | "swap" | "perform";
+  kind: "render" | "publish" | "import" | "install" | "subjects" | "record" | "narrate" | "transcribe" | "clean" | "restore" | "angles" | "stems" | "swap" | "perform" | "ltx";
   project: string;
   format?: string;
   status: "running" | "done" | "error";
@@ -157,6 +157,7 @@ const JOB_WORDS: Record<Job["kind"], string> = {
   transcribe: "transcribing",
   clean: "cleaning the sound",
   restore: "restoring",
+  ltx: "editing with LTX 2.5",
   angles: "lining up cameras",
   stems: "separating stems",
   swap: "preparing character swap",
@@ -1180,6 +1181,36 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
     const { restyleClip } = await import("./restyle.ts");
     try {
       return json(res, 200, restyleClip(id, body.asset, body));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  // The quote covers the complete plan, including its price, resolved frame times and dimensions.
+  if (section === "projects" && id && action === "ltx" && req.method === "POST") {
+    const { LtxOptions, ltxClip, ltxPlan } = await import("./ltx.ts");
+    const { z } = await import("zod");
+    try {
+      const ask = LtxOptions.extend({
+        asset: z.string().min(1), preview: z.boolean().default(true), quote: z.string().optional(),
+      }).strict();
+      const { asset, preview, quote, ...opts } = ask.parse(JSON.parse(await readBody(req)));
+      const plan = ltxPlan(id, asset, opts);
+      const current = createHash("sha256").update(JSON.stringify([id, plan])).digest("hex");
+      const connected = !!readSettings().services.fal;
+      if (preview) return json(res, 200, { ...plan, quote: current, connected });
+      if (quote !== current) return json(res, 409, { error: "Preview the current edit and price before starting it." });
+      if (!connected) return json(res, 400, { error: "Connect fal in Settings → Media services." });
+      const job = startJob("ltx", id, async (j) => {
+        const result = await ltxClip(id, asset, {
+          ...opts,
+          onProgress: (progress, stage) => {
+            j.progress = progress;
+            if (stage) j.log.push(stage);
+          },
+        });
+        return result.asset.id;
+      });
+      return json(res, 202, job);
     } catch (err) {
       return json(res, 400, { error: said(err) });
     }

@@ -231,7 +231,7 @@ export function answerMessage(id: string, turn: Turn | undefined, a: Answer, kep
     const picked = a.picks.map((id) => options.find((o) => o.id === id) ?? { id, label: id });
     parts.push(
       `On ${where}, I picked ${picked.map((o) => `"${o.label}" (${o.id})`).join(" and ")}${ask?.kind === "choose" ? ` for "${ask.message}"` : ""}.` +
-        (picked.length > 1 ? " Make each one its own cut." : ""),
+        (picked.length > 1 && !picked.some((o) => "make" in o && o.make) ? " Make each one its own cut." : ""),
     );
   }
   // A take a picked option planned was started (or not) before this was sent: the agent hears which.
@@ -240,7 +240,9 @@ export function answerMessage(id: string, turn: Turn | undefined, a: Answer, kep
   for (const q of ask?.kind === "choose" ? (ask.questions ?? []) : []) {
     const ids = a.also?.[q.id];
     if (!ids?.length) {
-      if (a.picks?.length) parts.push(`For "${q.message}" (${q.id}), no pick: it's your call.`);
+      if (a.picks?.length) parts.push(q.options.some((o) => o.make)
+        ? `No takes selected for "${q.message}" (${q.id}).`
+        : `For "${q.message}" (${q.id}), no pick: it's your call.`);
       continue;
     }
     const picked = ids.map((id) => q.options.find((o) => o.id === id) ?? { id, label: id });

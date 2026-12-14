@@ -37,9 +37,10 @@ export type MakeOp = (typeof MAKE_OPS)[number];
  * The shape of a request a service has its own endpoint for: a clip that copies movement from another is "drive"; a
  * picture made to say something (lip-synced to its sound) is "talk", and a clip whose mouths are changed to say it "dub".
  * One that keeps the camera of another (a blockout's move, framing and cuts) is "camera". One that renders a completed
- * 480p draft at 1080p by its saved provider draft id is "finalize".
+ * 480p draft at 1080p by its saved provider draft id is "finalize". A model with dedicated "edit" or "extend"
+ * endpoints uses those instead of general camera conditioning for a restyle or continuation.
  */
-export type RequestShape = "text" | "start" | "refs" | "drive" | "talk" | "dub" | "camera" | "finalize";
+export type RequestShape = "text" | "start" | "refs" | "drive" | "talk" | "dub" | "camera" | "edit" | "extend" | "finalize";
 
 /** Limits on reference audio clips a video model (or one of its routes) accepts on reference-to-video. */
 export type AudioTake = { max: number; minSeconds: number; maxSeconds: number; maxTotalSeconds: number };
@@ -70,6 +71,8 @@ export const HTTPS_AUDIO_HOSTS = ["fal", "higgsfield"] as const;
 export type ModelRoute = {
   /** The service, by its id in the engine's services list: "fal". */
   via: string;
+  /** Available by explicit model selection in the picker and to agents, excluded from Auto. */
+  manualOnly?: boolean;
   /** Which of the engine's adapters turns a request into this service's inputs ("kling", "wan", "nano-banana"). */
   shape: string;
   /** The service's own id for each shape of request it takes. */
@@ -83,7 +86,15 @@ export type ModelRoute = {
    * them, rounded up to a whole second (Tein: two thirds, so a 10-second take bills 17 at least). `takeOnly`: the
    * service has its own rate for such a take but bills only the take's seconds at it, not the clip's (Higgsfield).
    */
-  price: { perImage?: number; perSecond?: number; finalPerSecond?: number; minimum?: number; camera?: { perSecond: number; finalPerSecond?: number; least?: number; takeOnly?: boolean } };
+  price: {
+    perImage?: number;
+    perSecond?: number;
+    finalPerSecond?: number;
+    minimum?: number;
+    /** Reference generation including image-only and audio-only requests. Video input billing uses camera when supplied. */
+    refs?: { perSecond: number; finalPerSecond?: number };
+    camera?: { perSecond: number; finalPerSecond?: number; least?: number; takeOnly?: boolean };
+  };
   /** Whether what it makes here may be used commercially, when that isn't simply yes (see Commercial). */
   commercial?: Commercial;
   /** For video: the lengths it makes here, when that's less than the model makes elsewhere (a workflow on your own card). */
@@ -150,7 +161,25 @@ export type CatalogModel = {
    * `audio`: it takes reference audio clips alongside reference pictures (and camera blockouts) on reference-to-video.
    * `draft`: rough takes run in draft mode and can later be finalized at 1080p by their saved draft id without re-rolling.
    */
-  takes: { start?: boolean; end?: boolean; refs?: number; startWithRefs?: boolean; drive?: boolean; speech?: boolean; clip?: boolean; camera?: { min: number; max: number }; maxVideos?: number; audio?: AudioTake; draft?: boolean };
+  takes: {
+    start?: boolean;
+    end?: boolean;
+    /** Can land on a locked last frame even without a first frame. */
+    endOnly?: boolean;
+    refs?: number;
+    startWithRefs?: boolean;
+    drive?: boolean;
+    speech?: boolean;
+    clip?: boolean;
+    camera?: { min: number; max: number };
+    maxVideos?: number;
+    /** Total across all reference videos, including a camera clip or a native edit/extension source. */
+    maxVideoSeconds?: number;
+    /** Shared budget across pictures, videos and audio clips. */
+    maxTotalRefs?: number;
+    audio?: AudioTake;
+    draft?: boolean;
+  };
   /** Maximum prompt length in characters when the upstream model enforces a hard cap (e.g. 15,000 on MAGI-2). */
   maxPromptChars?: number;
   /** For video: the lengths it makes, as a list or a range, in seconds. */
@@ -211,6 +240,8 @@ export type MakeRequest = {
   clip?: Stretch;
   /** For video that keeps another clip's camera: the stretch of a clip, or of a cut drawn as a blockout, to follow. */
   camera?: Camera;
+  /** How the model should use a source video, when more specific than camera guidance. */
+  cameraKind?: "clip" | "blockout" | "relight" | "restyle" | "swap" | "perform" | "reangle" | "extend";
   /** For video that follows reference audio (music beat, voiced lines, character voice timbre, or an audio clip). */
   audioRefs?: AudioRef[];
   /** Additional multimodal reference videos (speaking character voiceSheets, prop scale clips, voice MP4s, extension tails). */
@@ -261,10 +292,11 @@ export type FitOk = {
   model: string;
   label: string;
   route: string;
+  manualOnly?: boolean;
   /** Where it runs, for people: "fal", "ChatGPT plan". */
   where: string;
   /** The other connected places it could run now, in preference and cost order. */
-  also?: { route: string; where: string; usd?: number; commercial?: Commercial; note?: string }[];
+  also?: { route: string; where: string; usd?: number; commercial?: Commercial; note?: string; manualOnly?: boolean }[];
   /** The service's endpoint for this shape of request. */
   endpoint: string;
   /** The length to ask for: the shot's plus a little either side when the model allows it. */
@@ -284,8 +316,7 @@ export type Fit = FitOk | { ok: false; model: string; label: string; why: Why };
 
 /**
  * Takes are made this much longer at each end, when the model allows, so the shot can be retimed without another. A
- * clip from a start frame opens on it, so it only has this at its end; one with an end frame too has none, as it runs
- * from the one to the other.
+ * locked frame leaves room for a handle only at the opposite end. Two locked frames leave no room at either end.
  */
 export const HANDLE = 0.5;
 
@@ -303,7 +334,7 @@ export const hasTimelineAudioRef = (refs: AudioRef[] | undefined): boolean => !!
  * side. One that keeps a clip's camera or follows a timeline-synced audio reference has none: it runs cut for cut.
  */
 const spareOf = (req: Pick<MakeRequest, "start" | "end" | "drive" | "speech" | "camera" | "audioRefs">) =>
-  req.camera || hasTimelineAudioRef(req.audioRefs) ? 0 : req.drive || req.speech || !req.start ? 2 * HANDLE : req.end ? 0 : HANDLE;
+  req.camera || hasTimelineAudioRef(req.audioRefs) ? 0 : req.drive || req.speech ? 2 * HANDLE : (Number(!req.start) + Number(!req.end)) * HANDLE;
 
 /** A stretch of a file, in seconds of the file. */
 export type Stretch = { asset: string; from: number; to: number };
@@ -493,9 +524,9 @@ const ratio = (aspect: string) => {
 };
 
 /** The standard aspect closest to a width and height: 1080×1920 is 9:16, 1366×768 is 16:9. */
-export function aspectOf(width: number, height: number): string {
+export function aspectOf(width: number, height: number, options: readonly string[] = ASPECTS): string {
   const r = width / height;
-  return ASPECTS.reduce((best, a) => (Math.abs(Math.log(ratio(a) / r)) < Math.abs(Math.log(ratio(best) / r)) ? a : best), ASPECTS[0]);
+  return options.reduce((best, a) => (Math.abs(Math.log(ratio(a) / r)) < Math.abs(Math.log(ratio(best) / r)) ? a : best), options[0] ?? ASPECTS[0]);
 }
 
 /** How much of a picture of aspect `made` is left after cropping it to `wanted` (1 when they match). */
@@ -511,23 +542,20 @@ const seconds1 = (s: number) => `${Math.round(s * 10) / 10}s`;
 const money = (usd: number) => `$${usd < 1 ? usd.toFixed(2) : usd.toFixed(2).replace(/\.00$/, "")}`;
 const list = (xs: string[]) => (xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}`);
 
-/** Which of a service's endpoints a request needs. */
-export const shapeOf = (req: Pick<MakeRequest, "draft" | "start" | "refs" | "packedRefs" | "drive" | "speech" | "clip" | "camera" | "videoRefs" | "audioRefs">): RequestShape =>
-  req.draft
-    ? "finalize"
-    : req.speech
-      ? req.clip
-        ? "dub"
-        : "talk"
-      : req.drive
-        ? "drive"
-        : (req.camera && !isCameraSheet(req.camera)) || req.videoRefs?.length
-          ? "camera"
-          : req.packedRefs?.length || req.refs?.length || req.audioRefs?.length || isCameraSheet(req.camera)
-            ? "refs"
-            : req.start
-              ? "start"
-              : "text";
+/** Models without native editing and continuation endpoints still use camera conditioning for those jobs. */
+export function shapeOf(
+  req: Pick<MakeRequest, "draft" | "start" | "end" | "refs" | "packedRefs" | "drive" | "speech" | "clip" | "camera" | "cameraKind" | "extend" | "videoRefs" | "audioRefs">,
+  model?: CatalogModel,
+): RequestShape {
+  if (req.draft) return "finalize";
+  if (req.speech) return req.clip ? "dub" : "talk";
+  if (req.drive) return "drive";
+  if ((req.extend || req.cameraKind === "extend") && model?.routes.some((r) => r.endpoints.extend)) return "extend";
+  if (req.cameraKind === "restyle" && model?.routes.some((r) => r.endpoints.edit)) return "edit";
+  if ((req.camera && !isCameraSheet(req.camera)) || req.videoRefs?.length) return "camera";
+  if (req.packedRefs?.length || req.refs?.length || req.audioRefs?.length || isCameraSheet(req.camera)) return "refs";
+  return req.start || req.end ? "start" : "text";
+}
 
 /** The length to ask for, or why it can't be made. */
 function lengthFor(model: CatalogModel, wanted: number | undefined, spare: number): { seconds: number } | { why: Why } {
@@ -562,7 +590,7 @@ function aspectFor(model: CatalogModel, wanted: string | undefined): { aspect?: 
  * Total duration of the reference videos the adapter sends. Each route's existing video rate and minimum
  * apply to the combined estimate. The engine resolves full-asset references to source ranges before fitting.
  */
-export function referenceVideoSeconds(route: ModelRoute, req: Pick<MakeRequest, "camera" | "videoRefs" | "audioRefs" | "draft">): number | undefined {
+export function referenceVideoSeconds(route: Pick<ModelRoute, "voiceVideoFallback">, req: Pick<MakeRequest, "camera" | "videoRefs" | "audioRefs" | "draft">): number | undefined {
   if (req.draft) return req.draft.cameraSeconds;
   const cam = req.camera;
   let duration = cam && !isCameraSheet(cam) && cam.to > cam.from ? cam.to - cam.from : 0;
@@ -582,13 +610,13 @@ export function referenceVideoSeconds(route: ModelRoute, req: Pick<MakeRequest, 
 
 /**
  * What a request would cost on a route: per image, or per second of video (a final's own rate when it has one), at
- * least the route's least a take costs, times the takes. When `finalizing` is true and the route discounts draft
- * finalization (Tein's 3%), that discount is applied.
+ * least the route's least a take costs, times the takes. A reference price applies even for stills alone.
  */
-function costOn(route: ModelRoute, op: MakeOp, seconds: number | undefined, count: number, quality?: Quality, cameraSeconds?: number, finalizing = false): number | undefined {
-  const rate = cameraSeconds !== undefined && route.price.camera ? route.price.camera : route.price;
+function costOn(route: ModelRoute, op: MakeOp, shape: RequestShape, seconds: number | undefined, count: number, quality?: Quality, cameraSeconds?: number): number | undefined {
+  const referenceRate = (shape === "refs" || shape === "camera") && route.price.refs;
+  const rate = cameraSeconds !== undefined && route.price.camera ? route.price.camera : referenceRate || route.price;
   const basePerSecond = (quality === "final" ? rate.finalPerSecond : undefined) ?? rate.perSecond;
-  const perSecond = basePerSecond !== undefined && finalizing && route.draft?.discount ? basePerSecond * (1 - route.draft.discount) : basePerSecond;
+  const perSecond = basePerSecond !== undefined && shape === "finalize" && route.draft?.discount ? basePerSecond * (1 - route.draft.discount) : basePerSecond;
   const withClip = cameraSeconds !== undefined && route.price.camera && !route.price.camera.takeOnly;
   const billed = seconds === undefined ? undefined : withClip ? billedWithClip(seconds, cameraSeconds!, route.price.camera!.least) : seconds;
   const each = op === "image" ? route.price.perImage : perSecond !== undefined && billed !== undefined ? Math.max(route.price.minimum ?? 0, perSecond * billed) : undefined;
@@ -601,25 +629,26 @@ function costOn(route: ModelRoute, op: MakeOp, seconds: number | undefined, coun
  */
 export function billedWithClip(seconds: number, clipSeconds: number, least = 0): number {
   const both = Math.ceil(clipSeconds * 10 - 1e-6) / 10 + seconds;
-  return Math.round(Math.max(both, seconds + Math.ceil(seconds * least - 1e-6)) * 10) / 10;
+  // Only the input rounds up to a tenth. Keep the fractional duration of a source-length edit.
+  return Math.round(Math.max(both, seconds + Math.ceil(seconds * least - 1e-6)) * 1000) / 1000;
 }
 
 /** Validates a list of audio references against a model or route's audio limits. */
-function checkAudioRefs(refs: AudioRef[], takes: AudioTake): Extract<Why, { kind: "fit" }> | undefined {
+function checkAudioRefs(refs: AudioRef[], takes: AudioTake, tolerance = 0.05): Extract<Why, { kind: "fit" }> | undefined {
   if (refs.length > takes.max) {
     return { kind: "fit", reason: `Takes up to ${takes.max} audio reference${takes.max === 1 ? "" : "s"}; this has ${refs.length}` };
   }
   let total = 0;
   for (const a of refs) {
     const dur = Math.max(0, a.to - a.from);
-    if (dur <= 0) return { kind: "fit", reason: "Reference audio stretch has zero length" };
-    if (dur > takes.maxSeconds + 0.05) {
+    if (!Number.isFinite(dur) || dur <= 0) return { kind: "fit", reason: "Reference audio stretch has zero length" };
+    if (dur > takes.maxSeconds + tolerance) {
       return { kind: "fit", reason: `Each audio reference can be up to ${seconds1(takes.maxSeconds)}; this has ${seconds1(dur)}`, fix: "split" };
     }
     // Clips shorter than minSeconds are padded with silence by the engine, so count their padded duration against the total.
     total += Math.max(takes.minSeconds, dur);
   }
-  if (total > takes.maxTotalSeconds + 0.05) {
+  if (total > takes.maxTotalSeconds + tolerance) {
     return { kind: "fit", reason: `Audio references total up to ${seconds1(takes.maxTotalSeconds)}; these total ${seconds1(total)}`, fix: "split" };
   }
   return undefined;
@@ -655,7 +684,7 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     const st: ServiceState = services[route.via] ?? { label: route.via, state: "missing" };
     const endpoint = route.endpoints.finalize!;
     const seconds = req.seconds;
-    const usd = costOn(route, "video", seconds, count, "final", req.draft.cameraSeconds, true);
+    const usd = costOn(route, "video", "finalize", seconds, count, "final", req.draft.cameraSeconds);
     if (st.state === "missing") return no({ kind: "connect", reason: `Finalizing this draft runs on ${st.label}`, services: [route.via] });
     if (st.state === "failing") return no({ kind: "failing", reason: `${st.label}: ${st.detail}`, service: route.via });
     const bad = st.endpoints?.[endpoint];
@@ -693,17 +722,30 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   if (req.speech && !req.clip && !model.takes.start) return no({ kind: "fit", reason: "Changes the mouths in a clip: say which clip (the take the shot shows)" });
   if (req.speech && !req.clip && !req.start) return no({ kind: "fit", reason: "Needs a picture of who speaks: start from the shot's board" });
   if (req.clip && req.start) return no({ kind: "fit", reason: "Changes the mouths in a clip, so it doesn't start from a picture as well" });
+  const strictLimits = model.takes.maxVideoSeconds !== undefined || model.takes.maxTotalRefs !== undefined;
+  const tolerance = strictLimits ? 1e-6 : 0.05;
   const audioRefs = req.audioRefs?.length ? req.audioRefs : undefined;
   if (audioRefs) {
     if (req.drive || req.speech) return no({ kind: "fit", reason: "Audio references can't be combined with movement copy or lip-sync" });
     if (req.start) return no({ kind: "fit", reason: "Audio references go with reference pictures, not a start frame: give the picture as a reference" });
     if (!model.takes.audio) return no({ kind: "fit", reason: "Doesn't take reference audio" });
-    const issue = checkAudioRefs(audioRefs, model.takes.audio);
+    const issue = checkAudioRefs(audioRefs, model.takes.audio, tolerance);
     if (issue) return no(issue);
   }
   const sheet = isCameraSheet(req.camera);
   const followed = req.camera && !sheet ? req.camera.to - req.camera.from : undefined;
   const videoCount = (req.camera && !sheet ? 1 : 0) + (req.videoRefs?.length ?? 0);
+  const refs = (req.packedRefs?.length ?? req.refs?.length ?? 0) + (sheet ? 1 : 0);
+  const shape = shapeOf(req, model);
+  const sourceBased = shape === "extend" || shape === "edit";
+  if (sourceBased && followed === undefined) return no({ kind: "fit", reason: "A native edit or extension needs a source video" });
+  if (shape === "extend" && (refs || audioRefs)) {
+    return no({ kind: "fit", reason: "Native extension takes videos only. Remove picture and audio references or use reference generation.", fix: "drop-refs" });
+  }
+  const allRefs = refs + videoCount + (audioRefs?.length ?? 0);
+  if (model.takes.maxTotalRefs !== undefined && allRefs > model.takes.maxTotalRefs) {
+    return no({ kind: "fit", reason: `Takes up to ${model.takes.maxTotalRefs} references across pictures, video and audio; this has ${allRefs}`, fix: "drop-refs" });
+  }
   if (videoCount > 0) {
     if (req.drive || req.speech) return no({ kind: "fit", reason: "Reference videos can't be combined with movement copy or lip-sync" });
     if (req.start) return no({ kind: "fit", reason: "Reference videos go with reference pictures, not from a start frame: give the picture as a reference" });
@@ -713,19 +755,37 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     if (videoCount > maxVids) {
       return no({ kind: "fit", reason: `Takes up to ${maxVids} reference video${maxVids === 1 ? "" : "s"}; this has ${videoCount}` });
     }
+    // The engine resolves full-asset references into stretches before fitting. Enforce both per-clip and shared
+    // limits for models that have them, counting a camera video once and a storyboard sheet as a picture.
+    const maxSeconds = model.takes.maxVideoSeconds;
     if (followed !== undefined) {
-      // Services allow a little either side of their limits (Tein: 0.05s).
-      if (followed < takes.min - 0.05) return no({ kind: "fit", reason: `Follows ${seconds1(takes.min)} of clip at least; this is ${seconds1(followed)}` });
-      if (followed > takes.max + 0.05) return no({ kind: "fit", reason: `Follows up to ${seconds1(takes.max)} of clip; this is ${seconds1(followed)}`, fix: "split" });
+      if (!Number.isFinite(followed) || followed <= 0) return no({ kind: "fit", reason: "A camera clip needs a positive duration" });
+      if (followed < takes.min - tolerance) return no({ kind: "fit", reason: `Follows ${seconds1(takes.min)} of clip at least; this is ${seconds1(followed)}` });
+      if (followed > takes.max + tolerance) return no({ kind: "fit", reason: `Follows up to ${seconds1(takes.max)} of clip; this is ${seconds1(followed)}`, fix: "split" });
+    }
+    if (strictLimits) {
+      for (const ref of req.videoRefs ?? []) {
+        const duration = (ref.to ?? NaN) - (ref.from ?? 0);
+        if (!Number.isFinite(duration) || duration <= 0) return no({ kind: "fit", reason: `Specify the duration of reference video "${ref.asset}"` });
+        if (duration < takes.min - tolerance) return no({ kind: "fit", reason: `Each reference video must be at least ${seconds1(takes.min)}; this has ${seconds1(duration)}` });
+        if (duration > takes.max + tolerance) return no({ kind: "fit", reason: `Each reference video can be up to ${seconds1(takes.max)}; this has ${seconds1(duration)}`, fix: "split" });
+      }
+    }
+    if (maxSeconds !== undefined) {
+      const total = referenceVideoSeconds({}, req) ?? 0;
+      if (total > maxSeconds) {
+        const hint = isCameraBlockout(req.camera) && !sheet ? ". Use a storyboard sheet to free the blockout's video time" : "";
+        return no({ kind: "fit", reason: `Reference videos can total up to ${seconds1(maxSeconds)}; these total ${seconds1(total)}${hint}`, fix: "split" });
+      }
     }
   } else if (req.camera && sheet) {
     if (req.drive || req.speech) return no({ kind: "fit", reason: "Keeps a clip's camera, so it doesn't copy movement or lip-sync as well" });
     if (req.start) return no({ kind: "fit", reason: "Keeps a clip's camera from reference pictures, not from a start frame: give the picture as a reference" });
   }
   if (req.start && !model.takes.start) return no({ kind: "fit", reason: "Doesn't start from a picture" });
-  if (req.end && !req.start) return no({ kind: "fit", reason: "An end frame needs a start frame too", fix: "drop-end" });
+  if (req.end && !req.start && !model.takes.endOnly) return no({ kind: "fit", reason: "An end frame needs a start frame too", fix: "drop-end" });
   if (req.end && !model.takes.end) return no({ kind: "fit", reason: "Doesn't take an end frame", fix: "drop-end" });
-  const refs = (req.packedRefs?.length ?? req.refs?.length ?? 0) + (sheet ? 1 : 0);
+  if (req.end && !req.start && allRefs) return no({ kind: "fit", reason: "A locked last frame cannot be combined with references", fix: "drop-refs" });
   const maxRefs = model.takes.refs ?? 0;
   if (req.op === "video" && req.start && refs > 0 && !model.takes.startWithRefs) {
     return no({
@@ -749,20 +809,22 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     });
   }
   let seconds: number | undefined;
-  if (req.op === "video") {
+  if (shape === "edit") {
+    // Native edits follow the source duration, including fractional seconds. There is no output length parameter.
+    seconds = Math.round(followed! * 1000) / 1000;
+  } else if (req.op === "video") {
     const l = lengthFor(model, req.seconds, spareOf(req));
     if ("why" in l) return no(l.why);
     seconds = l.seconds;
   }
   let aspect: string | undefined;
-  // A take that starts from a picture comes out the picture's shape.
-  if (!req.start) {
+  // Locked frames and source edits determine their own aspect.
+  if (!req.start && !req.end && !sourceBased) {
     const a = aspectFor(model, req.aspect);
     if ("why" in a) return no(a.why);
     aspect = a.aspect;
   }
 
-  const shape = shapeOf(req);
   const state = (r: ModelRoute): ServiceState => services[r.via] ?? { label: r.via, state: "missing" };
   const asked = model.routes.filter((r) => r.endpoints[shape] && (!req.via || r.via === req.via));
   if (!asked.length && req.via) return no({ kind: "fit", reason: `${model.label} doesn't run on ${services[req.via]?.label ?? req.via}` });
@@ -779,6 +841,8 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     talk: "a picture to make talk",
     dub: "a clip to change the mouths in",
     camera: "a clip whose camera to keep",
+    edit: "a clip to edit",
+    extend: "a clip to extend",
     finalize: "a draft to finalize",
   };
   if (!there.length) return no({ kind: "fit", reason: `Nowhere runs ${model.label} with ${given[shape]}` });
@@ -789,7 +853,7 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   const takesAudioHere = (r: ModelRoute) => {
     if (!audioRefs) return true;
     const t = audioOn(r);
-    if (t && !checkAudioRefs(audioRefs, t)) return true;
+    if (t && !checkAudioRefs(audioRefs, t, tolerance)) return true;
     // Routes without audio_urls (Tein Seedance 2.5) can still carry voice-timbre refs muxed into a black-screen MP4 reference_video.
     if (t === false && r.voiceVideoFallback && voiceOnlyAudio && !!r.endpoints.camera && videoCount + audioRefs.length <= maxVids) {
       return true;
@@ -805,7 +869,7 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     if (audioRefs && there.every((r) => !takesAudioHere(r))) {
       if (there.every((r) => audioOn(r) === false)) return no({ kind: "fit", reason: `Doesn't take reference audio on ${places}${alt}` });
       const firstLimit = there.map(audioOn).find((t): t is AudioTake => !!t);
-      const why = firstLimit ? checkAudioRefs(audioRefs, firstLimit) : undefined;
+      const why = firstLimit ? checkAudioRefs(audioRefs, firstLimit, tolerance) : undefined;
       return no({ kind: "fit", reason: `${why?.reason ?? "Audio references exceed the limit"} on ${places}${alt}`, ...(why?.fix ? { fix: why.fix } : {}) });
     }
     const what = req.end && there.every((r) => r.takes?.end === false) ? "an end frame" : "this many references";
@@ -820,7 +884,7 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   const routes = timed.filter((x): x is { r: ModelRoute; seconds?: number } => !("why" in x));
   if (!routes.length) return no((timed[0] as { why: Why }).why);
 
-  const needsVideo = shape === "camera";
+  const needsVideo = shape === "camera" || sourceBased;
   const needsAudio = !!audioRefs?.length || !!req.speech;
   const hostLabel = (id: string) => services[id]?.label ?? ({ fal: "fal", higgsfield: "Higgsfield", tein: "Tein", runway: "Runway" }[id] ?? id);
   const stagingBlock = (r: ModelRoute): { hosts: string[]; kind: "video" | "audio" | "both" } | undefined => {
@@ -840,17 +904,23 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   const rank = (via: string) => (OWN_HARDWARE.includes(via) ? 0 : preferred && via === preferred ? 1 : 2);
   const ready = routes
     .filter(({ r }) => state(r).state === "ready" && !unusable(r) && !stagingBlock(r))
-    .map(({ r, seconds }) => ({ r, seconds, usd: costOn(r, req.op, seconds, count, req.quality, referenceVideoSeconds(r, req)), balance: (state(r) as { balanceUsd?: number }).balanceUsd }))
+    .map(({ r, seconds }) => ({ r, seconds, usd: costOn(r, req.op, shape, seconds, count, req.quality, referenceVideoSeconds(r, req)), balance: (state(r) as { balanceUsd?: number }).balanceUsd }))
     .sort((a, b) => rank(a.r.via) - rank(b.r.via) || (a.usd ?? Infinity) - (b.usd ?? Infinity));
   const affordable = ready.filter((x) => x.balance === undefined || x.usd === undefined || x.usd <= x.balance);
   if (affordable.length) {
     const [best, ...rest] = affordable.map((x) => ({ ...x, where: state(x.r).label }));
-    const also = rest.map((x) => ({ route: x.r.via, where: x.where, usd: x.usd, ...(x.r.commercial ? { commercial: x.r.commercial } : {}), ...(x.r.note ? { note: x.r.note } : {}) }));
+    const also = rest.map((x) => ({
+      route: x.r.via, where: x.where, usd: x.usd,
+      ...(x.r.manualOnly ? { manualOnly: true } : {}),
+      ...(x.r.commercial ? { commercial: x.r.commercial } : {}),
+      ...(x.r.note ? { note: x.r.note } : {}),
+    }));
     return {
       ok: true,
       model: model.id,
       label: model.label,
       route: best!.r.via,
+      ...(best!.r.manualOnly ? { manualOnly: true } : {}),
       where: best!.where,
       ...(also.length ? { also } : {}),
       endpoint: best!.r.endpoints[shape]!,
@@ -954,23 +1024,46 @@ export type Choices = { auto?: FitOk; ready: FitOk[]; setup: Fit[]; unfit: Fit[]
 /**
  * Every model that makes this kind of thing, checked against the request. Auto is the first ready one of the tier
  * asked for (a rough or a final), preferring `preferred` (and the person's own hardware) when set, then in `ranking`
- * (model ids, best first), then in catalog order.
+ * (model ids, best first), then in catalog order. Explicit-only routes remain selectable without changing Auto.
+ * requestForModel can tailor the reference pack to each model's limits.
  */
-export function chooseModels(catalog: CatalogModel[], req: MakeRequest, services: Record<string, ServiceState>, ranking: string[] = [], preferred?: string): Choices {
+export function chooseModels(
+  catalog: CatalogModel[],
+  req: MakeRequest,
+  services: Record<string, ServiceState>,
+  ranking: string[] = [],
+  preferred?: string,
+  requestForModel?: (model: CatalogModel) => MakeRequest,
+): Choices {
   const order = (f: Fit) => {
     const m = catalog.find((x) => x.id === f.model);
     const offTier = req.quality && m?.tier && m.tier !== req.quality ? 10000 : 0;
     const offPreferred = preferred && f.ok && f.route !== preferred && !OWN_HARDWARE.includes(f.route) ? 1000 : 0;
     const i = ranking.indexOf(f.model);
-    return offTier + offPreferred + (i === -1 ? ranking.length + catalog.indexOf(m!) : i);
+    const manual = f.ok && f.manualOnly ? 100000 : 0;
+    return manual + offTier + offPreferred + (i === -1 ? ranking.length + catalog.indexOf(m!) : i);
   };
+  const automatic: FitOk[] = [];
   const fits = catalog
     .filter((m) => m.ops.includes(req.op))
-    .map((m) => fitModel(m, req, services, preferred))
+    .map((m) => {
+      const request = requestForModel?.(m) ?? req;
+      const fit = fitModel(m, request, services, preferred);
+      if (fit.ok && fit.manualOnly) {
+        // A preferred provider can put a trial route ahead of an established one on the same model.
+        // Refit just that model for Auto so the established route keeps its original price and rank.
+        const routes = m.routes.filter((r) => !r.manualOnly);
+        if (routes.length) {
+          const fallback = fitModel({ ...m, routes }, request, services, preferred);
+          if (fallback.ok) automatic.push(fallback);
+        }
+      } else if (fit.ok) automatic.push(fit);
+      return fit;
+    })
     .sort((a, b) => order(a) - order(b));
   const ready = fits.filter((f): f is FitOk => f.ok);
   return {
-    auto: ready[0],
+    auto: automatic.sort((a, b) => order(a) - order(b))[0],
     ready,
     setup: fits.filter((f) => !f.ok && f.why.kind !== "fit" && f.why.kind !== "machine"),
     unfit: fits.filter((f) => !f.ok && (f.why.kind === "fit" || f.why.kind === "machine")),

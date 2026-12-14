@@ -21,6 +21,13 @@ beforeAll(async () => {
   shot.intent = "Bridge the street and the river.";
   cut.notes = [{ id: "n1", text: "Keep the bird on the left.", status: "queued", target: { kind: "shot", shot: shot.id }, author: "you", createdAt: "2026-01-01" }];
   doc.brief.goal = "Private editorial context";
+  const sheets = ["ada-face", "ada-outfit", "jo-face", "jo-outfit", "room", "cup"];
+  doc.assets.push(...sheets.map((id) => ({ id, kind: "image" as const, path: id + ".jpg", provenance: { source: "generated" as const } })));
+  doc.cast = [
+    ...["ada", "jo"].map((id) => ({ id, name: id, kind: "character" as const, faceSheet: id + "-face", outfitSheet: id + "-outfit" })),
+    { id: "room", name: "Room", kind: "place", sheet: "room" },
+    { id: "cup", name: "Cup", kind: "prop", sheet: "cup" },
+  ];
   mkdirSync(join(root, "projects", project), { recursive: true });
   before = JSON.stringify(doc);
   writeFileSync(file, before);
@@ -80,9 +87,49 @@ it("uses generate's default count, flags the batch budget, and keeps alternative
   expect(plan).toMatchObject({ ready: false, plans: [{ ok: true, count: 2 }] });
   expect(plan.estimatedUsd).toBeGreaterThan(4);
   expect(plan.blockers.join(" ")).toMatch(/without asking/);
-  const comparison = await preview("plan_generation", { ...req, seconds: 4, count: 1, models: ["kling-4", "magi-2"] });
+  const comparison = await preview("plan_generation", { ...req, seconds: 4, count: 1, start: "viewpoint-us", refs: ["viewpoint-us"], models: ["kling-4", "magi-2"] });
   expect(comparison).toMatchObject({ ready: false, estimatedUsd: null, plans: [{ ok: true }, { ok: false }] });
   expect(comparison.plans[1].direction.join(" ")).toMatch(/synopsis/i);
+});
+
+it("quotes all four opt-in fal routes for the same ten-second camera move", async () => {
+  const req = { op: "video", prompt: "Slow push in.", quality: "final", via: "fal", count: 1,
+    refs: ["viewpoint-us"], camera: { asset: "cliff-jump", from: 0, to: 10 } };
+  for (const [model, usd] of Object.entries({ "magi-2": 1, "flux-3.1-fast": 2.1, "flux-3.1": 2.3, happywan: 4 })) {
+    const plan = await preview("plan_generation", { ...req, model });
+    expect(plan, model).toMatchObject({ ready: true, estimatedUsd: usd, plans: [{ model, via: "fal", seconds: 10, usd }] });
+  }
+});
+
+it("reserves FLUX slots for camera and sound, keeping the set, prop and two whole characters", async () => {
+  const plan = await preview("plan_generation", {
+    op: "video", prompt: "@ada hands @jo a @cup in @room.", model: "flux-3.1-fast", count: 1,
+    refs: ["viewpoint-us"], includeCastRefs: true, camera: { asset: "cliff-jump", from: 0, to: 10 },
+    audioRefs: [{ kind: "asset", asset: "cliff-jump", from: 0, to: 5 }],
+  });
+  expect(plan, JSON.stringify(plan)).toMatchObject({ ready: true, estimatedUsd: 1.1 });
+  const [take] = plan.plans;
+  expect(take.pictures).toHaveLength(5);
+  expect(take.pictures.filter((p: { composite?: unknown }) => p.composite)).toHaveLength(2);
+  expect(take.pictures).toEqual(expect.arrayContaining(["room", "cup", "viewpoint-us"].map((asset) => expect.objectContaining({ asset }))));
+  expect(take.warnings.join(" ")).toMatch(/combined face/i);
+});
+
+it("keeps a HappyWan last frame and counts input and new video separately for native extension", async () => {
+  const req = { op: "video", prompt: "A walk.", model: "happywan", via: "fal", count: 1 };
+  const landing = await preview("plan_generation", { ...req, end: "viewpoint-us", seconds: 45 });
+  expect(landing).toMatchObject({ ready: true, estimatedUsd: 2.25, plans: [{ seconds: 45, pictures: [{ asset: "viewpoint-us", as: "end" }] }] });
+  const next = await preview("plan_generation", { ...req, seconds: 6, extend: { asset: "cliff-jump", from: 4, to: 7 } });
+  expect(next, JSON.stringify(next)).toMatchObject({ ready: true, estimatedUsd: 0.45, plans: [{ seconds: 6, referenceVideoSeconds: 3 }] });
+});
+
+it("estimates a selected native HappyWan edit including the original clip and its return", async () => {
+  const result = await client.callTool({ name: "restyle_clip", arguments: {
+    project, asset: "cliff-jump", from: 1, to: 6, props: "Change the hat.", estimate: true, model: "happywan", via: "fal", quality: "final",
+  } });
+  const [{ text }] = result.content as [{ text: string }];
+  expect(text).toMatch(/HappyWan on fal.*\$2.00/);
+  expect(text).toContain("0.2s");
 });
 
 it("reports a lost lock and describes Tein's voice reference as the real adapter does", async () => {

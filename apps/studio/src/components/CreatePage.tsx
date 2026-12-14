@@ -15,9 +15,11 @@ import {
   draftOf,
   finalizableDraft,
   lookAssets,
+  pictureBudget,
   PREVIS_BY_ID,
   PREVIS_MOVES,
   resolveTimeline,
+  sharedCastPictures,
   type Asset,
   type AudioRefRole,
   type CastMember,
@@ -62,9 +64,10 @@ function modelBadges(m: CatalogModel | undefined): string[] {
     else out.push("Prompt only");
     return out;
   }
-  if (m.takes.start) out.push(m.takes.end ? "Start + End" : "Start frame");
+  if (m.takes.start) out.push(m.takes.endOnly ? "Start, end or both" : m.takes.end ? "Start + End" : "Start frame");
   if (m.takes.startWithRefs) out.push("Start + Refs");
-  if (m.takes.refs) out.push(`Up to ${m.takes.refs} refs`);
+  if (m.takes.maxTotalRefs) out.push(`${m.takes.maxTotalRefs} refs across images, video and audio`);
+  else if (m.takes.refs) out.push(`Up to ${m.takes.refs} refs`);
   if (m.takes.camera) out.push("Blockout video");
   else if (m.takes.refs) out.push("16-frame sheet");
   if (m.takes.drive) out.push("Motion copy");
@@ -266,7 +269,7 @@ export function CreatePage({
   const pickedModelId = pickOf(modelPick).model;
   const pickedCatalogModel = pickedModelId ? CATALOG.find((m) => m.id === pickedModelId) : undefined;
   const activeStart = op === "video" && (inputMode === "board" || inputMode === "drive" || (inputMode === "speech" && !(speechDub && showingVideo))) ? start : undefined;
-  const activeEnd = op === "video" && inputMode === "board" && activeStart ? end : undefined;
+  const activeEnd = op === "video" && inputMode === "board" && (activeStart || pickedCatalogModel?.takes.endOnly) ? end : undefined;
   const boardRefs = useMemo(() => refs.filter((id) => id !== activeStart && id !== activeEnd), [refs, activeStart, activeEnd]);
   const boardHasStartWithRefs = op === "video" && inputMode === "board" && (boardCastRefs || (!!pickedCatalogModel?.takes.startWithRefs && boardRefs.length > 0));
   const activeRefs =
@@ -347,7 +350,8 @@ export function CreatePage({
       )
     : (activeRoute?.takes?.refs ?? catalogModel?.takes.refs ?? 10);
   const frameCount = op === "video" && inputMode === "board" && activeStart && (supportsStartWithRefs || boardCastRefs) ? 1 + (activeEnd ? 1 : 0) : 0;
-  const refCap = Math.max(0, maxRefs - frameCount);
+  const refCap = pictureBudget(maxRefs - frameCount, catalogModel?.takes.maxTotalRefs,
+    op === "video" && inputMode === "blockout" ? blockoutMode : undefined, 0, activeAudioRefs.length);
   const routeAudio = activeRoute?.takes?.audio;
   const audioLimits = routeAudio === false ? undefined : routeAudio ?? catalogModel?.takes.audio;
   const maxAudioRefs = audioLimits?.max ?? 5;
@@ -377,10 +381,10 @@ export function CreatePage({
   // Auto-resolved cast pictures packaged for this model + route, merged right after any manual references (e.g. opening board still).
   const autoCastPics = useMemo(() => {
     if (!activeIncludeCast || refCap <= 0) return [];
-    const blockoutSheetSlots = op === "video" && inputMode === "blockout" && blockoutMode === "sheet" ? 1 : 0;
-    const room = Math.max(0, refCap - activeRefs.length - blockoutSheetSlots);
-    if (room <= 0) return [];
+    const room = Math.max(0, refCap - activeRefs.length);
     const already = new Set([...activeRefs, ...(activeStart ? [activeStart] : []), ...(activeEnd ? [activeEnd] : [])]);
+    if (catalogModel?.takes.maxTotalRefs) return sharedCastPictures(castOf(prompt, p.cast), p.cast, castPackFor(catalogModel, activeRoute), room, already);
+    if (!room) return [];
     return castPictures(castOf(prompt, p.cast), { max: room, strategy: castPackFor(catalogModel, activeRoute), cast: p.cast }).filter(
       (x) => x.composite || !already.has(x.asset),
     );
@@ -511,7 +515,7 @@ export function CreatePage({
   const aspects = [...new Set([...p.formats.map((f) => aspectOf(f.width, f.height)), "16:9", "9:16", "1:1", "4:5"])];
   const what = op === "image" ? (count === 1 ? "still" : "stills") : `${quality} ${count === 1 ? "clip" : "clips"}`;
   const missingBlockout = op === "video" && inputMode === "blockout" && !hasShotBlockout && !legacyCut;
-  const missingStart = op === "video" && (inputMode === "board" || inputMode === "drive") && !activeStart;
+  const missingStart = op === "video" && (inputMode === "board" || inputMode === "drive") && !activeStart && !activeEnd;
   const missingDrive = op === "video" && inputMode === "drive" && !drive;
   const totalCount = comparingStills ? count * stillFits.length : finalizing ? 1 : count;
   const totalCostLabel = comparingStills ? stillPrice : chosenFit?.usd !== undefined ? cost(chosenFit) : "";
@@ -719,7 +723,7 @@ export function CreatePage({
               )}
               {op === "video" && !shot && (
                 <label className="small seconds" title="Clip length in seconds">
-                  <input type="number" min={2} max={30} step={1} value={seconds} onChange={(e) => setSeconds(Math.max(2, Math.min(30, Number(e.target.value) || 5)))} />s
+                  <input type="number" min={2} max={45} step={1} value={seconds} onChange={(e) => setSeconds(Math.max(2, Math.min(45, Number(e.target.value) || 5)))} />s
                 </label>
               )}
               {!shot && !(op === "video" && activeStart) && (
@@ -821,7 +825,7 @@ export function CreatePage({
                     </div>
                   ) : (
                     <div className="slot-empty">
-                      <p className="dim small">Settle a cheap board still first so framing, cast and lighting are locked before spending video tokens.</p>
+                      <p className="dim small">{takesEnd && catalogModel?.takes.endOnly ? "Leave this empty to direct the shot toward the end frame alone." : "Settle a cheap board still first so framing, cast and lighting are locked before spending video tokens."}</p>
                       <div className="make-row">
                         <button
                           className="primary small"
@@ -845,7 +849,7 @@ export function CreatePage({
               )}
 
               {/* End Frame slot (only when model & route support it) */}
-              {takesEnd && activeStart && (
+              {takesEnd && (activeStart || catalogModel?.takes.endOnly) && (
                 <div className={`slot-card ${overSlot === "end" ? "over" : ""}`} {...dropAsset("end")}>
                   <div className="slot-head">
                     <strong>End frame</strong> <span className="dim small">(optional)</span>

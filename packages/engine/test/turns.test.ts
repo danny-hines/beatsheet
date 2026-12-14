@@ -42,6 +42,16 @@ describe("what a turn changed", () => {
 });
 
 describe("answers", () => {
+  it("keeps model comparisons together and leaves unselected generation groups alone", () => {
+    const make = { op: "video" as const, model: "happywan", ask: {}, cut: "main", shot: "s1", label: "HappyWan", where: "fal", count: 1, pictures: [], told: "Push in." };
+    const options = [{ id: "a", label: "Sheet", make }, { id: "b", label: "Video", make }];
+    const ask = { kind: "choose" as const, multiple: true, message: "Compare guides", options, questions: [{ id: "more", message: "Compare continuity", options }] };
+    const msg = answerMessage("trip", { who: "you", since: "", cut: "main", ask }, { picks: ["a", "b"] });
+    expect(msg).not.toContain("own cut");
+    expect(msg).toContain("No takes selected");
+    expect(msg).not.toContain("your call");
+  });
+
   it("put what the person typed before the notes", () => {
     const msg = answerMessage("trip", { who: "you", since: "", cut: "main" }, { text: "punchier please", notes: "(Attached: 2 beatsheet notes …)" });
     expect(msg).toBe("punchier please\n\n(Attached: 2 beatsheet notes …)");

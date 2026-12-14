@@ -26,6 +26,43 @@
  */
 import { HTTPS_AUDIO_HOSTS, HTTPS_VIDEO_HOSTS, type CatalogModel } from "./make.ts";
 
+// fal.ai/flux-3.1-video (13 December 2026). Use list prices, excluding the launch promotion. Fast and Quality
+// are separate generations. Both make 720p roughs and upscale to 1080p for finals.
+function fluxVideo(fast: boolean): CatalogModel {
+  const id = fast ? "flux-3.1-fast" : "flux-3.1";
+  const base = "blackforestlabs/flux-3.1" + (fast ? "/fast" : "");
+  return {
+    id,
+    label: `FLUX 3.1 Video ${fast ? "Fast" : "Quality"}`,
+    by: "Black Forest Labs",
+    note: "5 to 20 seconds with sound. Use a locked opening or up to eight references across pictures, video and audio. Switching between Fast and Quality generates a new take.",
+    ops: ["video"],
+    // Only the first 20s of each clip are used, even when the service accepts a longer upload.
+    takes: {
+      start: true, refs: 8, maxTotalRefs: 8, camera: { min: 0, max: 20 }, maxVideos: 8,
+      audio: { max: 8, minSeconds: 0, maxSeconds: 20, maxTotalSeconds: 160 },
+    },
+    lengths: Array.from({ length: 16 }, (_, i) => i + 5),
+    aspects: ["16:9", "21:9", "2:1", "4:3", "1:1", "3:4", "9:16", "9:21"],
+    sound: true,
+    routes: [{
+      via: "fal",
+      manualOnly: true,
+      shape: id,
+      endpoints: {
+        text: `${base}/text-to-video`,
+        start: `${base}/image-to-video`,
+        refs: `${base}/reference-to-video`,
+        camera: `${base}/reference-to-video`,
+      },
+      price: fast
+        ? { perSecond: 0.10, finalPerSecond: 0.20, refs: { perSecond: 0.11, finalPerSecond: 0.21 } }
+        : { perSecond: 0.12, finalPerSecond: 0.22, refs: { perSecond: 0.13, finalPerSecond: 0.23 } },
+      note: "720p roughs, upscaled 1080p finals. Reference requests cost 1¢ more per output second. Input video seconds are free.",
+    }],
+  };
+}
+
 export const CATALOG: CatalogModel[] = [
   {
     id: "nano-banana-2.1",
@@ -349,10 +386,10 @@ export const CATALOG: CatalogModel[] = [
     id: "magi-2",
     label: "MAGI-2",
     by: "Sand.ai",
-    note: "Tied #1 in blind votes from a board at 8¢/s for 1080p (25 fps): 4 to 30 seconds with its own sound, up to 10 reference pictures, reference audio, and keeps a blockout's camera.",
+    note: "4 to 30 seconds at 1080p with sound, up to 10 reference pictures, reference audio and video blockouts. 8¢/s on Higgsfield or 10¢/s on fal.",
     ops: ["video"],
-    // No tier: 1080p only at $0.08/s, cheaper than most roughs and finals both. Reference videos: 2–30s (up to 5, ≤30s combined). Reference audio: up to 5 clips, 2–30s each, ≤30s combined.
-    takes: { start: true, end: true, refs: 10, camera: { min: 2, max: 30 }, maxVideos: 5, audio: { max: 5, minSeconds: 2, maxSeconds: 30, maxTotalSeconds: 30 } },
+    // The five video and five audio references have independent 30s budgets.
+    takes: { start: true, end: true, refs: 10, camera: { min: 2, max: 30 }, maxVideos: 5, maxVideoSeconds: 30, audio: { max: 5, minSeconds: 2, maxSeconds: 30, maxTotalSeconds: 30 } },
     maxPromptChars: 15000,
     lengths: Array.from({ length: 27 }, (_, i) => i + 4),
     aspects: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
@@ -375,8 +412,56 @@ export const CATALOG: CatalogModel[] = [
         price: { perSecond: 0.08 },
         note: "1080p only at 25 fps, flat 8¢/s including blockouts, reference audio and sound (no separate 480p rough tier).",
       },
+      // fal.ai/models/sand-ai/magi-2/reference-to-video and its /api (13 December 2026).
+      {
+        via: "fal",
+        manualOnly: true,
+        shape: "magi-2",
+        endpoints: {
+          text: "sand-ai/magi-2/text-to-video",
+          start: "sand-ai/magi-2/image-to-video",
+          refs: "sand-ai/magi-2/reference-to-video",
+          camera: "sand-ai/magi-2/reference-to-video",
+        },
+        price: { perSecond: 0.10 },
+        note: "1080p at 10¢ per output second, including sound and reference videos.",
+      },
     ],
   },
+  {
+    id: "happywan",
+    label: "HappyWan",
+    by: "Alibaba",
+    note: "2 to 45 seconds with sound. Lock the first frame, last frame or both, or guide a sequence with up to 50 pictures, 10 videos and 10 audio clips. Video and audio each have a 45-second input limit.",
+    ops: ["video"],
+    takes: {
+      start: true, end: true, endOnly: true, refs: 50, camera: { min: 2, max: 45 }, maxVideos: 10, maxVideoSeconds: 45,
+      audio: { max: 10, minSeconds: 2, maxSeconds: 45, maxTotalSeconds: 45 },
+    },
+    maxPromptChars: 25000,
+    lengths: Array.from({ length: 44 }, (_, i) => i + 2),
+    aspects: ["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"],
+    sound: true,
+    // fal.ai/models/alibaba/happy-wan/{reference-to-video,edit-video,extend-video}/api (13 December 2026).
+    // Standard bills all video seconds at one rate. Prime's separate input and output rates don't apply here.
+    routes: [{
+      via: "fal",
+      manualOnly: true,
+      shape: "happywan",
+      endpoints: {
+        text: "alibaba/happy-wan/text-to-video",
+        start: "alibaba/happy-wan/image-to-video",
+        refs: "alibaba/happy-wan/reference-to-video",
+        camera: "alibaba/happy-wan/reference-to-video",
+        edit: "alibaba/happy-wan/edit-video",
+        extend: "alibaba/happy-wan/extend-video",
+      },
+      price: { perSecond: 0.05, finalPerSecond: 0.20, camera: { perSecond: 0.05, finalPerSecond: 0.20 } },
+      note: "Standard bills each second of input and output video at 5¢ for 480p roughs and 20¢ for 1080p finals. Pictures and audio are free.",
+    }],
+  },
+  fluxVideo(true),
+  fluxVideo(false),
   {
     id: "wan-3",
     label: "Wan 3.0",

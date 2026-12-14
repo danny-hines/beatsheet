@@ -4,13 +4,28 @@ What we know about the image and video models beatsheet could use, and what we t
 
 What beatsheet offers today is the catalog. This page is the field around it and our opinions, marked with how sure we are. Our own side-by-side tests (at the end) haven't been run yet; when they are, their results outrank everything below. The first evidence from a real project is in [From real work](#from-real-work).
 
+## December 13, 2026 · New fal options
+
+**Auto keeps its existing choices.** To try a new route, use the model ID below with `via: "fal"` and `count: 1` in `plan_generation`. Check the packed references, visible timing and estimate before sending the same request to `generate`. These are provider specifications and list prices in USD, excluding promotions. We checked planning offline. The November rankings and project results below remain historical.
+
+| Model ID | When to try it | Rough / final per second |
+|---|---|---|
+| [`magi-2`](https://fal.ai/models/sand-ai/magi-2/reference-to-video) | A 4–30 s camera move with a video guide. Up to 10 pictures, 5 videos and 5 audio clips. Video and audio each get 30 s total. | $0.10 at 1080p either way. [Higgsfield](https://open.higgsfield.ai/models/sand/magi-2/reference-to-video/playground) stays eligible for Auto at $0.08. |
+| [`happywan`](https://fal.ai/models/alibaba/happy-wan/reference-to-video) | A 2–45 s sequence with up to 50 pictures, 10 videos and 10 audio clips. Video and audio each get 45 s total. Or lock the first frame, the last frame or both without references. | $0.05 at 480p / $0.20 at 1080p for **each input and output video second**. |
+| [`flux-3.1-fast`](https://fal.ai/models/blackforestlabs/flux-3.1/fast/reference-to-video) | A 5–20 s shot with a few distinct references. A blockout, two pictures and music use four of eight shared slots. | $0.10 / $0.20 from text or a locked opening, $0.11 / $0.21 with references. |
+| [`flux-3.1`](https://fal.ai/models/blackforestlabs/flux-3.1/reference-to-video) | A separate Quality take of the same shot. Both [FLUX modes](https://fal.ai/flux-3.1-video) generate at 720p and upscale finals to 1080p. | $0.12 / $0.22 from text or a locked opening, $0.13 / $0.23 with references. |
+
+**Compare the actual guide.** With a 10 s MP4 blockout, one 10 s 1080p take costs about $1 on fal MAGI-2, $4 on HappyWan, $2.10 on FLUX Fast and $2.30 on FLUX Quality. A 16-frame sheet cuts HappyWan to $2 and frees the video budget for speaking cast references. MAGI-2 and FLUX bill output seconds only. Check the motion against the guide before choosing a take.
+
+**For a shot already in the edit**, preview `ltx_clip` on fal. [LTX 2.5 Shot Edit](https://fal.ai/models/lightricks/ltx-2.5/shot-edit/api) carries a correction from 1–10 edited frames through up to 241 frames at 20–30 fps. [Reframe](https://fal.ai/ltx-vfx) fills in the surroundings for a different aspect ratio, up to 60 s. Five seconds of 1080p footage costs about [$0.85 for Shot Edit](https://fal.ai/models/lightricks/ltx-2.5/shot-edit) or $1 for Reframe, excluding any still edits. Each returns a clip version with the source sound and leaves shot selection alone.
+
 ## How to pick
 
 1. **Rule out before ranking.** Refusals and licenses remove more models than quality does.
    - A real person in the shot (a cast member made from their own photos): not Seedance on fal (refuses real faces by policy since February 2026) and not Gemini Omni Flash (blocked a developer's own footage). Seedance 2.5 through Tein does take them: Tein keeps the faces in the pictures it's given (`pass_faces`), and a selfie came through as a start frame and as a reference on 19 November 2026 (two 4-second 480p takes, one photo; nothing longer or at 1080p was tried). Tein's terms want each real person's consent.
    - Where the person is: MiniMax H3's open weights aren't licensed in the US, EU, UK or South Korea (see Licenses).
    - Mature content: hosted models soften implied violence and refuse gore; blood stays on the person's own card (Wan 2.2, LTX-2.5). For stills, GPT Image refuses fights and blood with people from real photos.
-   - Length: past 15 seconds in one take, only MAGI-2, Seedance 2.5, Wan 3.0 and Kling 4.0 (all to 30 s).
+   - For longer takes, FLUX 3.1 goes to 20 s, MAGI-2, Seedance 2.5, Wan 3.0 and Kling 4.0 to 30 s, and HappyWan to 45 s. Choose HappyWan explicitly for anything past 30 s.
    - Directing mode (References vs. locked start frame vs. text): rankings differ (Wan 3.0 is first from text, ninth from a locked still; Seedance 2.5 and MAGI-2 tie #1 on I2V and also excel at multi-reference R2V). For most character and action shots, **References mode** (`refs: ["board"], includeCastRefs: true` — or `includeCastRefs: true` with a detailed prompt and no locked start frame) outperforms start-frame-only I2V because mid-action stills aren't frozen as frame 1 and decoupled `@cast` face/outfit sheets anchor likeness throughout motion (supported on MAGI-2, Wan 3.0, Seedance 2.5 / Flash / 2.0 Mini, Kling 4.0, MiniMax H3, HappyHorse 1.1). Reserve locked `start` frames for seamless clip continuations (`still_from_clip`), calm/establishing/lettered shots, exact A→B transitions (`start` + `end`), `drive`, or `speech` — and use Kling 4.0 when a shot needs *both* a locked `start` (+ `end`) and `includeCastRefs: true`.
 2. **Rank by the kind of shot** (the table below).
 3. **Rough and final from one family**, so the take the person picked survives: Seedance 2.5's draft completes into its 1080p final; Wan 3.0 at 480p then 1080p with the same seed; H3 Max Turbo then H3 Max. A rough from another family only blocks the shot out.
@@ -137,7 +152,9 @@ Two people talking in one shot: MultiTalk on fal and InfiniteTalk's two-speaker 
 
 Alongside dedicated lip-sync (`speech`), multimodal video models on `reference-to-video` accept reference audio clips (`audioRefs`: cut music slice, voiced lines, character voice timbre from `cast.voiceSample`/`cast.heard`, or any audio/video asset slice) combined with reference pictures and 3D camera blockouts:
 
-- **MAGI-2 (Higgsfield):** `audio_urls` — up to 5 clips, 2–30 s each, ≤30 s combined, flat $0.08/s. Accepts `audio_urls` even with `generate_audio: false`, which beatsheet sets automatically for timeline-synced `"music"` and `"speech"` references.
+- **MAGI-2** accepts up to 5 clips of 2–30 s each, 30 s combined. Higgsfield uses `audio_urls` and fal uses [`reference_audio_urls`](https://fal.ai/models/sand-ai/magi-2/reference-to-video/api). Both get `generate_audio: false` for music and speech from the timeline.
+- **HappyWan** takes [up to 10 audio clips](https://fal.ai/models/alibaba/happy-wan/reference-to-video/api) of 2–45 s each, 45 s combined. Native extension accepts video only.
+- **FLUX 3.1** shares [eight slots](https://fal.ai/models/blackforestlabs/flux-3.1/reference-to-video/api) across all media. Trim each audio and video input to 20 s or less. Beatsheet strips generated audio on import when the cut supplies the music or speech.
 - **Seedance 2.5:** up to 10 clips / ≤30 s on fal (`audio_urls`, `@Audio1`…) and Higgsfield (`audio_urls`); up to 3 clips / ≤15 s on Runway (`referenceAudio`) and OpenRouter (`input_references` `audio_url`, also Seedance 2.5 Flash & 2.0 Mini; OpenRouter requires public HTTPS URLs for `video_url` and `audio_url`, which beatsheet stages temporarily via a connected fal, Higgsfield, or Tein CDN). Not enabled on Tein (`takes.audio: false`). No extra surcharge for audio-only references without video input.
 - **Wan 3.0:** up to 5 clips / ≤30 s on Higgsfield (`audio_urls`), up to 5 clips / ≤15 s on fal (`reference_audio_urls`), and up to 3 clips / ≤15 s on Runway (`referenceAudio`). Not enabled on OpenRouter.
 - **MiniMax H3:** up to 3 clips / ≤15 s on Runway (`referenceAudio` on `hailuo3`). Not available on fal, OpenRouter or ComfyUI.

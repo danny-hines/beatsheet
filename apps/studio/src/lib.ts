@@ -259,6 +259,7 @@ const TOOL_WORDS: Record<string, string> = {
   storyboard_sheet: "building storyboard sheet",
   match_grade: "matching color grade",
   restyle_clip: "restyling a clip",
+  ltx_clip: "editing a clip with LTX",
   render_blender: "rendering in Blender",
   review_cut: "reviewing the cut",
   render: "rendering",

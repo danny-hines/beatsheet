@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
-import type { AudioRefRole, Quality } from "@beatsheet/schema";
+import { aspectOf, CATALOG, type AudioRefRole, type MakeRequest, type Quality } from "@beatsheet/schema";
 import { sizeFor } from "./direct.ts";
 
 const QUEUE = process.env.BEATSHEET_FAL_QUEUE ?? "https://queue.fal.run";
@@ -105,7 +105,7 @@ export async function falUpload(key: string, file: string): Promise<string> {
 }
 
 /** What a reference video guides: a raw clip's camera, a 3D blockout, a clip being relit, a clip being restyled, a character swap, a clay facial performance, multi-angle re-angling, or seamless extension. */
-export type CameraKind = "clip" | "blockout" | "relight" | "restyle" | "swap" | "perform" | "reangle" | "extend";
+export type CameraKind = NonNullable<MakeRequest["cameraKind"]>;
 
 /** A multimodal reference audio clip sent alongside reference pictures/videos (e.g. music rhythm, spoken lines, voice timbre, ambience). */
 export type FalAudioRef = { url: string; role?: AudioRefRole; label?: string };
@@ -237,6 +237,26 @@ export const audioLine = (refs: FalAsk["audioRefs"], name: (n: number, total: nu
   return ` ${parts.join(" ")}`;
 };
 
+/** HappyWan, MAGI-2 and FLUX 3.1 count images, videos and audio separately, starting at 1. */
+function numberedPrompt(ask: FalAsk): string {
+  // A camera sheet already has its own direction. castPrompt numbers any cast pictures from Image 2.
+  const pictures = ask.prompt.endsWith(SHEET_LINE) ? ask.prompt : withRefs(ask, (n) => `Image ${n}`);
+  const videos = videoRefLines(ask.videoRefs, ask.camera ? 2 : 1, (n) => `Video ${n}`);
+  return `${pictures}${cameraLine(ask.camera, "Video 1")}${videos}${audioLine(ask.audioRefs, (n) => `Audio ${n}`)}`;
+}
+
+/** HappyWan and MAGI-2 use reference_*_urls. On HappyWan edit and extend, Video 1 has its own field. */
+function referenceUrls(ask: FalAsk, separateSource = false) {
+  const videos = allVideoUrls(ask);
+  const source = separateSource ? videos.shift() : undefined;
+  return {
+    ...(source ? { video_url: source } : {}),
+    ...(ask.refs?.length ? { reference_image_urls: ask.refs } : {}),
+    ...(videos.length ? { reference_video_urls: videos } : {}),
+    ...(ask.audioRefs?.length ? { reference_audio_urls: ask.audioRefs.map((a) => a.url) } : {}),
+  };
+}
+
 /** Whole seconds, for models that only make those. */
 export const whole = (seconds: number | undefined) => Math.ceil((seconds ?? 5) - 1e-6);
 
@@ -313,6 +333,51 @@ export function falInput(shape: string, ask: FalAsk): Record<string, unknown> {
         ...(ask.start ? { start_image_url: ask.start } : ask.aspect ? { aspect_ratio: ask.aspect } : {}),
         ...(ask.end ? { end_image_url: ask.end } : {}),
         ...(ask.seed !== undefined ? { seed: ask.seed } : {}),
+      };
+    }
+    case "happywan": {
+      // The edit inherits its source's duration and framing. Extend returns only the requested new seconds.
+      const edit = ask.camera?.kind === "restyle";
+      const extend = ask.camera?.kind === "extend";
+      if (extend && (ask.refs?.length || ask.audioRefs?.length)) throw new FalError("HappyWan extension accepts only video references", true);
+      return {
+        prompt: numberedPrompt(ask),
+        resolution: ask.quality === "final" ? "1080p" : "480p",
+        audio: !ask.muteAudio,
+        ...(!edit ? { duration: whole(ask.seconds) } : {}),
+        ...(!edit && !extend && !ask.start && !ask.end && ask.aspect ? { aspect_ratio: ask.aspect } : {}),
+        ...(ask.start ? { start_image_url: ask.start } : {}),
+        ...(ask.end ? { end_image_url: ask.end } : {}),
+        ...referenceUrls(ask, edit || extend),
+      };
+    }
+    case "flux-3.1":
+    case "flux-3.1-fast": {
+      // fal selects Fast or Quality by endpoint. Both always generate sound and take a duration string, no seed.
+      const videos = allVideoUrls(ask);
+      return {
+        prompt: numberedPrompt(ask),
+        duration: String(whole(ask.seconds)),
+        resolution: ask.quality === "final" ? "1080p" : "720p",
+        ...(ask.start ? { image_url: ask.start } : ask.aspect ? { aspect_ratio: ask.aspect } : {}),
+        ...(ask.refs?.length ? { image_urls: ask.refs } : {}),
+        ...(videos.length ? { video_urls: videos } : {}),
+        ...(ask.audioRefs?.length ? { audio_urls: ask.audioRefs.map((a) => a.url) } : {}),
+      };
+    }
+    case "magi-2": {
+      // 1080p only. Even image-to-video defaults to 16:9, so ask for the closest supported board shape.
+      const [w, h] = (ask.aspect ?? "").split(":").map(Number);
+      const aspect = w && h ? aspectOf(w, h, CATALOG.find((m) => m.id === shape)!.aspects) : undefined;
+      return {
+        prompt: numberedPrompt(ask),
+        duration: whole(ask.seconds),
+        ...(aspect ? { aspect_ratio: aspect } : {}),
+        ...(ask.muteAudio ? { generate_audio: false } : {}),
+        ...(ask.start ? { image_url: ask.start } : {}),
+        ...(ask.end ? { end_image_url: ask.end } : {}),
+        ...(ask.seed !== undefined ? { seed: ask.seed } : {}),
+        ...referenceUrls(ask),
       };
     }
     case "seedance-2.5": {

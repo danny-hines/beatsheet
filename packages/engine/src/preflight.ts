@@ -60,6 +60,12 @@ export function planGeneration(projectId: string, asks: MakeAsk[], anyway = fals
         ((ask.shot && j.shot === ask.shot) || (ask.sheet && j.sheet === ask.sheet)));
       if (pending.length) warnings.push(`Check jobs ${pending.map((j) => j.id).join(", ")} already in progress before ordering more takes.`);
       if (ask.op === "video" && !req.draft) {
+        if (route?.endpoints.edit === fit.endpoint)
+          warnings.push("The edit can be about 0.2s shorter than the source. Check the last frames and audio sync before replacing the shot.");
+        if (model.takes.maxTotalRefs && take.pictures.some((pic) => pic.composite))
+          warnings.push("This plan uses combined face and outfit references. Check the picture order and character roles before generating.");
+        if (fit.model.startsWith("flux-3.1") && req.quality === "final")
+          warnings.push("FLUX upscales 720p to deliver 1080p. A new generation can change the approved performance.");
         if (ask.start && !take.pictures.some((pic) => pic.as === "start")) warnings.push("The start is not locked in this mode. Check the pictures and their roles.");
         if (ask.end && !take.pictures.some((pic) => pic.as === "end")) warnings.push("The end frame will not be sent in this mode.");
         if (context?.reusableDraft) warnings.push(`To keep the selected performance, finalize with fromDraft: "${context.selected}" instead of re-rolling.`);

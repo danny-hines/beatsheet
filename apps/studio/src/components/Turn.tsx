@@ -78,9 +78,9 @@ export async function answer(body: { picks?: string[]; also?: Record<string, str
     if (res.status === 409) actions.setSettingsOpen(true);
     return;
   }
-  // A take a picked option planned that couldn't start: the agent hears why too, and nothing was spent.
+  // Other selected takes may already be running if one option failed.
   const { unstarted } = (await res.json().catch(() => ({}))) as { unstarted?: string[] };
-  if (unstarted?.length) setState({ notice: `${unstarted.join(" ")} Nothing was spent.` });
+  if (unstarted?.length) setState({ notice: unstarted.join(" ") });
   actions.setSide("agent");
 }
 
@@ -191,6 +191,15 @@ function Choose({ ask }: { ask: Extract<HandOff, { kind: "choose" }> }) {
   // The card's other questions (the look to go with the directions), each picked on its own.
   const [also, setAlso] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
+  const takesOnly = ask.options.every((o) => o.make) && (ask.questions ?? []).every((q) => q.options.every((o) => o.make));
+  const requests = [
+    ...ask.options.filter((o) => picked.includes(o.id)),
+    ...(ask.questions ?? []).flatMap((q) => q.options.filter((o) => also[q.id]?.includes(o.id))),
+  ].flatMap((o) => o.make && !o.make.started?.length ? [o.make] : []);
+  const count = requests.reduce((n, m) => n + m.count, 0);
+  const estimate = requests.every((m) => m.usd !== undefined)
+    ? ` · about $${requests.reduce((sum, m) => sum + m.usd!, 0).toFixed(2)}`
+    : "";
   const toggle = (multiple: boolean | undefined) => (p: string[], id: string) => (multiple ? (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]) : [id]);
   return (
     <>
@@ -202,18 +211,20 @@ function Choose({ ask }: { ask: Extract<HandOff, { kind: "choose" }> }) {
         </div>
       ))}
       <div className="turn-actions">
-        <span className="dim small">{ask.multiple ? "Pick as many as you like; each becomes its own cut." : ""}</span>
+        <span className="dim small" aria-live="polite">{takesOnly
+          ? count ? `${count} take${count === 1 ? "" : "s"}${estimate}` : "Select the takes to make."
+          : ask.multiple ? "Pick as many as you like." : ""}</span>
         <span className="spacer" />
         <button
           className="primary"
-          disabled={!picked.length || busy}
+          disabled={busy || (takesOnly ? !count : !picked.length)}
           onClick={async () => {
             setBusy(true);
             await answer({ picks: picked, also });
             setBusy(false);
           }}
         >
-          {picked.length > 1 ? `Go with these ${picked.length}` : "Go with this"}
+          {takesOnly ? "Start selected takes" : picked.length > 1 ? `Go with these ${picked.length}` : "Go with this"}
         </button>
       </div>
     </>

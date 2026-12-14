@@ -47,7 +47,7 @@ export const pickOf = (value: string): { model?: string; via?: string } => {
   return { model, ...(via ? { via } : {}) };
 };
 /** A ready model in each connected place it can run. */
-const placesOf = (f: FitOk): FitOk[] => [f, ...(f.also ?? []).map((o) => ({ ...f, route: o.route, where: o.where, usd: o.usd, commercial: o.commercial, note: o.note, also: undefined }))];
+const placesOf = (f: FitOk): FitOk[] => [f, ...(f.also ?? []).map((o) => ({ ...f, route: o.route, where: o.where, usd: o.usd, commercial: o.commercial, note: o.note, manualOnly: o.manualOnly, also: undefined }))];
 /** The fit for a pick (Auto when there's none), or nothing when that model can't make this now. */
 export function fitOf(choices: Choices | undefined, value: string): FitOk | undefined {
   if (!choices || !value) return choices?.auto;
@@ -762,7 +762,7 @@ export function ModelPicker({ choices, model, setModel }: { choices?: Choices; m
           {where && <span className="dim"> · {active.where}</span>}
         </span>
         <span className="model-row-cost">{about(active)}</span>
-        {(active.note || active.commercial) && <span className="model-row-note">{[active.commercial && commercialWords(active.commercial), active.note].filter(Boolean).join(". ")}</span>}
+        {(active.manualOnly || active.note || active.commercial) && <span className="model-row-note">{[active.manualOnly && "Trial · choose manually", active.commercial && commercialWords(active.commercial), active.note].filter(Boolean).join(". ")}</span>}
       </button>
     );
     if (places.length < 2) return <div key={f.model} className="model-item">{main}</div>;
@@ -772,7 +772,7 @@ export function ModelPicker({ choices, model, setModel }: { choices?: Choices; m
         <div className="model-routes" role="group" aria-label={`Where to run ${f.label}`}>
           {places.map((x) => {
             const on = selected && active.route === x.route;
-            const tip = [x.commercial && commercialWords(x.commercial), x.note].filter(Boolean).join(". ") || undefined;
+            const tip = [x.manualOnly && "Trial · choose manually", x.commercial && commercialWords(x.commercial), x.note].filter(Boolean).join(". ") || undefined;
             return (
               <button key={x.route} type="button" className={`chip model-route ${on ? "on" : ""}`} onClick={() => pick(`${x.model}@${x.route}`)} title={tip}>
                 {x.where}
@@ -805,7 +805,7 @@ export function ModelPicker({ choices, model, setModel }: { choices?: Choices; m
           <button role="menuitemradio" aria-checked={!model} className={`model-row ${model ? "" : "on"}`} onClick={() => pick("")}>
             <span className="model-row-name">Auto</span>
             <span className="model-row-cost">{choices?.auto ? about(choices.auto) : ""}</span>
-            <span className="model-row-note">{choices?.auto ? `Best ready for this: ${choices.auto.label} on ${choices.auto.where}` : "Nothing can make this now"}</span>
+            <span className="model-row-note">{choices?.auto ? `Best ready for this: ${choices.auto.label} on ${choices.auto.where}` : choices?.ready.length ? "Choose a trial model below" : "Nothing can make this now"}</span>
           </button>
           {!!choices?.ready.length && <h5>Ready</h5>}
           {choices?.ready.map(readyItem)}
@@ -957,7 +957,7 @@ export function MultiModelPicker({
           <button role="menuitemradio" aria-checked={!picks?.length} className={`model-row ${!picks?.length ? "on" : ""}`} onClick={() => selectOnly("")}>
             <span className="model-row-name">Auto</span>
             <span className="model-row-cost">{choices?.auto ? cost(choices.auto) : ""}</span>
-            <span className="model-row-note">{choices?.auto ? `Best ready for this: ${choices.auto.label} on ${choices.auto.where}` : "Nothing can make this now"}</span>
+            <span className="model-row-note">{choices?.auto ? `Best ready for this: ${choices.auto.label} on ${choices.auto.where}` : choices?.ready.length ? "Choose a trial model below" : "Nothing can make this now"}</span>
           </button>
           {ready.length > 0 && (
             <h5>
@@ -1001,14 +1001,14 @@ export function MultiModelPicker({
                       {showWhere && <span className="dim"> · {active.where}</span>}
                     </span>
                     <span className="model-row-cost">{cost(active)}</span>
-                    {(active.note || active.commercial) && <span className="model-row-note">{[active.commercial && commercialWords(active.commercial), active.note].filter(Boolean).join(". ")}</span>}
+                    {(active.manualOnly || active.note || active.commercial) && <span className="model-row-note">{[active.manualOnly && "Trial · choose manually", active.commercial && commercialWords(active.commercial), active.note].filter(Boolean).join(". ")}</span>}
                   </button>
                 </div>
                 {places.length > 1 && (
                   <div className="model-routes cast-model-routes" role="group" aria-label={`Where to run ${f.label}`}>
                     {places.map((x) => {
                       const on = isPicked(f.model) && active.route === x.route;
-                      const tip = [x.commercial && commercialWords(x.commercial), x.note].filter(Boolean).join(". ") || undefined;
+                      const tip = [x.manualOnly && "Trial · choose manually", x.commercial && commercialWords(x.commercial), x.note].filter(Boolean).join(". ") || undefined;
                       return (
                         <button key={x.route} type="button" className={`chip model-route ${on ? "on" : ""}`} onClick={() => setRoute(f.model, x.route)} title={tip}>
                           {x.where}

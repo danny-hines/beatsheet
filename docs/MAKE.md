@@ -241,6 +241,26 @@ Each makes a derived asset (its provenance `from` says which footage and which r
 
 Models that edit video take limited lengths. When a shot is longer, the reason says so and offers to split it.
 
+### Repairing or widening a clip with LTX 2.5
+
+Use `ltx_clip` on fal when the performance already works. Both modes default to a free preview. Check the frame count, actual range, dimensions and estimated USD. Times here are **seconds in the selected source asset**. The end is exclusive. Leave the shot’s timeline anchors in place.
+
+For [Shot Edit](https://fal.ai/models/lightricks/ltx-2.5/shot-edit/api), extract a frame with `still_from_clip`, correct it and check the edited still. Provide 1–10 image asset IDs on distinct frames with the same aspect as the source. The upload uses at most 241 frames at 20–30 fps. This example changes a cup over five seconds. The edited frame is at 13 s in the source and 1 s into the upload.
+
+```json
+{"project":"cafe","asset":"counter","mode":"shot-edit","from":12,"to":17,"resolution":"1080p","keyframes":[{"asset":"cup-blue","time":13}],"prompt":"Make the cup blue. Keep the hands, reflections and camera motion unchanged.","preview":true}
+```
+
+For [Reframe](https://fal.ai/ltx-vfx), try a crop first. When that would lose a speaker, fill the space around the original picture for up to 60 s. Choose the output aspect and where the source sits in the new frame.
+
+```json
+{"project":"cafe","asset":"counter","mode":"reframe","from":12,"to":17,"aspect":"9:16","anchor":"center","resolution":"1080p","preview":true}
+```
+
+To run a reviewed request, repeat it with `preview: false`. This uploads the selected picture and any edited stills, waits for the result, and restores the source audio locally. Repeat an interrupted request with the same arguments to resume a saved job. Compare the returned version with the source before setting `content.version` on an unlocked clip shot covered by that range. No shot changes automatically.
+
+In Studio, open the original video under **Media**, set In and Out, then choose **LTX 2.5 → Reframe or edit from a still**. Shot Edit takes one corrected still in this panel. Use the tool for multiple keyframes. Check the estimated price before choosing **Make version**. To compare generators, open **Make → Create → Video** and choose a route marked **Trial**. **Restyle** also offers a model picker once you describe a change.
+
 ## Models
 
 ### Operations
@@ -310,6 +330,16 @@ The picker groups them:
 3. **Doesn't fit this:** collapsed, with the reason on each.
 
 ### Auto, and choosing
+
+**Explicit fal routes.** `manualOnly` routes appear among ready choices but never win Auto, even with fal selected as the preferred service. MAGI-2 on Higgsfield stays eligible. Use `plan_generation` to compare a sample, then send only the chosen `model`, `via` and `count` with the same inputs to `generate`. The [December model notes](MODELS.md#december-13-2026--new-fal-options) give list prices.
+
+```json
+{"project":"cafe","shot":"push","op":"video","via":"fal","models":["magi-2","happywan","flux-3.1-fast","flux-3.1"],"camera":"blockout","includeCastRefs":true,"quality":"final","count":1}
+```
+
+- For **HappyWan Standard**, use references or a locked opening and/or landing. A lone `end` is enough. [Native extension](https://fal.ai/models/alibaba/happy-wan/extend-video/api) uses `extend: { asset: "take" }` with video inputs only and returns just the new segment. The tail and output both count toward cost. Use `restyle_clip` with `model: "happywan"`, `via: "fal"`, `use: false` and `estimate: true` to price a [native edit](https://fal.ai/models/alibaba/happy-wan/edit-video/api). Check coverage and sync before using it. [Alibaba documents](https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference) that an edit can finish about 0.2 s early.
+- For **FLUX 3.1**, inspect the picture order after packing. Video and audio reserve space in an eight-reference budget. A face and outfit may share a picture. A locked start excludes references. Fast and Quality are separate model IDs and each supports both rough and final delivery.
+- For **MAGI-2**, specify `model: "magi-2", via: "fal"` to use the new route. Both providers charge only for the generated seconds.
 
 Auto is the default: the first ready model for each operation in the catalog's order, set from the research in [MODELS.md](MODELS.md): Nano Banana 2.1 for stills, H3 Max Turbo for roughs, H3 Max for finals. A model with no tier (Wan 3.0, Kling 4.0, Seedance 2.5, Gemini Omni Flash) makes both, its roughs smaller and cheaper (`finalPerSecond` on a route is a final's price), so it's in both lists where the catalog puts it. Copying movement with no graphics card for SCAIL-2 goes to Kling Motion Control on fal, which is sent the board and the stretch of the clip cut at about 720p. Lip sync goes to H3 Max Lip Sync to make a board talk, and to Kling Lip Sync (roughs up to 10 seconds, LatentSync past that) or sync-3 (finals) to change the mouths in a take; what's said is the cut's voice where the shot plays, laid on silence as a WAV, and the take comes in silent. Picking a model overrides Auto for that request. A project can pin a model for an operation, since mixing models across shots changes how they look, and the agent keeps to the pin. Every take records its model, so "Try this in Veo" on a take is one click.
 
@@ -439,7 +469,8 @@ Both keep their anchors; nothing about time changes.
 
 ## The agent
 
-- **`list_models`**: what's connected, and the catalog with fit and reasons for a given request or shot. The agent can't see any of this today.
+- **`list_models`** shows connected services, available models and reasons a request won’t fit.
+- **`plan_generation`** previews exact inputs and cost without uploading media. Use **`ltx_clip`** with `preview: true` for a clip repair or reframe.
 - **`generate`**: an operation, inputs, a model or Auto, how many, and an optional target shot. Returns job ids at once.
 - **`jobs`**: the status of jobs, with an optional `wait` in seconds, so the agent can wait without owning the job.
 - Cast edits go through `edit_project`.

@@ -14,6 +14,7 @@ export * from "./voice.ts";
 export * from "./fit.ts";
 export * from "./color.ts";
 export * from "./make.ts";
+export * from "./videoRefs.ts";
 export * from "./catalog.ts";
 export * from "./direction.ts";
 export * from "./transcript.ts";
