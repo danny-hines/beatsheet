@@ -1,6 +1,7 @@
 import type { AgentView } from "@beatsheet/engine";
 import { useEffect, useRef, useState } from "react";
 import { actions, useProject, useStore, useTimeline, type ProjectSummary } from "../store";
+import { openBrandEditor } from "../brands";
 import { CutMenu } from "./Cuts";
 import { BriefDialog, ExportDialog } from "./Dialogs";
 import { TurnLine } from "./Turn";
@@ -59,6 +60,10 @@ export function TopBar() {
           ))}
         </div>
       )}
+      <button onClick={() => openBrandEditor()} title={p.brand ? "Edit " + p.brand.name + " and insert graphics" : "Create or import a brand kit"}>
+        {p.brand?.colors?.accent && <span style={{background:p.brand.colors.accent,width:10,height:10,borderRadius:3}} />}
+        Brand
+      </button>
       <button onClick={() => setDialog("brief")} title="What the project is for, and what this cut is">
         Brief
       </button>

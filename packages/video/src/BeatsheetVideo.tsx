@@ -3,6 +3,7 @@
  * straight from project.json, so a drag in the timeline and an agent's edit show up the same way.
  */
 import {
+  brandLook,
   captionPhrases,
   centreOn,
   cover,
@@ -15,6 +16,7 @@ import {
   type SaidWord,
   pictureOf,
   resolveTimeline,
+  sceneProps,
   isBuiltinSfx,
   SFX_SECONDS,
   subjectAt,
@@ -37,7 +39,7 @@ import {
   type Timeline,
   type Track,
 } from "@beatsheet/schema";
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { AbsoluteFill, Audio, continueRender, delayRender, Freeze, getRemotionEnvironment, Img, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
 import { Grain, SceneContext, type SceneInfo } from "./kit/index.tsx";
 import { GradeDefs, gradeFilter, Vignette } from "./grade.tsx";
@@ -129,9 +131,9 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
   const f = (t: number) => Math.round(t * fps);
   const hasMusic = tl.cues.length > 0;
   const underlay = useMemo(() => underlayFinder(project, tl), [project, tl]);
-  const look = project.look ?? {};
+  const look = useMemo(() => brandLook(project), [project]);
   const duck = useMemo(() => ducker(tl, project.music?.duck), [tl, project.music?.duck]);
-  const scene = { project, tl, assets, base: mediaBase, quality, format, codeVersion };
+  const scene = { project, look, tl, assets, base: mediaBase, quality, format, codeVersion };
   const music = loudnessOf(project, "music", solo), voice = loudnessOf(project, "voice", solo), sfx = loudnessOf(project, "sfx", solo);
 
   return (
@@ -244,19 +246,31 @@ function ducker(tl: Timeline, level?: number) {
 /** The look's own font files, loaded before anything draws with them. */
 function LookFonts({ look, base }: { look: Look; base: string }) {
   const files = look.fontFiles ?? [];
-  const key = files.map((f) => `${f.family}:${f.path}`).join("|");
+  const key = JSON.stringify(files);
   const [handle] = useState(() => (files.length && getRemotionEnvironment().isRendering ? delayRender("Loading the look's fonts") : null));
   useEffect(() => {
     if (!files.length || typeof FontFace === "undefined") return void (handle !== null && continueRender(handle));
-    Promise.all(
+    let mounted = true;
+    const live: FontFace[] = [];
+    Promise.allSettled(
       files.map(async (f) => {
         const face = new FontFace(f.family, `url(${base}/project-file/${f.path.split("/").map(encodeURIComponent).join("/")})`, { weight: f.weight ?? "normal", style: f.style ?? "normal" });
-        document.fonts.add(await face.load());
+        await face.load();
+        if (mounted) {
+          document.fonts.add(face);
+          live.push(face);
+        }
       }),
     )
-      .catch((err) => console.error("beatsheet: a look font didn't load", err))
+      .then((results) => {
+        for (const r of results) if (r.status === "rejected") console.error("beatsheet: a look font didn't load", r.reason);
+      })
       .finally(() => handle !== null && continueRender(handle));
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      mounted = false;
+      for (const face of live) document.fonts.delete(face);
+    };
+  }, [base, key]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
 
@@ -352,7 +366,7 @@ export function underlayFinder(project: Project, tl: Timeline): FindUnderlay {
   };
 }
 
-type SceneEnv = { project: Project; tl: Timeline; assets: Map<string, Asset>; base: string; quality: MediaQuality; format: string; codeVersion?: string };
+type SceneEnv = { project: Project; look: Look; tl: Pick<Timeline, "lines" | "beats">; assets: Map<string, Asset>; base: string; quality: MediaQuality; format: string; codeVersion?: string };
 
 function ShotView(props: {
   shot: Shot;
@@ -371,8 +385,8 @@ function ShotView(props: {
 }) {
   const { shot, r, track, assets } = props;
   const c = shot.content;
-  if (c.kind === "text") return <TextOverlay text={c.text} style={c.style} duration={r.end - r.start} look={props.scene.project.look} />;
-  if (c.kind === "coded") return <CodedShot component={c.component} props={c.props ?? {}} grade={c.grade} r={r} env={props.scene} fallback={track.kind === "picture" ? <Card shot={shot} /> : undefined} />;
+  if (c.kind === "text") return <TextOverlay text={c.text} style={c.style} duration={r.end - r.start} look={props.scene.look} />;
+  if (c.kind === "coded") return <CodedShot component={c.component} props={c.props} knobs={shot.knobs} grade={c.grade} r={r} env={props.scene} fallback={track.kind === "picture" ? <Card shot={shot} /> : undefined} />;
   const assetId = c.kind === "clip" ? c.asset : c.kind === "generated" ? c.take : undefined;
   const a = assetId ? assets.get(assetId) : undefined;
   if (!a || (a.kind !== "video" && a.kind !== "image")) return track.kind === "picture" ? <Card shot={shot} /> : <Chip shot={shot} />;
@@ -381,7 +395,15 @@ function ShotView(props: {
 }
 
 /** A designed scene: what it knows about its shot (time, words, beats, look, assets), then the scene itself. */
-function CodedShot({ component, props, grade, r, env, fallback }: { component: string; props: Record<string, unknown>; grade?: Grade; r: ResolvedShot; env: SceneEnv; fallback?: ReactNode }) {
+function CodedShot({ component, props, knobs, grade, r, env, fallback }: {
+  component: string;
+  props?: Record<string, unknown>;
+  knobs?: Shot["knobs"];
+  grade?: Grade;
+  r: Pick<ResolvedShot, "start" | "end">;
+  env: SceneEnv;
+  fallback?: ReactNode;
+}) {
   const info = useMemo<SceneInfo>(() => {
     const words = env.tl.lines.flatMap((l) => l.words.map((w) => ({ w: w.w, s: w.s - r.start, e: w.e - r.start, line: l.id })));
     const beats = env.tl.beats.map((b) => ({ t: b.t - r.start, bar: b.bar }));
@@ -389,20 +411,24 @@ function CodedShot({ component, props, grade, r, env, fallback }: { component: s
       start: r.start,
       duration: r.end - r.start,
       format: env.format,
-      look: env.project.look ?? {},
+      look: env.look,
+      brand: env.project.brand,
       words,
       beats,
       assets: env.assets,
       assetUrl: (id: string) => {
         const a = env.assets.get(id);
-        return a ? assetUrl(env.base, a, env.quality) : "";
+        // Even in the studio use the exact artwork. Photo proxies can flatten transparency.
+        const logo = id === env.look.logo || Object.values(env.project.brand?.logos ?? {}).includes(id);
+        return a ? assetUrl(env.base, a, logo ? "original" : env.quality) : "";
       },
       fileUrl: (path: string) => `${env.base}/scene-file/${path.split("/").map(encodeURIComponent).join("/")}`,
-      props,
+      props: sceneProps(props, knobs),
+      knobs,
     };
-  }, [r.start, r.end, env, props]);
+  }, [r.start, r.end, env, props, knobs]);
   const filter = gradeFilter(grade);
-  const sceneEl = <SceneComponent component={component} codeBase={`${env.base}/code`} codeVersion={env.codeVersion} props={props} fallback={fallback} />;
+  const sceneEl = <SceneComponent component={component} codeBase={`${env.base}/code`} codeVersion={env.codeVersion} props={info.props} fallback={fallback} />;
   return (
     <SceneContext.Provider value={info}>
       {grade ? (
@@ -415,6 +441,51 @@ function CodedShot({ component, props, grade, r, env, fallback }: { component: s
         sceneEl
       )}
     </SceneContext.Provider>
+  );
+}
+
+/** Preview font files live in the same document as the project. Keep each kit's faces distinct
+ * even when two versions supply different files with the same family name. */
+function previewFonts(look: Look, scope: string): Look {
+  if (!look.fontFiles?.length) return look;
+  const aliases = new Map<string, string>();
+  const fontFiles = look.fontFiles.map((f) => {
+    const key = f.family.toLowerCase();
+    const family = aliases.get(key) ?? `bs-preview-${scope}-${aliases.size}`;
+    aliases.set(key, family);
+    return { ...f, family };
+  });
+  const fonts = { ...look.fonts };
+  for (const role of ["display", "body", "mono"] as const) {
+    const families = fonts[role];
+    if (families) fonts[role] = families.split(",").map((f) => aliases.get(f.trim().replace(/^["']|["']$/g, "").toLowerCase()) ?? f).join(",");
+  }
+  return { ...look, fonts, fontFiles };
+}
+
+export type BrandPreviewProps = {
+  project: Project;
+  mediaBase: string;
+  component: string;
+  props?: Record<string, unknown>;
+  knobs?: Shot["knobs"];
+  codeVersion?: string;
+};
+
+/** A single graphic in a Player, using the same scene, fonts and clock as the timeline.
+ * The preview never plays the project's soundtrack or requires a shot to be inserted. */
+export function BrandPreview({ project, mediaBase, component, props, knobs, codeVersion }: BrandPreviewProps) {
+  const { width, height, fps, durationInFrames } = useVideoConfig();
+  const scope = useId().replace(/\W/g, "");
+  const look = useMemo(() => previewFonts(brandLook(project), scope), [project, scope]);
+  const assets = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
+  const format = project.formats.find((f) => f.width === width && f.height === height)?.id ?? (height > width ? "vertical" : "horizontal");
+  const env: SceneEnv = { project, assets, look, format, base: mediaBase, codeVersion, quality: "proxy", tl: { lines: [], beats: [] } };
+  return (
+    <>
+      <LookFonts look={look} base={mediaBase} />
+      <CodedShot key={component} component={component} props={props} knobs={knobs} r={{ start: 0, end: durationInFrames / fps }} env={env} />
+    </>
   );
 }
 

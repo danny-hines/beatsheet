@@ -1,5 +1,6 @@
 /** The ready-made kit scenes a shot can use as `kit:Name`, and what each takes: for the agent's tools and docs. Plain TypeScript, so the engine can read it. */
 export const KIT_PROPS: Record<string, string> = {
+  Brand: "variant (opener|lower-third|end-card|callout|stat), title? (the number for stat), subtitle?, kicker?, at? (word or seconds), logo? (primary|light|dark|mark|none), motion? (wipe|rise|cut|fade), motif? (plain|grid|contours), bg? (ink|paper|accent|none|a colour). Uses the project's brand. Lower thirds and callouts overlay the track below.",
   Title: "text (\\n for a second line in the accent), kicker?, sub?, at?, bg? (paper|paper-grid|ink|blueprint|none|a colour), align?, position?, size?",
   Words: "text? (default: the narration during the shot), accent? (words to highlight), at?, over?, size?, color?, align?, position?, bg? (default none: over the picture below)",
   Stat: "value, label, kicker?, prefix?, suffix?, at?, bg?",

@@ -1,0 +1,78 @@
+.modal.brand-editor { width: min(1080px, 95vw); height: min(740px, 90vh); padding: 0; gap: 0; overflow: hidden; }
+.brand-editor .modal-head { flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.brand-editor > fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.brand-editor .bk-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(320px, 34%) minmax(0, 1fr); }
+.brand-editor .bk-side, .brand-editor .bk-stage { overflow: auto; overscroll-behavior: contain; min-width: 0; padding: 16px; }
+.brand-editor .bk-side { border-right: 1px solid var(--line); }
+.brand-editor .bk-stage { display: flex; flex-direction: column; gap: 12px; background: var(--bg); }
+.brand-editor .bk-footer { border-top: 1px solid var(--line); min-height: 52px; padding: 12px 16px; }
+.brand-editor > [role="alert"], .brand-editor > [role="status"] { padding: 8px 16px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.brand-editor .bk-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.brand-editor .bk-wrap { flex-wrap: wrap; }
+.brand-editor .bk-stack { display: flex; flex-direction: column; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.brand-editor .bk-grow, .brand-editor .bk-clip { flex: 1; min-width: 0; }
+.brand-editor .bk-clip, .brand-editor .bk-browse .bk-clip > :is(strong, span:not(.bk-chips)), .brand-editor summary > .dim {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.brand-editor .bk-side :is(input, select), .brand-editor .bk-stack input, .brand-editor .bk-copy input { min-width: 0; }
+.brand-editor .bk-stage h4, .brand-editor .bk-side h4 { margin: 0; }
+.brand-editor .bk-settings { margin-top: 12px; }
+.brand-editor .bk-settings details, .brand-editor .bk-request { border-top: 1px solid var(--line); margin: 0; }
+.brand-editor .bk-request { border-bottom: 1px solid var(--line); }
+.brand-editor .bk-side > p { margin: 0 0 12px; }
+.brand-editor .bk-side summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+.brand-editor .bk-side summary > span { float: right; max-width: 52%; font-weight: 400; }
+.brand-editor .bk-side summary:hover, .brand-editor .bk-side details[open] summary { color: var(--accent); }
+.brand-editor .bk-side .bk-stack { padding-bottom: 12px; }
+.brand-editor .bk-role { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; align-items: center; min-width: 0; }
+.brand-editor .bk-id { margin: 8px 0 16px; }
+.brand-editor .bk-id .bk-role { flex: 1; }
+.brand-editor .bk-id .bk-role > span { gap: 4px; }
+.brand-editor .bk-chips { display: inline-flex; align-items: center; gap: 4px; }
+.brand-editor .bk-chips i { display: block; width: 14px; height: 14px; border-radius: var(--r-1); border: 1px solid var(--line-2); }
+.brand-editor .bk-swatch { display: grid; grid-template-columns: 36px minmax(0, 1fr) 96px 28px; }
+.brand-editor .bk-swatch input[type="color"] { width: 36px; height: 28px; cursor: pointer; padding: 0; }
+.brand-editor .bk-swatch input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.brand-editor .bk-swatch input[type="color"]::-webkit-color-swatch { border: 0; }
+.brand-editor .bk-swatch [aria-invalid=true] { border-color: var(--warn); }
+.brand-editor .bk-file { display: grid; gap: 4px; }
+.brand-editor .bk-file :is(input, select) { font-size: var(--t-2); padding: 4px; }
+.brand-editor .bk-weight { width: 56px; }
+.brand-editor .bk-logo { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 8px; align-items: center; }
+.brand-editor .bk-art { width: 56px; height: 48px; display: grid; place-items: center; background: var(--well); border-radius: var(--r-1); overflow: hidden; }
+.brand-editor .bk-art.dark { background: var(--text); color: var(--bg); }
+.brand-editor .bk-art img { display: block; width: 48px; height: 42px; object-fit: contain; }
+.brand-editor audio { width: 100%; max-width: 320px; height: 32px; }
+.brand-editor .bk-refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 4px; }
+.brand-editor .bk-refs button { position: relative; padding: 0; overflow: hidden; }
+.brand-editor .bk-refs img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.brand-editor .bk-refs .ic { position: absolute; top: 4px; right: 4px; background: var(--well); }
+.brand-editor .bk-browse { display: grid; gap: 8px; margin-top: 12px; }
+.brand-editor .bk-browse button { display: flex; align-items: center; gap: 12px; padding: 8px; min-width: 0; text-align: left; }
+.brand-editor .bk-browse button strong, .brand-editor .bk-browse button .dim { display: block; }
+.brand-editor .bk-browse .bk-art { font-size: var(--t-5); font-weight: 600; }
+.brand-editor .bk-browse .bk-chips { vertical-align: middle; }
+.brand-editor .bk-preview-bar { padding-top: 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.brand-editor .bk-frames { display: grid; grid-template-columns: minmax(0, 256fr) minmax(0, 81fr); gap: 12px; }
+.brand-editor .bk-screen {
+  overflow: hidden; border-radius: var(--r-2); margin-bottom: 4px;
+  background: repeating-conic-gradient(var(--line-2) 0 25%, var(--line) 0 50%) 0 0 / 20px 20px;
+}
+.brand-editor .bk-stage .bk-copy { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.brand-editor .bk-stage label > input:not([type="checkbox"]) { display: block; width: 100%; margin-top: 4px; }
+.brand-editor .bk-stage label > input[type="number"] { width: 76px; }
+.brand-editor .bk-stage .bk-row label.bk-row > input[type="number"] { margin-top: 0; width: 64px; font-family: var(--mono); }
+.brand-editor .bk-stage .bk-row input[aria-invalid=true] { border-color: var(--warn); }
+.brand-editor .bk-stage > .bk-row > select { min-width: 128px; }
+.brand-editor .bk-stage .bk-stack { border-top: 1px solid var(--line); padding-top: 12px; }
+.brand-editor .bk-empty { margin: auto; display: grid; justify-items: center; gap: 8px; color: var(--dim); }
+@media (max-width: 800px) {
+  .brand-editor .bk-body { display: flex; flex-direction: column; overflow: auto; }
+  .brand-editor .bk-side, .brand-editor .bk-stage { flex: none; overflow: visible; border: 0; }
+  .brand-editor .bk-stage { order: -1; }
+  .brand-editor .modal-head .segmented { order: 1; width: 100%; flex-wrap: wrap; }
+  .brand-editor .modal-head .segmented button { flex: 1; }
+}
+@media (max-width: 480px) {
+  .brand-editor .bk-stage .bk-copy { grid-template-columns: 1fr; }
+}

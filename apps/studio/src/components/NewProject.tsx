@@ -6,6 +6,7 @@ import { LENGTH_PRESETS, MOOD_PRESETS, RECIPE_CATEGORIES, RECIPES, recipeById, V
 import { actions, getState, useStore } from "../store";
 import { keptReferences, ReferencesField } from "./References";
 import { Icon } from "./Icon";
+import { loadBrands, type BrandList } from "../brands";
 
 type Job = { id: string; status: "running" | "done" | "error"; progress: number; log: string[]; error?: string; project: string; output?: string };
 type Scan = { ok: boolean; videos: number; photos: number };
@@ -43,6 +44,11 @@ export function NewProjectDialog() {
   const [scan, setScan] = useState<Scan | null>(null);
   const [title, setTitle] = useState(dropped ? titleFromFolder(dropped) : "");
   const [titleEdited, setTitleEdited] = useState(false);
+  const [brands, setBrands] = useState<BrandList["entries"]>([]);
+  const [brandId, setBrandId] = useState(start?.brandId ?? "");
+  useEffect(() => {
+    void loadBrands().then(list => setBrands(list.entries)).catch(() => {});
+  }, []);
   const [goal, setGoal] = useState("");
   const [formats, setFormats] = useState<string[]>(initialRecipe ? [...initialRecipe.defaultFormats] : ["landscape"]);
   const [style, setStyle] = useState(initialRecipe?.defaultStyle ?? "");
@@ -127,6 +133,11 @@ export function NewProjectDialog() {
     setError("");
     if (!title.trim()) return setError("Give it a title.");
     if (folder && scan && !scan.ok) return setError("That folder has no photos or videos.");
+    const selected = brands.find(e => e.id === brandId);
+    if (brandId && !selected) {
+      setError("The selected brand kit isn't available. Choose another kit or reopen New project.");
+      return;
+    }
     const activeStyle = (customStyle.trim() || style).trim() || undefined;
     const secs = target.trim() ? Number(target.trim()) : undefined;
     const validSecs = secs && Number.isFinite(secs) && secs > 0 ? secs : undefined;
@@ -140,6 +151,7 @@ export function NewProjectDialog() {
         recipe: selectedRecipe?.recipe,
         spine: selectedRecipe?.spine,
         style: activeStyle,
+        brand: selected && { libraryId: selected.id, libraryVersion: selected.version },
         formats,
         brief: {
           goal: goal.trim() || undefined,
@@ -285,6 +297,15 @@ export function NewProjectDialog() {
             />
           </div>
 
+          {!!brands.length && (
+            <div className="field">
+              <label className="np-label" htmlFor="np-brand">Brand kit <span className="np-opt">(optional)</span></label>
+              <select id="np-brand" value={brandId} onChange={e => setBrandId(e.target.value)}>
+                <option value="">No brand kit</option>
+                {brands.map(entry => <option key={entry.id} value={entry.id}>{entry.name} · @{entry.id}</option>)}
+              </select>
+            </div>
+          )}
           <div className="field">
             <div className="np-field-head">
               <span className="np-label">Aspect ratio</span>

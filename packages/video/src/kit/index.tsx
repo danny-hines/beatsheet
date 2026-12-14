@@ -3,6 +3,7 @@
  * a shot can also use any of the ready-made scenes in KIT directly, as `kit:Name` with props.
  */
 import { AbsoluteFill } from "remotion";
+import { Brand } from "./brand.tsx";
 import { Background, Blueprint, Chip, Counter, Flash, Glitch, Grain, GridLines, Ink, isLight, Kicker, Paper, Pop, Rise, ScanLine, Shake, Slam, Solid, Stamp, Title, Typewriter, Viewfinder } from "./parts.tsx";
 import { Callouts, Cards, Code, Grid, Media, Phone, Polaroids, Quote, readable, Split, ThreeCanvas } from "./media.tsx";
 import { ClayHead, type ClayHeadProps } from "./clayhead.tsx";
@@ -11,6 +12,7 @@ import { ScreenInsert, type ScreenInsertMode, type ScreenInsertProps } from "./s
 import { useLook, useScene } from "./scene.tsx";
 
 export * from "./scene.tsx";
+export { Brand, type BrandProps } from "./brand.tsx";
 export { Background, Blueprint, Callouts, Cards, Chip, ClayHead, Code, Counter, Flash, Glitch, Grain, Grid, GridLines, Ink, isLight, Kicker, Media, Paper, Phone, Polaroids, Pop, Previs, Quote, readable, Rise, ScanLine, ScreenInsert, Shake, Slam, Solid, Split, Stamp, ThreeCanvas, Title, Typewriter, Viewfinder };
 export type { CalloutPoint, CardItem, ThreeContext } from "./media.tsx";
 export type { ClayHeadProps, PrevisProps, ScreenInsertMode, ScreenInsertProps };
@@ -21,18 +23,19 @@ function Stat({ value, label, kicker, at, bg = "ink", prefix, suffix }: { value:
   const l = useLook();
   const s = useScene();
   const dark = bg === "ink" || bg === "blueprint" || (bg !== "paper" && bg !== "none" && !isLight(l.color(bg, l.paper)));
+  const ink = dark ? (s.brand && bg === "ink" ? l.paper : "#fff") : l.ink;
   return (
     <AbsoluteFill>
       <Background bg={bg} />
       <AbsoluteFill style={{ justifyContent: "center", padding: 90 * s.u }}>
-        {kicker && <Kicker at={at} color={dark ? "#fff" : undefined}>{kicker}</Kicker>}
+        {kicker && <Kicker at={at} color={ink}>{kicker}</Kicker>}
         <Pop at={at} origin="0% 50%">
           <div style={{ fontFamily: l.display, fontWeight: l.displayWeight, fontSize: 280 * s.u, lineHeight: 0.9, color: dark ? l.accent : l.accent2 }}>
             <Counter to={value} at={at} prefix={prefix} suffix={suffix} />
           </div>
         </Pop>
         <Rise at={typeof at === "number" ? at + 0.3 : at}>
-          <div style={{ fontFamily: l.display, fontWeight: l.displayWeight, fontSize: 90 * s.u, lineHeight: 0.95, color: dark ? "#fff" : l.ink, textTransform: l.caps ? "uppercase" : "none" }}>{label}</div>
+          <div style={{ fontFamily: l.display, fontWeight: l.displayWeight, fontSize: 90 * s.u, lineHeight: 0.95, color: ink, textTransform: l.caps ? "uppercase" : "none" }}>{label}</div>
         </Rise>
       </AbsoluteFill>
     </AbsoluteFill>
@@ -66,6 +69,7 @@ const Overlay = {
 /** The ready-made scenes a shot can use as `kit:Name`, each taking its props from the shot. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const KIT: Record<string, React.FC<any>> = {
+  Brand,
   Title,
   Words,
   Slam: Words,

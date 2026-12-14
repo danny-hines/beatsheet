@@ -8,6 +8,7 @@
  */
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { footageAssets } from "@beatsheet/schema";
 import { join } from "node:path";
 import { RUNTIME } from "./paths.ts";
 import { replaceFile } from "./platform.ts";
@@ -159,10 +160,11 @@ export function openingPrompt(project?: string, then?: string, cutId?: string): 
     `We're working on the beatsheet project "${doc.title}" (id ${project}), on its cut "${cut.name}" (cut ${cut.id}).` +
     ` This conversation is about that cut: pass cut "${cut.id}" to the cut-level tools.` +
     (others.length ? ` The project's other cuts (${others.map((c) => `"${c.name}"`).join(", ")}) have conversations of their own; leave them as they are unless I ask.` : "") +
-    " The footage and its logs, the brief and the look are shared by every cut.";
+    " The footage and its logs, the brief and the look are shared by every cut." +
+    (doc.brand ? ` Use the project's @${doc.brand.id} brand kit across cuts. Read its directions and available graphics with list_brands.` : "");
   const fresh = !doc.turn && !doc.assets.some((a) => a.rating || a.moments?.length) && doc.cuts.every((c) => !c.shots.length);
   if (fresh && !then) {
-    const hasFootage = doc.assets.length > 0;
+    const hasFootage = footageAssets(doc).length > 0;
     return `${head} It's new (recipe: "${cut.recipe}"), and it's your turn: call get_project to read the brief, style/look, and references, follow the "${cut.recipe}" recipe's first turn${hasFootage ? " (look at and log all the footage, read the references properly, sharpen the brief)" : " (read the brief and references properly, ask for photos/cast if needed)"}, then hand_off with a few directions for me to choose from. The montage skill covers videos cut to music, the story skill narrated ones (showcases, explainers, launches), the film skill videos made from nothing (with the make skill for stills and clips), and the motion skill designed scenes.`;
   }
   return `${head} Call get_project to see where it stands.${

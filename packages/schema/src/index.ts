@@ -1,4 +1,6 @@
 export * from "./types.ts";
+export * from "./brand.ts";
+export * from "./brand-edit.ts";
 export * from "./resolve.ts";
 export * from "./snap.ts";
 export * from "./describe.ts";

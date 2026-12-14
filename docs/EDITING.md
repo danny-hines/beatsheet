@@ -2,6 +2,15 @@
 
 beatsheet's cuts are timed by anchors (a word, a beat, a bar, a moment in a clip), not timecodes, so the agent can recut them when the narration or the music changes. Editing by hand keeps that: every drag and key in the studio is an edit to `project.json` that writes anchors, made by the schema's own operations, so the agent and the studio edit the same way and both undo.
 
+## Brand kits
+
+1. Open **Brand** in the top bar. Start with the current look or choose **From a website or brief**. **Preview site style** reads a public page’s visible colours and typography into an editable draft. For a guidelines document or a description, **Draft request** puts a message in the agent composer for you to review and send.
+2. Add original logos and font files under **Logos** and **Typography**. Use light artwork on dark backgrounds and dark artwork on light backgrounds. The editor accepts SVG, PNG, JPEG and WebP artwork, plus WOFF, WOFF2, TTF and OTF fonts. Include the font files you want to travel with the kit. Website suggestions alone cannot supply these files.
+3. Choose a graphic, edit the sample text and play the motion in both shapes. **Apply to project** changes the identity for all cuts. The existing footage grade, lighting and cinematography stay in the project’s Look. Removing the kit restores that Look.
+4. Set the playhead, choose an opener, lower third, callout, statistic, end card or saved graphic and click **Insert at playhead**. On an empty cut the first graphic supplies the picture. On an existing cut the graphic plays over it. Choose a duration that fits in every format. A signature sound follows new openers and end cards as a separate cue when the sound stage is unlocked.
+5. Select a designed shot in **Inspect** and choose **Save as brand graphic**. Check the fields you want to edit on each insertion. Each inserted shot keeps its own copy, timing and editable values. For portable custom scenes, pass asset ids through props and import helper files directly. A scene that reads a file at runtime or hardcodes an asset id may need to be adapted before sharing.
+6. **Save to library** publishes a kit for other projects. Pick it in **New project** or under **Brand → Shared library**. **Other projects** makes an independent copy. Shared library imports keep a local copy with an optional link. **Update library** publishes changes, **Review shared kit** previews them, and **Pull shared version** replaces the local kit. **Unlink** keeps your files. Deleting a library entry leaves existing projects intact.
+
 ## What each edit does to the timing
 
 - **Split** (S, ⌘B) puts the new cut on what's at the playhead: the word or beat it's on (within half a frame), else the nearest word, beat or bar plus an offset. The second piece carries on from the same frame of its footage and keeps the shot's end. Anything that started on the shot's end now starts on the second piece's end. A move through the shot (a push in) is split where the picture is at the cut.

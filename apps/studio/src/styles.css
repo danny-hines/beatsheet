@@ -1013,6 +1013,13 @@ html.desktop.win .home-bar, html.desktop.win .setup-screen-bar { height: auto; -
 .asset-row-thumb.checker img { object-fit: contain; }
 .shot-badges { position: absolute; top: 2px; right: 4px; display: flex; gap: 2px; font-family: var(--mono); font-size: var(--t-1); line-height: 13px; pointer-events: auto; }
 .shot-badges span { display: inline-flex; align-items: center; background: var(--scrim); color: var(--on-scrim); border-radius: var(--r-1); padding: 0 2px; }
+/* The native dialog is the full-window backdrop. Only the content under its header scrolls. */
+dialog.modal-back { max-width: none; max-height: none; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; color: inherit; }
+dialog.modal-back:not([open]) { display: none; }
+dialog.modal-back::backdrop { background: transparent; }
+dialog.modal-back .modal { box-shadow: var(--shadow); }
+dialog.modal-back .modal-head { flex: none; margin-bottom: 4px; }
+dialog.modal-back .modal-head h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal.shortcuts { width: 440px; }
 .shortcuts dl { margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .shortcuts dl > div { display: grid; grid-template-columns: 150px 1fr; gap: 8px; align-items: baseline; }

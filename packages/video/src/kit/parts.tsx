@@ -31,8 +31,9 @@ export function Paper({ grid, glow = true }: { grid?: boolean; glow?: boolean })
 /** Dark ink with a coloured glow: for data, quotes and code. */
 export function Ink({ glow }: { glow?: string }) {
   const l = useLook();
+  const { brand } = useScene();
   return (
-    <AbsoluteFill style={{ background: "#0d0d10" }}>
+    <AbsoluteFill style={{ background: brand ? l.ink : "#0d0d10" }}>
       <AbsoluteFill style={{ background: `radial-gradient(80% 55% at 50% 15%, ${glow ?? l.accent2}66, transparent 70%), radial-gradient(70% 40% at 20% 100%, ${l.accent}22, transparent 70%)` }} />
     </AbsoluteFill>
   );
@@ -49,11 +50,11 @@ export function Blueprint() {
   );
 }
 
-export function GridLines({ color, step }: { color: string; step: number }) {
+export function GridLines({ color, step, thickness = 1 }: { color: string; step: number; thickness?: number }) {
   return (
     <AbsoluteFill
       style={{
-        backgroundImage: `linear-gradient(${color} 1px, transparent 1px), linear-gradient(90deg, ${color} 1px, transparent 1px)`,
+        backgroundImage: `linear-gradient(${color} ${thickness}px, transparent ${thickness}px), linear-gradient(90deg, ${color} ${thickness}px, transparent ${thickness}px)`,
         backgroundSize: `${step}px ${step}px`,
       }}
     />
@@ -332,12 +333,12 @@ export function Title({ text, kicker, sub, at, bg = "paper", size = 170, align =
   const longest = Math.max(1, ...lines.flatMap((x) => x.split(/\s+/)).map((w) => w.length));
   const fontSize = Math.min(size * l.u, (s.width - pad * 2) / (longest * 0.8));
   const dark = bg === "ink" || bg === "blueprint" || (bg !== "paper" && bg !== "paper-grid" && bg !== "none" && !isLight(l.color(bg, l.paper)));
-  const ink = dark ? "#fff" : l.ink;
+  const ink = dark ? (s.brand && bg === "ink" ? l.paper : "#fff") : l.ink;
   return (
     <AbsoluteFill>
       <Background bg={bg} />
       <AbsoluteFill style={{ justifyContent: position === "top" ? "flex-start" : position === "bottom" ? "flex-end" : "center", alignItems: align === "center" ? "center" : "flex-start", padding: `${(s.vertical ? 240 : 110) * l.u}px ${pad}px`, textAlign: align }}>
-        {kicker && <Kicker at={from} color={dark ? "#fff" : undefined}>{kicker}</Kicker>}
+        {kicker && <Kicker at={from} color={ink}>{kicker}</Kicker>}
         <div style={{ width: "100%", fontFamily: l.display, fontWeight: l.displayWeight, fontSize, lineHeight: 0.92, textTransform: l.caps ? "uppercase" : "none", marginTop: kicker ? 24 * l.u : 0, letterSpacing: "-0.01em", overflowWrap: "break-word" }}>
           {lines.map((line, i) => (
             <Rise key={i} at={from + 0.08 + i * 0.12} distance={60}>

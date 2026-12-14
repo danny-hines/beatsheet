@@ -1,5 +1,6 @@
 /** Loading and integrity checks: schema validation plus the cross-references a schema can't express. */
 import { cutView, upgrade } from "./cuts.ts";
+import { brandAssetIds, brandGraphics, graphicFields } from "./brand.ts";
 import { CAST_ID, lookAssets } from "./make.ts";
 import { isBuiltinSfx } from "./sfx.ts";
 import { LibraryFile, noteShots, pictureOf, ProjectFile, type Anchor, type Project } from "./types.ts";
@@ -31,8 +32,9 @@ export function checkReferences(file: ProjectFile): CheckIssue[] {
   file.cuts.forEach((c, i) => {
     for (const issue of checkCut(cutView(file, c.id))) {
       // Shared parts are checked once, with the first cut.
-      if (i > 0 && (issue.path === "assets" || issue.path.startsWith("assets."))) continue;
-      issues.push({ ...issue, path: issue.path.startsWith("assets") ? issue.path : `cuts.${i}.${issue.path}` });
+      const shared = issue.path.startsWith("assets") || issue.path.startsWith("brand");
+      if (i > 0 && shared) continue;
+      issues.push({ ...issue, path: shared ? issue.path : `cuts.${i}.${issue.path}` });
     }
   });
   return issues;
@@ -204,6 +206,21 @@ export function checkCut(p: Project): CheckIssue[] {
     c.env?.forEach((pt, j) => anchor(`sfx.${i}.env.${j}.at`, pt.at));
   });
   if (p.look?.logo && !ids.assets.has(p.look.logo)) add("look.logo", `unknown asset "${p.look.logo}"`);
+  if (p.brand) {
+    for (const id of brandAssetIds(p.brand)) if (!ids.assets.has(id)) add("brand", `unknown asset "${id}"`);
+    for (const [role, id] of Object.entries(p.brand.logos ?? {})) {
+      if (id && p.assets.find(a => a.id === id)?.kind !== "image") add("brand.logos."+role, "A logo must be an image");
+    }
+    const sound = p.brand.sound;
+    if (sound && !p.assets.some(a => a.id === sound && ["audio","sfx","music","voice"].includes(a.kind))) add("brand.sound","Choose an audio asset");
+    const taken = new Set(brandGraphics().map(g => g.id));
+    p.brand.graphics?.forEach((g,i) => {
+      if (taken.has(g.id)) add(`brand.graphics.${i}.id`, "Duplicate graphic id "+g.id);
+      taken.add(g.id);
+      const valid = graphicFields(g);
+      for (const k of g.fields ?? []) if (!valid.includes(k)) add(`brand.graphics.${i}.fields`, "Unknown or non-editable field "+k);
+    });
+  }
   p.markers?.forEach((m, i) => anchor(`markers.${i}.at`, m.at));
   anchor("end", p.end);
   p.notes.forEach((n, i) => {

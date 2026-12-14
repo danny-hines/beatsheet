@@ -9,6 +9,7 @@ import type { CastMember } from "@beatsheet/schema";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { hideBroken, libraryPosterUrl, posterUrl } from "../lib";
 import { actions, useStore } from "../store";
+import { brandMediaUrl, loadBrands, openBrandEditor, type BrandList } from "../brands";
 import { Icon } from "./Icon";
 
 type Kind = CastMember["kind"];
@@ -166,6 +167,8 @@ export function CastLibraryModal() {
   const [kind, setKind] = useState<"all" | Kind>("all");
   const [query, setQuery] = useState("");
   const [entries, setEntries] = useState<LibrarySummary[]>([]);
+  const [brands, setBrands] = useState<BrandList["entries"]>([]);
+  const [showBrands, setShowBrands] = useState(false);
   const [otherCast, setOtherCast] = useState<ProjectCastSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [alsoSave, setAlsoSave] = useState(true);
@@ -176,6 +179,10 @@ export function CastLibraryModal() {
   const { status: syncStatus, refresh: refreshSync } = useProjectLibraryStatus(projectId);
 
   const close = () => actions.setLibraryOpen(false);
+
+  useEffect(() => {
+    if (!projectId) void loadBrands().then(b => setBrands(b.entries)).catch(e => setError(e.message));
+  }, [projectId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -333,6 +340,11 @@ export function CastLibraryModal() {
           <Icon name="library" size={16} />
           <h3>{projectId ? "Shared library & other projects" : "Shared library"}</h3>
           <span className="spacer" />
+          {projectId ? <button onClick={() => openBrandEditor()} disabled={!!busyKey}>Brand kits</button> :
+            <button aria-pressed={showBrands} onClick={() => setShowBrands(!showBrands)}>
+              {showBrands ? "Cast & sets" : "Brand kits" + (brands.length ? " ("+brands.length+")" : "")}
+            </button>}
+          {!showBrands &&
           <div className="segmented small" role="tablist" aria-label="Library source">
             <button role="tab" aria-selected={tab === "shared"} className={tab === "shared" ? "on" : ""} onClick={() => setTab("shared")}>
               Shared library {entries.length > 0 && <span className="dim">({entries.length})</span>}
@@ -340,12 +352,31 @@ export function CastLibraryModal() {
             <button role="tab" aria-selected={tab === "projects"} className={tab === "projects" ? "on" : ""} onClick={() => setTab("projects")}>
               {projectId ? "Other projects" : "Across projects"} {otherCast.length > 0 && <span className="dim">({otherCast.length})</span>}
             </button>
-          </div>
+          </div>}
           <button className="icon" onClick={close} aria-label="Close">
             <Icon name="close" size={14} />
           </button>
         </div>
 
+        {showBrands ? <div className="cast-lib-scroll">
+          {error && <p role="alert" className="warn">{error}</p>}
+          {!brands.length && !error && <p className="dim">Open a project and choose Brand to create a kit. Choose Save to library to use it in future projects.</p>}
+          <div className="cast-grid cast-lib-grid" style={{gridAutoRows:"auto"}}>
+            {brands.map(({ id, name, brand, fromProject }) => {
+              const art = brand.logos?.primary ?? brand.logos?.dark ?? brand.logos?.mark ?? brand.logos?.light;
+              return <div key={id} className="cast-card cast-lib-card">
+                <div className="cast-card-pic" style={{background:brand.colors?.paper,color:brand.colors?.ink}}>
+                  {art ? <img alt="" src={brandMediaUrl(id,art)} style={{objectFit:"contain",padding:20,objectPosition:"center"}} /> : <strong>{name}</strong>}
+                </div>
+                <div className="cast-card-body">
+                  <span className="cast-card-name">{name}</span>
+                  <span className="dim small cast-lib-origin">@{id} · {fromProject.title}</span>
+                  <button className="small" onClick={() => { close(); actions.setNewProjectOpen(true, {brandId:id}); }}>New project with kit</button>
+                </div>
+              </div>;
+            })}
+          </div>
+        </div> : <>
         <p className="dim small cast-lib-sub">
           {tab === "shared"
             ? projectId
@@ -564,6 +595,7 @@ export function CastLibraryModal() {
             </p>
           )}
         </div>
+        </>}
       </div>
     </div>
   );

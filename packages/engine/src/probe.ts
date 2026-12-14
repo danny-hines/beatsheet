@@ -70,7 +70,8 @@ async function framesInterlaced(file: string): Promise<boolean> {
 }
 
 export async function probe(file: string): Promise<Probe> {
-  const kind = kindOf(file);
+  // Explicitly imported logo artwork, without picking up unrelated SVGs during folder scans.
+  const kind = extname(file).toLowerCase() === ".svg" ? "image" : kindOf(file);
   if (!kind) throw new Error(`Not a media file: ${file}`);
   const fallbackTime = () => timeFromName(file) ?? statSync(file).mtime.toISOString();
 

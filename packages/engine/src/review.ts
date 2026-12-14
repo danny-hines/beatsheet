@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import sharp, { type OverlayOptions } from "sharp";
 import {
   adjacentContinuityPairs,
+  brandLook,
   auditLayoutBoxes,
   checkContinuityToneJump,
   checkScreenLegibility,
@@ -569,7 +570,7 @@ export function designChecks(p: Project): string[] {
   const out: string[] = [];
   const coded = p.shots.filter((s) => s.content.kind === "coded");
   const titled = coded.length || p.shots.some((s) => s.content.kind === "text") || !!p.captions;
-  if (titled && (!p.look?.colors || !Object.keys(p.look.colors).length))
+  if (titled && !Object.keys(brandLook(p).colors ?? {}).length)
     out.push(
       "There's no /look: titles and designed shots draw in beatsheet's plain neutrals. Give the project a look of its own: the brand's colours and fonts when there is one (its site's CSS, its logo), else one from the footage and the occasion (palette for its colours, a font that suits the mood, a grade), offered as a choice with preview_looks if the person hasn't said what they're after.",
     );

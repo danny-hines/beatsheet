@@ -104,7 +104,7 @@ export type State = {
   agentList?: AgentInfo[];
   newProjectOpen: boolean;
   /** How the new project starts, when that's already chosen: a dropped folder and/or a picked recipe template. */
-  newProjectStart?: { folder?: string; recipe?: string };
+  newProjectStart?: { folder?: string; recipe?: string; brandId?: string };
   /** The person's setup: default agent, services with keys, and what those let the agent do. */
   setup?: { settings: Settings; services: ServiceInfo[]; capabilities: Capability[]; vision?: { ok: boolean; detail: string }; sam?: SamStatus };
   /** The settings have been asked for once (whether or not that worked), so first launch can be told apart. */
@@ -115,6 +115,8 @@ export type State = {
   settingsPane?: string;
   /** The workspace Shared Library & cross-project import modal. */
   libraryOpen: boolean;
+  brandsOpen?: boolean;
+  initialGraphicId?: string;
   /** The Sound effects browser & audition modal. */
   soundsOpen: boolean;
   /** Initial tab for the Shared Library modal ("shared" or "projects"). */
@@ -452,6 +454,7 @@ export const actions = {
     const p = cutView(doc, cutId);
     setState({
       projectId: id,
+      brandsOpen: false,
       doc,
       cutId,
       project: p,

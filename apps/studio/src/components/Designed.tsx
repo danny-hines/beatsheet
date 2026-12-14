@@ -1,7 +1,9 @@
-import { RELIGHT_PRESETS, type Grade, type Look, type Motion, type Project, type Shot } from "@beatsheet/schema";
+import { RELIGHT_PRESETS, frozen, type Grade, type Look, type Motion, type Project, type Shot } from "@beatsheet/schema";
 import { NEUTRAL } from "@beatsheet/video";
 import { useState } from "react";
-import { actions } from "../store";
+import { actions, useProject } from "../store";
+import { openBrandEditor } from "../brands";
+import { GraphicControls } from "./BrandGraphic";
 import { TextField } from "./ui";
 import { StyleSelect } from "./Cast";
 import { GradeControls } from "./GradeControls";
@@ -51,6 +53,8 @@ export function MotionSelect({ shot }: { shot: Shot }) {
 /** A designed scene: which one, and its props as JSON to tweak (text, timings, which pictures). */
 export function SceneProps({ shot }: { shot: Shot }) {
   const [error, setError] = useState("");
+  const p = useProject();
+  const locked = frozen(p,shot);
   if (shot.content.kind !== "coded") return null;
   const c = shot.content;
   return (
@@ -59,7 +63,9 @@ export function SceneProps({ shot }: { shot: Shot }) {
         <span>Scene</span>
         <span className="mono small">{c.component}</span>
       </div>
-      <TextField
+      <GraphicControls key={shot.id} shot={shot} />
+      {c.brandFields === undefined && <TextField
+        disabled={locked}
         multiline
         value={JSON.stringify(c.props ?? {}, null, 2)}
         placeholder="{}"
@@ -75,11 +81,12 @@ export function SceneProps({ shot }: { shot: Shot }) {
             setError(`That isn't valid JSON: ${err instanceof Error ? err.message : String(err)}`);
           }
         }}
-      />
+      />}
       {error && <p className="warn small">{error}</p>}
       <label className="check-row small">
         <input
           type="checkbox"
+          disabled={locked}
           checked={shot.captions !== false}
           onChange={(e) => actions.edit((d) => void (d.shots.find((s) => s.id === shot.id)!.captions = e.target.checked ? undefined : false))}
         />{" "}
@@ -105,12 +112,13 @@ export function LookPanel({ p }: { p: Project }) {
     <section className="look-panel">
       <h4>Look{look.name ? `: ${look.name}` : ""}</h4>
       {look.note && <p className="dim small">{look.note}</p>}
-      {!p.look && <p className="dim small">None yet. The agent makes one from the brand, or from the footage; or pick colours here.</p>}
-      <div className="look-swatches">
+      {p.brand && <button onClick={() => openBrandEditor()}>Brand · {p.brand.name}</button>}
+      {!p.brand && !p.look && <p className="dim small">Choose colours here or <button className="link" onClick={() => openBrandEditor()}>create a brand kit</button>.</p>}
+      {!p.brand && <div className="look-swatches">
         {Object.entries(colors).map(([name, value]) => (
           <Swatch key={name} name={name} value={value} onCommit={(v) => set((l) => void (l.colors = { ...(l.colors ?? {}), [name]: v }))} />
         ))}
-      </div>
+      </div>}
       <div className="insp-row" title="The style made shots and cast sheets are drawn in, unless a cast member has its own">
         <span>Made shots</span>
         <StyleSelect value={look.style} fallback="None (photographs)" onChange={(s) => set((l) => void (s ? (l.style = s) : delete l.style))} />
@@ -134,10 +142,10 @@ export function LookPanel({ p }: { p: Project }) {
           ))}
         </select>
       </div>
-      <div className="insp-row">
+      {!p.brand && <div className="insp-row">
         <span>Display font</span>
         <TextField value={look.fonts?.display ?? ""} placeholder="Arial Black" onCommit={(v) => set((l) => void (l.fonts = { ...(l.fonts ?? {}), display: v.trim() || undefined }))} />
-      </div>
+      </div>}
       <LookSlider key={`grain-${look.grain ?? 0}`} label="Grain" min={0} max={0.2} step={0.01} value={look.grain ?? 0} onCommit={(v) => set((l) => void (l.grain = v || undefined))} />
       <GradeControls grade={look.grade} onChange={(g) => set((l) => void (g ? (l.grade = g) : delete l.grade))} />
     </section>

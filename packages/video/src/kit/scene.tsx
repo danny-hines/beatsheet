@@ -3,7 +3,7 @@
  * words and the music's beats (in the shot's own seconds), and how to reach the project's files. Scenes read it with
  * useScene(); everything in the kit does too, so a title lands on a spoken word and draws in the brand's colours.
  */
-import { cleanWord, type Asset, type Look } from "@beatsheet/schema";
+import { cleanWord, type Asset, type Look, type Project, type Shot } from "@beatsheet/schema";
 import { createContext, useContext } from "react";
 import { useCurrentFrame, useVideoConfig } from "remotion";
 
@@ -15,16 +15,21 @@ export type SceneInfo = {
   start: number;
   duration: number;
   format: string;
+  /** The resolved palette and type plus this production's lighting, grain and grade. */
   look: Look;
+  /** Identity, motion and approved artwork available to custom brand graphics. */
+  brand?: Project["brand"];
   /** The narration's words, timed from the shot's start (negative before it). */
   words: SceneWord[];
   /** The music's beats, timed from the shot's start. */
   beats: SceneBeat[];
-  /** The project's assets by id, and a URL for each (a preview copy in the studio, the original when rendering). */
+  /** The project's assets by id. Preview copies in the studio, originals for brand artwork and renders. */
   assets: Map<string, Asset>;
   assetUrl: (id: string) => string;
   /** A URL for a file in the project's code folder, e.g. file("files/camera.stl"). */
   fileUrl: (path: string) => string;
+  /** Named controls and their ranges. Their values act as defaults for scene props. */
+  knobs?: Shot["knobs"];
   props: Record<string, unknown>;
 };
 
@@ -129,15 +134,16 @@ export const rand = (seed: number) => {
 // ---- The look, with sensible fallbacks
 
 export function useLook() {
-  const { look, u } = useScene();
+  const { look, brand, u } = useScene();
   const c = look.colors ?? {};
+  const accent = c.accent ?? c.primary ?? NEUTRAL.accent;
   // Without a look of its own a project draws in plain neutrals, never another brand's colours; review_cut says so.
   return {
     paper: c.paper ?? c.background ?? NEUTRAL.paper,
     ink: c.ink ?? c.text ?? NEUTRAL.ink,
-    accent: c.accent ?? c.primary ?? NEUTRAL.accent,
-    accent2: c.accent2 ?? c.secondary ?? c.violet ?? NEUTRAL.accent2,
-    accent3: c.accent3 ?? c.coral ?? NEUTRAL.accent3,
+    accent,
+    accent2: c.accent2 ?? c.secondary ?? c.violet ?? (brand ? accent : NEUTRAL.accent2),
+    accent3: c.accent3 ?? c.coral ?? (brand ? accent : NEUTRAL.accent3),
     color: (name: string | undefined, or: string) => (name ? (c[name] ?? name) : or),
     display: look.fonts?.display ?? "Helvetica Neue, Arial, sans-serif",
     /** Big type's weight: the look's, else bold (a heavy face like Arial Black is heavy whatever it's asked for). */

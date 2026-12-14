@@ -55,7 +55,7 @@ export function cutView(file: ProjectFile, cutId?: string): Project {
 
 /** Writes a cut's view back into the file: its shared parts over the file's, its own parts over that cut. */
 export function withCut(file: ProjectFile, view: Project): ProjectFile {
-  const { cut, id, title, sources, codeRoot, look, brief, assets, cast, ...body } = view;
+  const { cut, id, title, sources, codeRoot, look, brand, brief, assets, cast, ...body } = view;
   const next = defined({ id: cut.id, name: cut.name, origin: cut.origin, ...body }) as Cut;
   const i = file.cuts.findIndex((c) => c.id === cut.id);
   return defined({
@@ -65,6 +65,7 @@ export function withCut(file: ProjectFile, view: Project): ProjectFile {
     sources,
     codeRoot,
     look,
+    brand,
     brief,
     assets,
     cast,

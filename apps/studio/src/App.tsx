@@ -2,6 +2,8 @@ import type { AgentChange, Presence } from "@beatsheet/engine";
 import { useEffect } from "react";
 import { TopBar } from "./components/Chrome";
 import { CastLibraryModal } from "./components/CastLibraryModal";
+import { Brands } from "./components/Brands";
+import { insertGraphic } from "./brands";
 import { SoundBrowser } from "./components/SoundBrowser";
 import { Home } from "./components/Home";
 import { Library } from "./components/Library";
@@ -26,6 +28,8 @@ export function App() {
   const newProjectOpen = useStore((s) => s.newProjectOpen);
   const settingsOpen = useStore((s) => s.settingsOpen);
   const libraryOpen = useStore((s) => s.libraryOpen);
+  const brandsOpen = useStore((s) => s.brandsOpen);
+  const initialGraphicId = useStore((s) => s.initialGraphicId);
   const soundsOpen = useStore((s) => s.soundsOpen);
   const setup = useStore((s) => s.setup);
   const settingsLoaded = useStore((s) => s.settingsLoaded);
@@ -116,6 +120,7 @@ export function App() {
       {newProjectOpen && <NewProjectDialog />}
       {settingsOpen && <SettingsDialog />}
       {libraryOpen && <CastLibraryModal />}
+      {project && brandsOpen && <Brands key={project.id} initialGraphicId={initialGraphicId} onClose={() => setState({brandsOpen:false})} onInsert={insertGraphic} />}
       {soundsOpen && <SoundBrowser />}
       <NotePopover />
       <Shortcuts />

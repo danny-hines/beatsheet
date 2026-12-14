@@ -4,6 +4,7 @@
  * themselves are in catalog.ts; the engine knows which services are connected and runs the jobs.
  */
 import { slugify } from "./formats.ts";
+import { brandAssetIds } from "./brand.ts";
 import { resolveTimeline } from "./resolve.ts";
 import { resolveSetViews, setAnchorAsset, setSpatialSummary, type ResolvedSetView } from "./set.ts";
 import type {
@@ -2336,7 +2337,8 @@ export function finalizableDraft(
  * member or variant, the look or brief, or another asset's cutout, version or provenance. Used before pruning an
  * unwanted generated take so removal never breaks another cut, cast member, or a surviving clip's "Made from" link.
  */
-export function isAssetReferenced(file: Pick<ProjectFile, "assets" | "brief" | "cast" | "cuts" | "look">, assetId: string): boolean {
+export function isAssetReferenced(file: Pick<ProjectFile, "assets" | "brief" | "cast" | "cuts" | "look" | "brand">, assetId: string): boolean {
+  if (file.brand && brandAssetIds(file.brand).includes(assetId)) return true;
   if (file.look?.logo === assetId || file.look?.lightSphere === assetId) return true;
   if (file.brief.references?.some((r) => typeof r !== "string" && r.kind === "asset" && r.value === assetId)) return true;
   for (const m of file.cast ?? []) {

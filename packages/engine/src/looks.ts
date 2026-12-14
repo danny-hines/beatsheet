@@ -7,7 +7,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { lookColorsFrom, paletteOf, type Asset, type FootageMood, type Look, type LookColors, type Project, type Shot, type Swatch } from "@beatsheet/schema";
+import { brandLook, footageAssets, lookColorsFrom, paletteOf, type Asset, type FootageMood, type Look, type LookColors, type Project, type Shot, type Swatch } from "@beatsheet/schema";
 import { cachePaths } from "./paths.ts";
 import { loadProject } from "./store.ts";
 
@@ -21,9 +21,10 @@ function picturesFor(p: Project, ids?: string[]): Asset[] {
   if (ids?.length) return ids.map((id) => byId.get(id)).filter(isPicture);
   const inCut = [...new Set(p.shots.flatMap((s) => (s.content.kind === "clip" ? [s.content.asset] : [])))].map((id) => byId.get(id)).filter(isPicture);
   if (inCut.length >= 3) return inCut;
-  const keepers = p.assets.filter((a) => (a.rating ?? 0) >= 3 && isPicture(a));
+  const footage = footageAssets(p);
+  const keepers = footage.filter((a) => (a.rating ?? 0) >= 3 && isPicture(a));
   if (keepers.length >= 3) return keepers;
-  return p.assets.filter((a) => a.rating !== -1 && isPicture(a));
+  return footage.filter((a) => a.rating !== -1 && isPicture(a));
 }
 
 /** `n` of `xs`, spread evenly from first to last. */
@@ -92,7 +93,7 @@ function heroOf(p: Project, asked?: string): Asset {
   }
   const best = (xs: Asset[]) => [...xs].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))[0];
   const inCut = p.shots.flatMap((s) => (s.content.kind === "clip" ? [byId.get(s.content.asset)] : [])).filter(isPicture);
-  const hero = best(inCut) ?? best(p.assets.filter((a) => a.rating !== -1 && isPicture(a)));
+  const hero = best(inCut) ?? best(footageAssets(p).filter((a) => a.rating !== -1 && isPicture(a)));
   if (!hero) throw new Error("The project has no photos or clips to show a look on yet.");
   return hero;
 }
@@ -164,7 +165,7 @@ export async function previewLooks(
       const stillsDir = join(work, String(i));
       mkdirSync(stillsDir, { recursive: true });
       const stills = await renderStills(id, { project: sample, format: fmt.id, times: [2.4, 5.6], scale: fmt.height > fmt.width ? 0.3 : 0.25, dir: stillsDir });
-      const panel = await sidePanel(stills, option.look);
+      const panel = await sidePanel(stills, brandLook(sample));
       const file = join(out, `${option.id.replace(/[^\w-]+/g, "-")}-${stamp}.jpg`);
       await sharp(panel).jpeg({ quality: 86 }).toFile(file);
       files.push(file);

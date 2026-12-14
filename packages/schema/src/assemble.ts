@@ -1,5 +1,6 @@
 /** A deterministic first cut for a montage. The music sets the pace and logged moments guide the picture. */
 import { momentFocus, selectFootage, type Slot } from "./highlights.ts";
+import { footageAssets } from "./brand.ts";
 import { resolveTimeline, type Timeline } from "./resolve.ts";
 import { noteShots, onShots, type Anchor, type Asset, type MusicSection, type Note, type Project, type Shot } from "./types.ts";
 
@@ -81,7 +82,7 @@ export function autoAssemble(input: Project, opts: AssembleOptions = {}): Assemb
   const slots = musicSlots(tl, sections, music.grid.beatsPerBar, opts.beatsPerCut);
 
   // ---- The person or agent's sequence always wins over an inferred order.
-  const pool = (opts.include ? opts.include.map((id) => p.assets.find((a) => a.id === id)).filter((a): a is Asset => !!a) : p.assets)
+  const pool = (opts.include ? opts.include.map((id) => p.assets.find((a) => a.id === id)).filter((a): a is Asset => !!a) : footageAssets(p))
     .filter((a) => (a.kind === "video" || a.kind === "image") && a.rating !== -1);
   if (!pool.length) throw new Error("No usable footage: every video and photo is rejected or missing");
   const logged = pool.some((a) => a.rating || a.moments?.length);

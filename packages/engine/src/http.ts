@@ -57,6 +57,8 @@ import {
   searchSfx,
 } from "./sounds.ts";
 import { addRecording, incomingPath, type RecordingKind } from "./record.ts";
+import { BrandConflictError, brandMediaFile, deleteBrand, detachBrand, importBrand, listBrands, saveBrand } from "./brands.ts";
+import { MAX_BRAND_FILE, uploadBrandFile } from "./brand-files.ts";
 import { listVoices, previewFile, setVoiceSettings } from "./voices.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject, visionStatus, type CutOutOptions } from "./subjects.ts";
 import { addFootage, addSong, ensureCached, importFolder, lookAgain, scanFolder } from "./ingest.ts";
@@ -103,6 +105,7 @@ export function sendFile(req: IncomingMessage, res: ServerResponse, file: string
   if (!existsSync(file)) return json(res, 404, { error: "not found" });
   const size = statSync(file).size;
   res.setHeader("content-type", TYPES[extname(file).toLowerCase()] ?? "application/octet-stream");
+  if (extname(file).toLowerCase() === ".svg") res.setHeader("content-security-policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
   res.setHeader("accept-ranges", "bytes");
   res.setHeader("cache-control", "no-cache");
   res.setHeader("access-control-allow-origin", "*");
@@ -177,6 +180,7 @@ function said(err: unknown): string {
 }
 
 export type NewProjectRequest = {
+  brand?: { libraryId: string; libraryVersion: string };
   title: string;
   id?: string;
   folder?: string;
@@ -268,6 +272,10 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
     const projectId = body.id?.trim() || freeId(body.title);
     if (!isProjectId(projectId)) return json(res, 400, { error: `"${projectId}" can't be a project id: use letters, numbers and dashes` });
     if (listProjects().some((p) => p.id === projectId)) return json(res, 409, { error: `There's already a project called ${projectId}` });
+    const brand = body.brand;
+    if (brand && !listBrands(undefined, false).entries.some((e) => e.id === brand.libraryId && e.version === brand.libraryVersion)) {
+      return json(res, 409, { error: "That brand changed. Reopen New project to choose the latest version." });
+    }
     const job = startJob("import", projectId, async (j) => {
       await importFolder({
         id: projectId,
@@ -284,6 +292,7 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
         log: (m) => j.log.push(m),
         onProgress: (f) => (j.progress = f),
       });
+      if (brand) await importBrand(projectId, { libraryId: brand.libraryId, libraryVersion: brand.libraryVersion });
     });
     return json(res, 202, job);
   }
@@ -1535,6 +1544,46 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       return json(res, 400, { error: said(err) });
     }
   }
+  if (section === "brands" && req.method === "GET") return json(res, 200, listBrands(id, !!id));
+  if (section === "brands" && id === "inspect" && req.method === "POST") {
+    try {
+      const { url } = JSON.parse(await readBody(req));
+      const { inspectBrandSite } = await import("./brand-site.ts");
+      return json(res, 200, await inspectBrandSite(url));
+    } catch (err) {
+      return json(res, 400, { error: said(err) });
+    }
+  }
+  if (section === "projects" && id && action === "brand" && req.method === "POST") {
+    try {
+      const op = parts[3];
+      if (op === "file") {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > MAX_BRAND_FILE) return json(res, 413, { error: "Brand files must be 24 MB or smaller." });
+          chunks.push(chunk);
+        }
+        return json(res, 200, await uploadBrandFile(id, parts[4] ?? "", Buffer.concat(chunks)));
+      }
+      const opts = JSON.parse((await readBody(req)) || "{}") as {
+        libraryId?: string;
+        fromProject?: string;
+        libraryVersion?: string;
+        baseVersion?: string;
+        force?: boolean;
+      };
+      if (op === "save") return json(res, 200, await saveBrand(id, opts));
+      if (op === "import") return json(res, 200, await importBrand(id, opts));
+      if (op === "detach") return json(res, 200, await detachBrand(id, opts.baseVersion));
+      if (op === "delete" && opts.libraryId && opts.libraryVersion) return json(res, 200, await deleteBrand(opts.libraryId, opts.libraryVersion));
+      return json(res, 400, { error: "Unknown brand action or missing library version." });
+    } catch (err) {
+      if (err instanceof ConflictError || err instanceof InvalidProjectError || err instanceof NoProjectError) throw err;
+      return json(res, err instanceof BrandConflictError ? 409 : 400, { error: said(err) });
+    }
+  }
   // Workspace shared library: reusable characters, wardrobes, sets, props and styles across projects.
   if (section === "library") {
     const q = new URL(req.url ?? "", "http://local").searchParams;
@@ -1813,6 +1862,12 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
 
 async function media(req: IncomingMessage, res: ServerResponse, parts: string[]) {
   const [id, what, ...rest] = parts;
+  if (id === "_brands" && what) {
+    const [kind, ...path] = rest;
+    const ref = kind === "asset" ? path[0] : kind === "project-file" || kind === "file" ? path.join("/") : undefined;
+    const file = ref && await brandMediaFile(what,ref);
+    return file ? sendFile(req,res,file) : json(res,404,{ error: "Brand file not found" });
+  }
   if (id === "_library" && what === "asset") {
     const [assetId, kind] = rest;
     if (!assetId) return json(res, 404, { error: "no asset" });

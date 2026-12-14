@@ -817,6 +817,7 @@ export const ShotContent = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("coded"),
+    brandFields: z.array(z.string()).optional().describe("Editable props captured on insertion from a brand kit. The shot keeps its own values."),
     component: z
       .string()
       .describe("A scene written for this project, file#export relative to the project's code folder (scenes/Hook.tsx#Hook), or a ready-made one: kit:Slam, kit:Split, kit:Callouts…"),
@@ -1337,6 +1338,42 @@ export const CastLibraryLink = z.object({
 });
 export type CastLibraryLink = z.infer<typeof CastLibraryLink>;
 
+/** A reusable scene definition. Timing, track and copy are assigned afresh on insertion. */
+export const BrandGraphic = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1),
+  component: z.string().min(1),
+  props: z.record(z.string(), z.unknown()).optional(),
+  knobs: z.record(z.string(), Knob).optional(),
+  fields: z.array(z.string()).optional().describe("Which primitive props to expose in the inspector"),
+  assets: z.array(z.string()).optional().describe("Asset ids used in props or required by this graphic"),
+  duration: z.number().positive().optional(),
+  captions: z.boolean().optional(),
+});
+export type BrandGraphic = z.infer<typeof BrandGraphic>;
+
+/** A local copy of an optional shared identity. Photography and grading stay in the project's Look. */
+export const Brand = Look.pick({ colors: true, fonts: true, fontFiles: true }).extend({
+  id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
+  name: z.string().trim().min(1),
+  logos: z.object({
+    primary: z.string().optional(),
+    light: z.string().optional().describe("Light artwork for dark backgrounds"),
+    dark: z.string().optional().describe("Dark artwork for light backgrounds"),
+    mark: z.string().optional(),
+  }).optional(),
+  logoMode: z.enum(["primary", "mark", "none"]).optional(),
+  direction: z.string().optional().describe("Art direction, layout, logo rules and things to avoid"),
+  refs: z.array(z.string()).optional().describe("Visual reference asset ids"),
+  motion: z.enum(["wipe", "rise", "cut", "fade"]).optional(),
+  motif: z.enum(["contours", "plain", "grid"]).optional(),
+  motionNote: z.string().optional(),
+  sound: z.string().optional().describe("Signature audio asset for new openers and end cards"),
+  graphics: z.array(BrandGraphic).optional(),
+  library: CastLibraryLink.optional(),
+});
+export type Brand = z.infer<typeof Brand>;
+
 /**
  * A character, shared wardrobe, place, prop or style that made shots keep the same from shot to shot: who or what it
  * is, in words that go into every prompt that names it (@cat), and pictures that models are given to match. Shared by
@@ -1436,6 +1473,7 @@ const shared = {
   sources: z.array(Source).default([]),
   codeRoot: z.string().optional().describe("Folder coded shots' component paths are relative to; ~ allowed. Default the project folder"),
   look: Look.optional(),
+  brand: Brand.optional(),
   brief: Brief,
   assets: z.array(Asset),
   cast: z.array(CastMember).optional().describe("Cast and sets: the characters, places, props and styles made shots keep"),

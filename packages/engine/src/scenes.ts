@@ -7,7 +7,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { build, type Plugin } from "esbuild";
-import { resolveTimeline, type Project, type SceneEvent } from "@beatsheet/schema";
+import { resolveTimeline, sceneProps, type Project, type SceneEvent } from "@beatsheet/schema";
 import { expandHome, projectDir, RESOURCES } from "./paths.ts";
 import { loadFile } from "./store.ts";
 
@@ -252,7 +252,7 @@ export async function sceneEventsForProject(
       const fn = mod.exports[fnName];
       if (typeof fn !== "function") continue;
       const raw = (fn as (props: Record<string, unknown>, duration: number, ctx: { fps: number; width: number; height: number }) => unknown)(
-        shot.content.props ?? {},
+        sceneProps(shot.content.props, shot.knobs),
         duration,
         { fps: fmt.fps, width: fmt.width, height: fmt.height },
       );
