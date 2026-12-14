@@ -208,7 +208,7 @@ export function Library() {
       </div>
       <div className="library-filters">
         {FILTERS.map(([f, label]) => (
-          <button key={f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+          <button key={f} className={filter === f ? "on" : ""} aria-pressed={filter === f} onClick={() => setFilter(f)}>
             {label}
           </button>
         ))}
@@ -476,7 +476,7 @@ function AssetRow({
             ?.filter((t) => t !== "portrait" && t !== "landscape")
             .slice(0, 2)
             .map((t) => (
-              <span key={t} className="tag">
+              <span key={t} className="tag" title={t}>
                 {t}
               </span>
             ))}

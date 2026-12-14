@@ -19,9 +19,11 @@ import { useTurn } from "./components/Turn";
 import { clearMarks, copySelected, deleteSelected, duplicate, mark, nudge, paste, selectTrack, shuttleKey, slip, sourceClock, splitHere } from "./editing";
 import { desktop, isTyping, noteHere, pictureTrack, WINDOWS } from "./lib";
 import { angleKey } from "./multicam";
+import { overlayOpen } from "./shortcuts";
 import { useReviewSync } from "./reviewSync";
 import { actions, getState, hasPlayer, setState, timelineFor, useStore } from "./store";
 import { Icon } from "./components/Icon";
+import { Notice } from "./components/ui";
 
 export function App() {
   const project = useStore((s) => s.project);
@@ -77,6 +79,7 @@ export function App() {
     void actions.loadSettings();
     // The Mac app's menu.
     const offMenu = desktop?.onMenu((command) => {
+      if (overlayOpen()) return;
       if (command === "new-project") actions.setNewProjectOpen(true);
       else if (command === "home") void actions.goHome();
       else if (command === "settings") actions.setSettingsOpen(true);
@@ -168,6 +171,7 @@ export function App() {
 /** The cut, or while it has no shots yet, what's happening instead of a black frame. */
 function PlayerOrWaiting() {
   const empty = useStore((s) => !s.project?.shots.length);
+  const hasMedia = useStore((s) => s.project?.assets.some((a) => a.kind === "video" || a.kind === "image"));
   const t = useTurn();
   // A turn on another cut says nothing about this one.
   const mine = !t.elsewhere;
@@ -196,29 +200,31 @@ function PlayerOrWaiting() {
           </p>
           <p className="dim small">Your cut shows up here as soon as there is one. Nothing is needed from you yet.</p>
         </>
+      ) : (mine && t.ask) || (t.who === "agent" && t.elsewhere && !t.interrupted) ? (
+        <>
+          <p>{mine ? `${t.name} needs your input.` : `${t.name} is working on “${t.elsewhere?.name}”.`}</p>
+          <button onClick={() => { if (t.elsewhere) actions.visitCut(t.elsewhere.id); actions.setSide("agent"); }}>Open Agent</button>
+        </>
       ) : (
         <>
-          <p>Nothing to play yet.</p>
-          <p className="dim small">
-            {mine && t.ask
-              ? "The agent asked you something; it's in the panel on the right."
-              : t.who === "agent" && t.elsewhere && !t.interrupted
-                ? `${t.name} is working on "${t.elsewhere.name}". Ask for this cut once it hands back, or add footage on the left.`
-                : "Tell the agent what to make, or add footage on the left."}
+          <Icon name="screen" size={28} className="dim" />
+          <h2>Start your cut</h2>
+          <p className="dim">
+            {hasMedia ? "Drag a clip from Media to the timeline, or describe the cut you want." : "Add clips and photos, or tell the agent what to make."}
           </p>
+          <div className="waiting-actions">
+            <button className="primary" onClick={() => {
+              actions.setSide("agent");
+              requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".agent-compose textarea")?.focus());
+            }}>
+              <Icon name="talk" size={14} /> Describe your video
+            </button>
+            <button onClick={() => window.dispatchEvent(new CustomEvent("beatsheet:add-footage"))}>
+              <Icon name="folder" size={14} /> Add footage
+            </button>
+          </div>
         </>
       )}
-    </div>
-  );
-}
-
-function Notice() {
-  const notice = useStore((s) => s.notice);
-  if (!notice) return null;
-  return (
-    <div className="notice">
-      {notice}
-      <button className="link" onClick={actions.dismissNotice}>Dismiss</button>
     </div>
   );
 }
@@ -250,25 +256,31 @@ function usePlayback() {
 
 function useKeys() {
   useEffect(() => {
+    // Tab followed by Space activates a button. Clicking a tool with the mouse
+    // should leave Space available for playback, especially after Delete.
+    let keyboardControl: Element | undefined;
+    const onFocus = (e: FocusEvent) => {
+      keyboardControl = e.target instanceof Element && e.target.matches("button:focus-visible, summary:focus-visible") ? e.target : undefined;
+    };
     const onKey = (e: KeyboardEvent) => {
       const s = getState();
-      // Not while setup or Settings is on screen: the editor behind isn't what the keys are for.
-      if (!s.project || s.settingsOpen || (s.setup && !s.setup.settings.setupDone)) return;
+      // A popup or a focused control owns its keys, even if a shot is still selected.
+      if (!s.project || (s.setup && !s.setup.settings.setupDone) || e.defaultPrevented || e.isComposing || isTyping(e) || overlayOpen()) return;
+      if (e.target instanceof Element && e.target.closest('[role="slider"], video[controls], audio[controls]')) return;
+      if (e.key === " " && e.target === keyboardControl) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "z") {
-        if (isTyping(e)) return;
         e.preventDefault();
         if (e.shiftKey) actions.redo();
         else actions.undo();
         return;
       }
       // Windows' own redo.
-      if (WINDOWS && e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "y" && !isTyping(e)) {
+      if (WINDOWS && e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "y") {
         e.preventDefault();
         actions.redo();
         return;
       }
-      if (isTyping(e)) return;
       const editing = s.mode === "edit";
       const key = e.key.toLowerCase();
       if (mod) {
@@ -330,14 +342,15 @@ function useKeys() {
         actions.select(undefined);
       }
     };
+    window.addEventListener("focusin", onFocus);
     window.addEventListener("keydown", onKey);
     // Copy, cut and paste of shots: the page's own events, so they work from the keyboard and from the app's Edit menu
     // alike. Text being edited or selected keeps them.
     const forShots = (e: ClipboardEvent) => {
       const s = getState();
       const el = document.activeElement as HTMLElement | null;
-      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-      return !!s.project && s.mode === "edit" && !typing && !document.getSelection()?.toString();
+      const typing = el?.matches("input, textarea, select") || el?.isContentEditable;
+      return !!s.project && s.mode === "edit" && !e.defaultPrevented && !typing && !overlayOpen() && !document.getSelection()?.toString();
     };
     const onCopy = (e: ClipboardEvent) => forShots(e) && copySelected() && e.preventDefault();
     const onCut = (e: ClipboardEvent) => {
@@ -354,6 +367,7 @@ function useKeys() {
     document.addEventListener("cut", onCut);
     document.addEventListener("paste", onPaste);
     return () => {
+      window.removeEventListener("focusin", onFocus);
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("copy", onCopy);
       document.removeEventListener("cut", onCut);

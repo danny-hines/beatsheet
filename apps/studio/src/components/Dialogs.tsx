@@ -1,13 +1,14 @@
 import type { Job } from "@beatsheet/engine";
 import { EXPORT_KINDS, formatTime, type Brief, type CutSpec, type ExportKind, type Reference } from "@beatsheet/schema";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { desktop, isTyping, OS, keys, runJob, WINDOWS } from "../lib";
+import { desktop, isTyping, OS, runJob, WINDOWS } from "../lib";
+import { filterShortcuts, overlayOpen, shortcutGroups } from "../shortcuts";
 import { actions, getState, timelineFor, useProject, useStore } from "../store";
 import { Icon } from "./Icon";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { OnlineReviews, type ReviewDraft } from "./OnlineReviews";
 import { keptReferences, ReferencesField } from "./References";
-import { NumberField, TextField } from "./ui";
+import { Notice, NumberField, TextField } from "./ui";
 
 const list = (v: string) =>
   v
@@ -15,14 +16,10 @@ const list = (v: string) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-/**
- * A dialog over the editor. It's drawn at the top of the page, not inside whatever opened it: in the Mac app the top
- * bar is the window's drag handle, and fields inside it can't be clicked into.
- */
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  return createPortal(
-    <div className="modal-back" onClick={onClose}>
-      <div className="modal wide" onClick={(e) => e.stopPropagation()}>
+  return (
+    <ModalBackdrop title={title} onClose={onClose}>
+      <div className="modal wide">
         <div className="modal-head">
           <h3>{title}</h3>
           <span className="spacer" />
@@ -30,8 +27,7 @@ function Dialog({ title, onClose, children }: { title: string; onClose: () => vo
         </div>
         <div className="dialog-body">{children}</div>
       </div>
-    </div>,
-    document.body,
+    </ModalBackdrop>
   );
 }
 
@@ -148,7 +144,7 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
   const open = p.notes.filter((n) => n.status === "open" || n.status === "queued" || n.status === "working").length;
   return (
     <Dialog title={`Export · ${p.cut.name}`} onClose={onClose}>
-      {save === "error" ? <p className="warn small" role="alert">Couldn’t save changes. Save the project before exporting.</p> : save !== "saved" && <p role="status" className="dim">Saving changes before export…</p>}
+      {save === "error" ? <Notice /> : save !== "saved" && <p role="status" className="dim">Saving changes before export…</p>}
       {open > 0 && <p className="warn small">{open} {open === 1 ? "note is" : "notes are"} still open or with the agent.</p>}
       <div className="format-cards">
         {p.formats.map((f) => {
@@ -327,6 +323,7 @@ function ShareButton({ file, format, offset }: { file: string; format: string; o
 /** A still of the frame at the playhead, and the cut as a timeline file for another editor. */
 export function MoreExports() {
   const projectId = useStore((s) => s.projectId)!;
+  const saved = useStore((s) => s.save === "saved");
   const format = useStore((s) => s.format);
   const [busy, setBusy] = useState("");
   const [made, setMade] = useState("");
@@ -352,19 +349,19 @@ export function MoreExports() {
   };
   return (
     <div className="card more-exports">
-      <h3>More ways out</h3>
+      <h3>Still frame and timeline files</h3>
       <div className="row">
-        <button disabled={!!busy} onClick={() => void still()} title="Full size, from the original footage: a thumbnail or a poster">
+        <button disabled={!saved || !!busy} onClick={() => void still()} title="Full size, from the original footage: a thumbnail or a poster">
           {busy === "still" ? "Making it…" : `Still of ${formatTime(getState().playhead)}`}
         </button>
-        <button disabled={!!busy} onClick={() => void timeline("otio")} title="OpenTimelineIO: opens in DaVinci Resolve, pointing at the original footage">
+        <button disabled={!saved || !!busy} onClick={() => void timeline("otio")} title="OpenTimelineIO: opens in DaVinci Resolve, pointing at the original footage">
           Timeline for Resolve (.otio)
         </button>
-        <button disabled={!!busy} onClick={() => void timeline("xml")} title="Final Cut Pro 7 XML: Premiere Pro imports it, pointing at the original footage">
+        <button disabled={!saved || !!busy} onClick={() => void timeline("xml")} title="Final Cut Pro 7 XML: Premiere Pro imports it, pointing at the original footage">
           Timeline for Premiere (.xml)
         </button>
       </div>
-      <p className="dim small">Footage comes through as clips of the original files; designed shots, titles and captions as gaps named for what's in them.</p>
+      <p className="dim small">Timeline files reference the original clips. Designed shots, titles and captions appear as labeled gaps.</p>
       {made && (
         <div className="row">
           <span className="mono small dim">{made}</span>
@@ -375,69 +372,118 @@ export function MoreExports() {
   );
 }
 
-const SHORTCUTS: [string[], string][] = [
-  [["Space"], "Play / pause"],
-  [["←", "→"], `Step a frame (${keys("⇧")} for a second)`],
-  [["↑", "↓"], "Previous / next shot"],
-  [["Home", "End"], "Start / end"],
-  [["N"], "Note what's selected, or the shot under the playhead"],
-  [["Drag on the frame"], "Note a part of the picture"],
-  [["J", "K", "L"], "Play backwards, stop, play forwards (again for faster)"],
-  [["Drag on the timeline"], "Move the playhead"],
-  [[WINDOWS ? "Shift-drag on the ruler" : "⇧ drag on the ruler"], "Note a stretch of the cut"],
-  [["S", keys("⌘B")], "Split at the playhead"],
-  [[keys("⌫")], "Delete the selection; the shot before holds on"],
-  [[keys("⇧⌫")], "Delete and close the gap"],
-  [["Drag a shot"], "Move it (a picture shot swaps places, the cuts staying put)"],
-  [[`${keys("⌘")}-drag a shot`], "Slip its footage under it"],
-  [["Drag an edge"], "Move a cut, the footage staying where it was"],
-  [[",", "."], `Nudge the selected shot a frame (${keys("⇧")} for ten)`],
-  [[keys("⌥,"), keys("⌥.")], "Slip it a frame"],
-  [[WINDOWS ? "Shift-click" : "⇧-click", `${keys("⌘")}-click`], "Select a run of shots, or one more"],
-  [[keys("⌘C"), keys("⌘X"), keys("⌘V")], "Copy, cut, paste at the playhead"],
-  [[keys("⌘D"), keys("⌘A")], "Duplicate; select the whole track"],
-  [["I", "O"], "Mark in and out, on the cut or on the clip open in the Library"],
-  [[keys("⌥X")], "Clear the marks"],
-  [["Esc"], "Clear the selection"],
-  [[keys("⌘Z"), keys("⇧⌘Z")], "Undo / redo"],
-  [[keys("⌘N")], `New project (${OS.app})`],
-  [[keys("⇧⌘N")], `New cut (${OS.app})`],
-  [[keys("⇧⌘O")], `All projects (${OS.app})`],
-  [[keys("⌘E")], `Export (${OS.app})`],
-  [["?"], "These shortcuts"],
-];
+const SHORTCUTS = shortcutGroups(WINDOWS);
 
-/** The keyboard shortcuts, on ?. */
+/** Keyboard help is available in both workspaces and via ? on the projects screen. */
+export function ShortcutsButton() {
+  return (
+    <button
+      className="icon"
+      onClick={() => window.dispatchEvent(new Event("beatsheet:shortcuts"))}
+      title="Keyboard shortcuts (?)"
+      aria-label="Keyboard shortcuts"
+      aria-haspopup="dialog"
+      aria-keyshortcuts="?"
+    >
+      <Icon name="keyboard" />
+    </button>
+  );
+}
+
 export function Shortcuts() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
+    const show = (e: Event) => {
+      if (overlayOpen()) return;
+      e.preventDefault(); // Don't type the opening "?" into the newly focused search box.
+      setOpen(true);
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e)) return;
-      if (e.key === "?") setOpen((o) => !o);
-      else if (e.key === "Escape") setOpen(false);
+      if (e.key !== "?" || e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || isTyping(e)) return;
+      show(e);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("beatsheet:shortcuts", show);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("beatsheet:shortcuts", show);
+    };
   }, []);
-  if (!open) return null;
+  return open ? <ShortcutList onClose={() => setOpen(false)} /> : null;
+}
+
+function ShortcutList({ onClose }: { onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const groups = filterShortcuts(SHORTCUTS, query);
+  const count = groups.reduce((sum, group) => sum + group.rows.length, 0);
+  const filter = (value: string) => {
+    setQuery(value);
+    list.current?.scrollTo(0, 0);
+  };
   return (
-    <div className="modal-back" onClick={() => setOpen(false)}>
-      <div className="modal shortcuts" onClick={(e) => e.stopPropagation()}>
-        <h3>Shortcuts</h3>
-        <dl>
-          {SHORTCUTS.map(([k, what]) => (
-            <div key={what}>
-              <dt>
-                {k.map((x) => (
-                  <kbd key={x}>{x}</kbd>
+    <ModalBackdrop title="Keyboard shortcuts" onClose={onClose}>
+      <div className="modal shortcuts" onKeyDown={(e) => {
+        if (e.key === "?" && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          if (!e.repeat) onClose();
+        }
+      }}>
+        <div className="modal-head">
+          <h3>Keyboard shortcuts</h3>
+          <span className="spacer" />
+          <button className="icon" onClick={onClose} title="Close (Esc)" aria-label="Close keyboard shortcuts">
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+        <div className="shortcut-search">
+          <Icon name="search" size={14} />
+          <input
+            ref={search}
+            data-initial-focus
+            role="searchbox"
+            aria-label="Search keyboard shortcuts"
+            placeholder="Search by action or key"
+            value={query}
+            onChange={(e) => filter(e.target.value)}
+            onKeyDown={(e) => {
+              const el = list.current;
+              if (!el || e.nativeEvent.isComposing) return;
+              if (["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(e.key)) {
+                e.preventDefault();
+                el.scrollBy(0, (e.key.endsWith("Up") ? -1 : 1) * (e.key.startsWith("Page") ? el.clientHeight : 40));
+              }
+            }}
+          />
+          <span className="mono" role="status">{query.trim() ? `${count} ${count === 1 ? "match" : "matches"}` : ""}</span>
+          {query && (
+            <button className="icon" aria-label="Clear search" title="Clear search" onClick={() => {
+              filter("");
+              search.current?.focus();
+            }}>
+              <Icon name="close" size={12} />
+            </button>
+          )}
+        </div>
+        <div className="shortcut-list" ref={list} tabIndex={0} role="region" aria-label="Shortcut list">
+          {groups.map(({ title, rows }) => (
+            <section key={title}>
+              <h4>{title}</h4>
+              <dl>
+                {rows.map(([bindings, action]) => (
+                  <div key={action}>
+                    <dt>{action}</dt>
+                    <dd>{bindings.map((key) => <kbd key={key}>{key}</kbd>)}</dd>
+                  </div>
                 ))}
-              </dt>
-              <dd>{what}</dd>
-            </div>
+              </dl>
+            </section>
           ))}
-        </dl>
+          {!count && <p className="empty">No shortcuts found. Try “split” or “space”.</p>}
+        </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }
 

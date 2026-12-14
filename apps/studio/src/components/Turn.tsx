@@ -50,7 +50,7 @@ export function TurnLine() {
         if (t.elsewhere) actions.visitCut(t.elsewhere.id);
         actions.setSide("agent");
       }}
-      title={t.who === "you" ? "Your move" : "The agent is working; nothing is needed from you"}
+      title={`${t.elsewhere ? t.elsewhere.name + " · " : ""}${t.line} — Open Agent`}
     >
       <span className={`dot ${t.who === "agent" && !t.stalled ? "pending" : "on"}`} />
       <strong>{t.who === "agent" ? `${t.name}'s turn` : "Your turn"}</strong>

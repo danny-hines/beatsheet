@@ -393,7 +393,8 @@ function Composer({ running, disabled }: { running: boolean; disabled: boolean }
   const ref = useRef<HTMLTextAreaElement>(null);
   // No autofocus: keys like Space and N belong to the player until the person clicks in here.
   const turn = useTurn();
-  const attached = useProject().notes.filter((n) => n.status === "queued" && n.author === "you").length;
+  const project = useProject();
+  const attached = project.notes.filter((n) => n.status === "queued" && n.author === "you").length;
   // Whatever's typed, plus the attached notes, answers the turn: it goes to the session on this project, or starts the default agent.
   const send = () => {
     if (!text.trim() && !attached) return;
@@ -406,13 +407,14 @@ function Composer({ running, disabled }: { running: boolean; disabled: boolean }
       <div className="agent-compose-box">
         <textarea
           ref={ref}
+          aria-label="Message the agent"
           rows={2}
           value={text}
           disabled={disabled}
-          placeholder={running ? "Working. Anything you send queues next…" : turn.who === "you" && turn.ask && !turn.elsewhere ? "Or reply in your own words…" : "Ask for a change…"}
+          placeholder={running ? "Working. Anything you send queues next…" : turn.who === "you" && turn.ask && !turn.elsewhere ? "Or reply in your own words…" : project.shots.length ? "Ask for a change…" : "Describe the video you want…"}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               send();
             }

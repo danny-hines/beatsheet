@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { actions, useProject, useStore, useTimeline, type ProjectSummary } from "../store";
 import { openBrandEditor } from "../brands";
 import { CutMenu } from "./Cuts";
-import { BriefDialog, ExportDialog } from "./Dialogs";
+import { BriefDialog, ExportDialog, ShortcutsButton } from "./Dialogs";
+import { navigateTabs } from "./ui";
 import { TurnLine } from "./Turn";
 import { AGENT_NAMES, keys, sessionActivity, timeAgo } from "../lib";
 import { Icon } from "./Icon";
@@ -18,6 +19,8 @@ export function TopBar() {
   const format = useStore((s) => s.format);
   const save = useStore((s) => s.save);
   const saveError = useStore((s) => s.saveError);
+  const opening = useStore((s) => s.opening);
+  const status = opening ? "Opening…" : save === "saved" ? "Saved" : save === "error" ? "Unsaved" : "Saving…";
   const canUndo = useStore((s) => s.past.length > 0);
   const canRedo = useStore((s) => s.future.length > 0);
   const mode = useStore((s) => s.mode);
@@ -35,11 +38,11 @@ export function TopBar() {
       <ProjectMenu />
       <CutMenu />
       <CutBack />
-      <div className="segmented mode-switch" role="tablist" aria-label="Mode">
-        <button role="tab" aria-selected={mode === "edit"} className={mode === "edit" ? "on" : ""} onClick={() => actions.setMode("edit")} title="Put the cut together">
+      <div className="segmented mode-switch" role="tablist" aria-label="Mode" onKeyDown={navigateTabs}>
+        <button role="tab" tabIndex={mode === "edit" ? 0 : -1} aria-selected={mode === "edit"} className={mode === "edit" ? "on" : ""} onClick={() => actions.setMode("edit")} title="Put the cut together">
           Edit
         </button>
-        <button role="tab" aria-selected={mode === "make"} className={mode === "make" ? "on" : ""} onClick={() => actions.setMode("make")} title="Make stills and clips with your services">
+        <button role="tab" tabIndex={mode === "make" ? 0 : -1} aria-selected={mode === "make"} className={mode === "make" ? "on" : ""} onClick={() => actions.setMode("make")} title="Make stills and clips with your services">
           Make
         </button>
       </div>
@@ -52,14 +55,35 @@ export function TopBar() {
         </span>
       )}
       {p.formats.length > 1 && (
-        <div className="segmented" title="Each format has its own timing">
-          {p.formats.map((f) => (
-            <button key={f.id} className={f.id === format ? "on" : ""} onClick={() => actions.setFormat(f.id)}>
-              {f.label}
-            </button>
-          ))}
+        <div className={p.formats.length > 3 ? "format-switch compact" : "format-switch"} title="Each format has its own timing">
+          <div className="segmented" role="group" aria-label="Format">
+            {p.formats.map((f) => (
+              <button key={f.id} aria-pressed={f.id === format} className={f.id === format ? "on" : ""} onClick={() => actions.setFormat(f.id)}>
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <select aria-label="Format" value={format} onChange={(e) => actions.setFormat(e.target.value)}>
+            {p.formats.map((f) => <option value={f.id} key={f.id}>{f.label}</option>)}
+          </select>
         </div>
       )}
+      <span className={`save save-${save}`} role="status" title={saveError ?? (save === "saved" ? "All changes saved to disk" : status)}>
+        <Icon name={opening ? "folder" : save === "saved" ? "check" : save === "error" ? "warn" : "sync"} size={13} />
+        {status}
+      </span>
+      <div className="top-tools">
+        <button className="icon" onClick={actions.undo} disabled={!canUndo} title={`Undo (${keys("⌘Z")})`} aria-label="Undo">
+          <Icon name="undo" />
+        </button>
+        <button className="icon" onClick={actions.redo} disabled={!canRedo} title={`Redo (${keys("⇧⌘Z")})`} aria-label="Redo">
+          <Icon name="redo" />
+        </button>
+        <ShortcutsButton />
+        <button className="icon" onClick={() => actions.setSettingsOpen(true)} title={`Settings (${keys("⌘,")})`} aria-label="Settings">
+          <Icon name="tune" />
+        </button>
+      </div>
       <button onClick={() => openBrandEditor()} title={p.brand ? "Edit " + p.brand.name + " and insert graphics" : "Create or import a brand kit"}>
         {p.brand?.colors?.accent && <span style={{background:p.brand.colors.accent,width:10,height:10,borderRadius:3}} />}
         Brand
@@ -68,18 +92,8 @@ export function TopBar() {
         Brief
       </button>
       <button className="primary" onClick={() => setDialog("export")} title="Render this cut">
-        Export
+        <Icon name="export" size={14} /> Export
       </button>
-      <button className="icon" onClick={actions.undo} disabled={!canUndo} title={`Undo (${keys("⌘Z")})`}>
-        <Icon name="undo" />
-      </button>
-      <button className="icon" onClick={actions.redo} disabled={!canRedo} title={`Redo (${keys("⇧⌘Z")})`}>
-        <Icon name="redo" />
-      </button>
-      <button className="icon" onClick={() => actions.setSettingsOpen(true)} title="Settings: agents, models and media services">
-        <Icon name="tune" />
-      </button>
-      <span className={`save save-${save}`} title={saveError ?? (save === "saved" ? "Saved" : undefined)} />
       {dialog === "brief" && <BriefDialog onClose={() => setDialog(null)} />}
       {dialog === "export" && <ExportDialog onClose={() => setDialog(null)} />}
     </header>
@@ -123,6 +137,7 @@ function ProjectMenu() {
   const projectId = useStore((s) => s.projectId);
   const title = useStore((s) => s.doc?.title ?? projectId ?? "");
   const list = useStore((s) => s.list);
+  const listError = useStore((s) => s.listError);
   const sessions = useStore((s) => s.agentSessions);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -207,6 +222,7 @@ function ProjectMenu() {
       </button>
       {open && (
         <div className="cut-panel project-panel">
+          {listError && <p role="alert" className="warn small">{listError} <button className="link" onClick={() => void actions.loadList()}>Retry</button></p>}
           <div className="project-panel-list">
             {rows.map((r) => {
               const on = r.p.id === projectId;

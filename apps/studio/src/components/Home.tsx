@@ -4,8 +4,20 @@ import { useEffect, useRef, useState } from "react";
 import { AGENT_NAMES, desktop, hideBroken, posterUrl, timeAgo, OS, keys, WINDOWS } from "../lib";
 import { RECIPE_CATEGORIES, RECIPES, recipePreviewUrl, type RecipeCategoryId, type RecipeTemplate } from "../recipes";
 import { actions, agentFor, useStore, type ProjectSummary } from "../store";
-import { Mark, PopMenu } from "./ui";
+import { overlayOpen } from "../shortcuts";
+import { Mark, navigateTabs, Notice, PopMenu } from "./ui";
 import { Icon } from "./Icon";
+
+function useHomePreference(name: string) {
+  const key = `beatsheet.home.${name}`;
+  const [value, setValue] = useState(() => {
+    try { return localStorage.getItem(key) === "1"; } catch { return false; }
+  });
+  return [value, (next: boolean) => {
+    setValue(next);
+    try { localStorage.setItem(key, next ? "1" : "0"); } catch { /* Private windows keep the preference in memory. */ }
+  }] as const;
+}
 
 /**
  * Where the app opens: browse recipes or start from scratch (or drop a footage folder anywhere on the window), then
@@ -14,18 +26,38 @@ import { Icon } from "./Icon";
 export function Home() {
   const list = useStore((s) => s.list);
   const listed = useStore((s) => s.listed);
+  const listError = useStore((s) => s.listError);
   const libraryCount = useStore((s) => s.libraryCount);
   const [dropping, setDropping] = useState(false);
   const [cat, setCat] = useState<RecipeCategoryId>("featured");
   const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const [compact, setCompact] = useHomePreference("list");
+  const [byName, setByName] = useHomePreference("byName");
   const [menu, setMenu] = useState<{ p: ProjectSummary; x: number; y: number }>();
   const [trashing, setTrashing] = useState<ProjectSummary>();
   const now = useNow();
 
-  const mine = list.filter((p) => p.where !== "examples").sort((a, b) => (b.edited ?? "").localeCompare(a.edited ?? ""));
+  const mine = list.filter((p) => p.where !== "examples").sort((a, b) =>
+    byName ? a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" }) : (b.edited ?? "").localeCompare(a.edited ?? "")
+  );
   const examples = list.filter((p) => p.where === "examples");
   const q = query.trim().toLowerCase();
   const shownMine = q ? mine.filter((p) => p.title.toLowerCase().includes(q) || p.recipe.toLowerCase().includes(q)) : mine;
+  const clear = () => {
+    setQuery("");
+    search.current?.focus();
+  };
+  useEffect(() => {
+    const find = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f" || event.shiftKey || event.altKey || !search.current || overlayOpen()) return;
+      event.preventDefault();
+      search.current.focus();
+      search.current.select();
+    };
+    window.addEventListener("keydown", find);
+    return () => window.removeEventListener("keydown", find);
+  }, []);
 
   // In the desktop app a footage folder can be dropped anywhere here.
   const drop = desktop && {
@@ -65,48 +97,74 @@ export function Home() {
             <button className="primary home-new-btn" onClick={() => actions.setNewProjectOpen(true)}>
               <Icon name="add" size={13} /> New project
             </button>
-            <button className="icon" onClick={() => actions.setSettingsOpen(true)} title={`Settings: agents, models and media services (${keys("⌘,")})`}>
+            <button className="icon" aria-label="Settings" onClick={() => actions.setSettingsOpen(true)} title={`Settings: agents, models and media services (${keys("⌘,")})`}>
               <Icon name="tune" />
             </button>
           </header>
 
+          <Notice />
           <RecipeShelf cat={cat} onCat={setCat} />
 
-          <section className="home-section">
-            <div className="home-sec-head">
-              <h2>
-                Projects {mine.length > 0 && <span className="dim">{mine.length}</span>}
-              </h2>
-              <span className="spacer" />
-              {mine.length > 3 && (
-                <input
-                  className="home-search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter projects…"
-                  aria-label="Filter projects"
-                />
-              )}
+          {listError && (
+            <div className="home-message" role="alert">
+              <Icon name="warn" className="warn" /> {listError}
+              <button onClick={() => void actions.loadList()}>Retry</button>
             </div>
-            {listed && !mine.length ? (
-              <p className="dim home-empty">Nothing here yet. Your projects show up here, newest first.</p>
-            ) : shownMine.length ? (
-              <div className="home-grid">
-                {shownMine.map((p) => (
-                  <ProjectCard key={p.id} p={p} now={now} onMenu={(x, y) => setMenu({ p, x, y })} />
-                ))}
+          )}
+          {!listed && !listError && <div className="home-message dim" role="status">Loading projects…</div>}
+          {(mine.length > 0 || !!query) && (
+            <section className="home-section" aria-label="Projects">
+              <div className="home-sec-head">
+                <h2>Projects <span className="dim" aria-live="polite">{q ? `${shownMine.length} of ${mine.length}` : mine.length}</span></h2>
+                <span className="spacer" />
+                <div className="home-search">
+                  <Icon name="search" size={14} />
+                  <input
+                    ref={search}
+                    type="search"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") clear();
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing && q && shownMine.length === 1) void actions.open(shownMine[0]!.id);
+                    }}
+                    placeholder="Search projects"
+                    title={`Search by name or recipe (${keys("⌘F")})`}
+                    aria-label="Search projects"
+                  />
+                  {query ? <button onClick={clear} aria-label="Clear search"><Icon name="close" size={12} /></button> : <kbd>{keys("⌘F")}</kbd>}
+                </div>
+                <select className="home-sort" aria-label="Sort projects" value={byName ? "name" : "recent"} onChange={(e) => setByName(e.target.value === "name")}>
+                  <option value="recent">Last edited</option>
+                  <option value="name">Name A–Z</option>
+                </select>
+                <div className="segmented home-view" role="group" aria-label="Project view">
+                  <button title="Grid view" aria-pressed={!compact} className={!compact ? "on" : ""} onClick={() => setCompact(false)}><Icon name="grid" size={14} /></button>
+                  <button title="List view" aria-pressed={compact} className={compact ? "on" : ""} onClick={() => setCompact(true)}><Icon name="list" size={14} /></button>
+                </div>
               </div>
-            ) : (
-              <p className="dim small home-empty">No projects match “{query}”.</p>
-            )}
-          </section>
+              {shownMine.length ? (
+                <div className={compact ? "home-list" : "home-grid"}>
+                  {shownMine.map((p) => (
+                    <ProjectCard key={p.id} p={p} now={now} onMenu={(x, y) => setMenu({ p, x, y })} />
+                  ))}
+                </div>
+              ) : (
+                <div className="home-message" role="status">
+                  <span>No projects match “{query}”.</span>
+                  <button onClick={clear}>Clear search</button>
+                </div>
+              )}
+            </section>
+          )}
 
-          {examples.length > 0 && (
+          {!q && examples.length > 0 && (
             <section className="home-section">
               <div className="home-sec-head">
                 <h2>Examples</h2>
+                <span className="dim small">Explore the timelines. Some source footage isn’t included.</span>
               </div>
-              <div className="home-grid">
+              <div className={compact && mine.length ? "home-list" : "home-grid"}>
                 {examples.map((p) => (
                   <ProjectCard key={p.id} p={p} now={now} />
                 ))}
@@ -129,6 +187,7 @@ export function Home() {
 
 /** Category pills + horizontal scrolling recipe rail, with Start from scratch pinned first. */
 function RecipeShelf({ cat, onCat }: { cat: RecipeCategoryId; onCat: (c: RecipeCategoryId) => void }) {
+  const [collapsed, setCollapsed] = useHomePreference("hideRecipes");
   const railRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: true, right: false });
   const items = cat === "featured" ? RECIPES.filter((r) => r.featured) : RECIPES.filter((r) => r.category === cat);
@@ -143,36 +202,41 @@ function RecipeShelf({ cat, onCat }: { cat: RecipeCategoryId; onCat: (c: RecipeC
   };
 
   useEffect(() => {
-    if (railRef.current) railRef.current.scrollLeft = 0;
+    if (collapsed) return;
+    railRef.current?.scrollTo({ left: 0, behavior: "instant" });
     const id = requestAnimationFrame(syncEdges);
     window.addEventListener("resize", syncEdges);
     return () => {
       cancelAnimationFrame(id);
       window.removeEventListener("resize", syncEdges);
     };
-  }, [cat]);
+  }, [cat, collapsed]);
 
-  const scrollBy = (dx: number) => railRef.current?.scrollBy({ left: dx, behavior: "smooth" });
+  const scrollBy = (dx: number) => railRef.current?.scrollBy({ left: dx });
 
   return (
     <section className="home-section recipe-shelf">
       <div className="recipe-shelf-top">
-        <h2>Start a project</h2>
-        <div className="recipe-cats" role="tablist" aria-label="Recipe categories">
+        <h2>
+          <button className="shelf-toggle" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+            <Icon name={collapsed ? "right" : "down"} size={12} /> Start a project
+          </button>
+        </h2>
+        {!collapsed && <div className="recipe-cats" role="tablist" aria-label="Recipe categories" onKeyDown={navigateTabs}>
           {RECIPE_CATEGORIES.map((c) => (
-            <button key={c.id} className={`recipe-cat ${c.id === cat ? "on" : ""}`} role="tab" aria-selected={c.id === cat} onClick={() => onCat(c.id)}>
+            <button key={c.id} className={`recipe-cat ${c.id === cat ? "on" : ""}`} role="tab" tabIndex={c.id === cat ? 0 : -1} aria-selected={c.id === cat} onClick={() => onCat(c.id)}>
               {c.label}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
-      <div className="recipe-rail-shell">
+      {!collapsed && <div className="recipe-rail-shell">
         <div className={`recipe-fade left ${edges.left ? "hidden" : ""}`} />
         <div className={`recipe-fade right ${edges.right ? "hidden" : ""}`} />
-        <button className={`recipe-arrow left ${edges.left ? "hidden" : ""}`} onClick={() => scrollBy(-540)} aria-label="Scroll recipes left">
+        <button disabled={edges.left} className="recipe-arrow left" onClick={() => scrollBy(-540)} aria-label="Scroll recipes left">
           <Icon name="back" size={13} />
         </button>
-        <button className={`recipe-arrow right ${edges.right ? "hidden" : ""}`} onClick={() => scrollBy(540)} aria-label="Scroll recipes right">
+        <button disabled={edges.right} className="recipe-arrow right" onClick={() => scrollBy(540)} aria-label="Scroll recipes right">
           <Icon name="forward" size={13} />
         </button>
         <div className="recipe-rail" ref={railRef} onScroll={syncEdges}>
@@ -187,17 +251,18 @@ function RecipeShelf({ cat, onCat }: { cat: RecipeCategoryId; onCat: (c: RecipeC
             <RecipeCard key={r.id} r={r} />
           ))}
         </div>
-      </div>
+      </div>}
     </section>
   );
 }
 
 function RecipeCard({ r }: { r: RecipeTemplate }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
   const src = recipePreviewUrl(r.id);
   const onEnter = () => {
     const v = videoRef.current;
-    if (!v) return;
+    if (!v || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     v.currentTime = 0;
     void v.play().catch(() => {});
   };
@@ -217,11 +282,11 @@ function RecipeCard({ r }: { r: RecipeTemplate }) {
       onBlur={onLeave}
     >
       <div className="recipe-media">
-        {src ? <video ref={videoRef} src={src} muted loop playsInline preload="metadata" /> : <RecipeArtwork kind={r.artwork} />}
+        {src && !failed ? <video ref={videoRef} src={src} muted loop playsInline preload="metadata" onError={() => setFailed(true)} /> : <RecipeArtwork kind={r.artwork} />}
       </div>
       <div className="recipe-scrim" />
       <div className="recipe-badges">
-        <span className={`recipe-pill ${src ? "has-video" : ""}`}>{r.tag}</span>
+        <span className={`recipe-pill ${src && !failed ? "has-video" : ""}`}>{r.tag}</span>
       </div>
       <div className="recipe-info">
         <strong>{r.title}</strong>
@@ -347,12 +412,13 @@ function RecipeArtwork({ kind }: { kind: string }) {
 /** A project: a few of its pictures, what's in it, whose turn it is, and when it last changed. */
 function ProjectCard({ p, now, onMenu }: { p: ProjectSummary; now: number; onMenu?: (x: number, y: number) => void }) {
   const agent = useStore((s) => agentFor(s, p.id));
+  const opening = useStore((s) => s.opening === p.id);
   const posters = p.posters ?? [];
   const waiting = agent.approvals.length > 0;
   const working = agent.status === "running" || agent.status === "starting";
   const errored = agent.status === "error";
   const count = (n: number | undefined, one: string) => (n ? `${n} ${one}${n === 1 ? "" : "s"}` : "");
-  const facts = [count(p.videos, "video"), count(p.photos, "photo"), p.cuts > 1 ? `${p.cuts} cuts` : ""].filter(Boolean).join(" · ");
+  const facts = [count(p.shots, "shot"), count(p.videos, "video"), count(p.photos, "photo"), p.cuts > 1 ? `${p.cuts} cuts` : ""].filter(Boolean).join(" · ");
   const turn = waiting
     ? { tone: "warn", text: `${AGENT_NAMES[agent.agent ?? "other"]} needs your OK`, pending: true }
     : working
@@ -377,6 +443,7 @@ function ProjectCard({ p, now, onMenu }: { p: ProjectSummary; now: number; onMen
     >
       <button
         className="project-card"
+        aria-busy={opening}
         onClick={() => {
           if (waiting) actions.setSide("agent");
           void actions.open(p.id);
@@ -389,23 +456,23 @@ function ProjectCard({ p, now, onMenu }: { p: ProjectSummary; now: number; onMen
               <img src={posterUrl(p.id, x.asset)} alt="" loading="lazy" onError={hideBroken} />
             </div>
           ))}
-          {!posters.length && <span className="dim small">No footage yet</span>}
+          {!posters.length && <Icon name="picture" size={28} />}
         </div>
         <div className="project-card-body">
           <div className="project-card-head">
             <strong className="project-card-title">{p.title}</strong>
             {p.recipe && <span className="project-recipe-tag">{p.recipe}</span>}
           </div>
-          <span className="dim small">{facts || "Empty"}</span>
+          <span className="dim small project-facts">{facts || (posters.length ? "Media added" : p.cuts ? "No shots yet" : "Couldn’t read project")}</span>
           <span className="project-card-foot">
-            {turn && (
+            {opening ? <span role="status" className="small">Opening…</span> : turn && (
               <span className={`project-turn ${turn.tone}`}>
                 <span className={`dot ${turn.pending ? "pending" : "on"}`} />
-                {turn.text}
+                <span>{turn.text}</span>
               </span>
             )}
             <span className="spacer" />
-            {p.edited && <span className="dim small">{timeAgo(p.edited, now)}</span>}
+            {p.edited && <time className="dim small" dateTime={p.edited} title={new Date(p.edited).toLocaleString()}>{timeAgo(p.edited, now)}</time>}
           </span>
         </div>
       </button>

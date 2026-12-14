@@ -1,14 +1,14 @@
-import type { Reference } from "@beatsheet/schema";
-import { FORMAT_PRESETS } from "@beatsheet/schema";
+import type { Job } from "@beatsheet/engine";
+import { FORMAT_PRESETS, type Reference } from "@beatsheet/schema";
 import { useEffect, useRef, useState } from "react";
 import { desktop, pickPath, pathParts } from "../lib";
 import { LENGTH_PRESETS, MOOD_PRESETS, RECIPE_CATEGORIES, RECIPES, recipeById, VISUAL_STYLES } from "../recipes";
 import { actions, getState, useStore } from "../store";
 import { keptReferences, ReferencesField } from "./References";
 import { Icon } from "./Icon";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { loadBrands, type BrandList } from "../brands";
 
-type Job = { id: string; status: "running" | "done" | "error"; progress: number; log: string[]; error?: string; project: string; output?: string };
 type Scan = { ok: boolean; videos: number; photos: number };
 
 const titleFromFolder = (path: string) =>
@@ -16,8 +16,6 @@ const titleFromFolder = (path: string) =>
     .replace(/^\d{4}[_-]/, "")
     .replace(/[_-]+/g, " ")
     .replace(/\b\w/g, (c) => c.toUpperCase());
-
-const pick = pickPath;
 
 const FORMAT_SHAPES: Record<string, { w: number; h: number }> = {
   landscape: { w: 22, h: 13 },
@@ -40,8 +38,8 @@ export function NewProjectDialog() {
   const dropped = start?.folder;
 
   const [recipeId, setRecipeId] = useState(initialRecipe?.id ?? "");
-  const [folder, setFolder] = useState(dropped ?? "");
-  const [scan, setScan] = useState<Scan | null>(null);
+  const [footage, setFootage] = useState<{ folder: string; scan?: Scan }>({ folder: dropped ?? "" });
+  const { folder, scan } = footage;
   const [title, setTitle] = useState(dropped ? titleFromFolder(dropped) : "");
   const [titleEdited, setTitleEdited] = useState(false);
   const [brands, setBrands] = useState<BrandList["entries"]>([]);
@@ -55,25 +53,25 @@ export function NewProjectDialog() {
   const [customStyle, setCustomStyle] = useState("");
   const [moods, setMoods] = useState<string[]>(initialRecipe?.defaultMoods ? [...initialRecipe.defaultMoods] : []);
   const [customMood, setCustomMood] = useState("");
-  const [target, setTarget] = useState("");
+  // 15 is a preset, but also the first two digits of a custom 150-second target.
+  const [target, setTarget] = useState({ seconds: "", custom: false });
   const [more, setMore] = useState(!!initialRecipe?.expandMore);
   const [audience, setAudience] = useState("");
   const [references, setReferences] = useState<Reference[]>([]);
   const [song, setSong] = useState("");
   const [autoStart, setAutoStart] = useState(!!dropped || !!initialRecipe);
   const [autoStartTouched, setAutoStartTouched] = useState(false);
+  const [attempted, setAttempted] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [job, setJob] = useState<Job | null>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const lengthRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLButtonElement>(null);
   const goalRef = useRef<HTMLTextAreaElement>(null);
 
   const selectedRecipe = recipeById(recipeId);
-  const close = () => !job && actions.setNewProjectOpen(false);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+  const close = () => !busy && actions.setNewProjectOpen(false);
 
   // Auto-size the brief textarea cleanly for multi-paragraph ideas or pasted scripts.
   useEffect(() => {
@@ -81,7 +79,7 @@ export function NewProjectDialog() {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(240, Math.max(88, el.scrollHeight))}px`;
-  }, [goal]);
+  }, [goal, job]);
 
   // Keep default auto-start in sync until the user explicitly toggles it.
   useEffect(() => {
@@ -89,17 +87,21 @@ export function NewProjectDialog() {
     setAutoStart(!!folder || !!goal.trim() || !!recipeId);
   }, [folder, goal, recipeId, autoStartTouched]);
 
-  // Scan the chosen folder so the user sees video & photo counts right away.
+  // Replacing a folder clears its counts immediately, even when rechecking the same path.
   useEffect(() => {
-    if (!folder) return setScan(null);
-    let live = true;
-    void fetch(`/api/scan?path=${encodeURIComponent(folder)}`)
-      .then((r) => r.json())
-      .then((s: Scan) => live && setScan(s));
-    return () => {
-      live = false;
-    };
-  }, [folder]);
+    if (!folder || scan) return;
+    const controller = new AbortController();
+    void fetch(`/api/scan?path=${encodeURIComponent(folder)}`, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : undefined))
+      .catch(() => undefined)
+      .then((result?: Scan) => {
+        if (!controller.signal.aborted) {
+          const scan = result ?? { ok: false, videos: 0, photos: 0 };
+          setFootage((current) => current === footage ? { folder, scan } : current);
+        }
+      });
+    return () => controller.abort();
+  }, [footage]);
 
   const switchRecipe = (nextId: string) => {
     setRecipeId(nextId);
@@ -111,11 +113,21 @@ export function NewProjectDialog() {
     setMore(!!next?.expandMore);
   };
 
-  const chooseFolder = async () => {
-    const path = await pick("folder");
+  const selectFolder = (path: string | null) => {
     if (!path) return;
-    setFolder(path);
+    setFootage({ folder: path });
     if (!titleEdited) setTitle(titleFromFolder(path));
+  };
+
+  const choose = async (kind: "folder" | "audio") => {
+    setError("");
+    try {
+      const path = await pickPath(kind);
+      if (kind === "folder") selectFolder(path);
+      else if (path) setSong(path);
+    } catch {
+      setError("Couldn’t open the picker. Try again.");
+    }
   };
 
   const toggleFormat = (id: string) => {
@@ -129,18 +141,19 @@ export function NewProjectDialog() {
     setCustomMood("");
   };
 
-  const create = async () => {
-    setError("");
-    if (!title.trim()) return setError("Give it a title.");
-    if (folder && scan && !scan.ok) return setError("That folder has no photos or videos.");
+  const scanning = !!folder && !scan;
+  const folderIssue = !scan ? "" : !scan.ok ? "Couldn’t read this folder." : !scan.videos && !scan.photos ? "No photos or videos in this folder." : "";
+  const seconds = target.seconds ? Number(target.seconds) : undefined;
+  const invalidLength = target.custom && (seconds === undefined || seconds <= 0 || !Number.isFinite(seconds));
+  const issue = !title.trim() ? "Enter a project title." : invalidLength ? "Enter a positive length in seconds or choose Flexible." : folderIssue;
+
+  const startProject = async () => {
     const selected = brands.find(e => e.id === brandId);
     if (brandId && !selected) {
       setError("The selected brand kit isn't available. Choose another kit or reopen New project.");
       return;
     }
     const activeStyle = (customStyle.trim() || style).trim() || undefined;
-    const secs = target.trim() ? Number(target.trim()) : undefined;
-    const validSecs = secs && Number.isFinite(secs) && secs > 0 ? secs : undefined;
     const res = await fetch("/api/projects", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -161,58 +174,97 @@ export function NewProjectDialog() {
         },
         spec: {
           purpose: selectedRecipe?.title,
-          targetLength: validSecs,
-          maxLength: validSecs ? Math.max(validSecs * 2, 60) : undefined,
+          targetLength: seconds,
+          maxLength: seconds ? Math.max(seconds * 2, 60) : undefined,
         },
       }),
     });
-    const body = (await res.json()) as Job & { error?: string };
-    if (!res.ok) return setError(body.error ?? "Couldn't create the project.");
-    let j = body;
-    setJob(j);
-    while (j.status === "running") {
-      await new Promise((r) => setTimeout(r, 500));
-      j = (await (await fetch(`/api/jobs/${j.id}`)).json()) as Job;
-      setJob(j);
+    const body = (await res.json()) as Job;
+    if (!res.ok) {
+      setError(body.error ?? "Couldn’t create the project.");
+      return;
     }
-    if (j.status === "error") return;
-    await actions.loadList();
-    await actions.open(j.project);
-    actions.setNewProjectOpen(false);
-    const pref = getState().setup?.settings.agent;
-    if (autoStart && pref) {
-      actions.setSide("agent");
-      void actions.agentCommand("start", { agent: pref.id, model: pref.model, thinking: pref.thinking, project: j.project });
+    return body;
+  };
+
+  const create = async () => {
+    if (busy || scanning) return;
+    setAttempted(true);
+    setError("");
+    if (issue) {
+      const field = !title.trim() ? titleRef : invalidLength ? lengthRef : folderRef;
+      field.current?.focus();
+      return;
+    }
+    setBusy(true);
+    // A lost progress response must never cause a second project to be created on retry.
+    let current = job;
+    try {
+      if (!current) {
+        const started = await startProject();
+        if (!started) return;
+        current = started;
+        setJob(current);
+      }
+      while (current.status === "running") {
+        await new Promise((r) => setTimeout(r, 500));
+        const res = await fetch(`/api/jobs/${current.id}`);
+        if (!res.ok) return setError("Couldn’t check the import. It may still be running. Check again or look in All projects.");
+        current = (await res.json()) as Job;
+        setJob(current);
+      }
+      if (current.status === "error") return;
+      await actions.loadList();
+      await actions.open(current.project);
+      const state = getState();
+      if (state.projectId !== current.project || !state.project) return setError("Project created. Open it here or from All projects.");
+      actions.setNewProjectOpen(false);
+      const pref = state.setup?.settings.agent;
+      if (autoStart && pref) {
+        actions.setSide("agent");
+        void actions.agentCommand("start", { agent: pref.id, model: pref.model, thinking: pref.thinking, project: current.project });
+      }
+    } catch {
+      if (!current) setError("Couldn’t confirm creation. Check All projects before trying again.");
+      else if (current.status === "done") setError("Project created. Couldn’t open it.");
+      else setError("Lost contact with the import. It may still be running.");
+    } finally {
+      setBusy(false);
     }
   };
 
   if (job) {
+    const progress = Math.round(job.progress * 100);
+    const heading = job.status === "error" ? "Import stopped" : job.status === "done" ? "Project created" : `Importing ${title}`;
     return (
-      <div className="modal-back">
+      <ModalBackdrop key="import" title={heading} onClose={close}>
         <div className="modal new-project">
           <div className="np-head">
-            <h3>{job.status === "error" ? "Import stopped" : `Bringing in ${title}`}</h3>
+            <h3>{heading}</h3>
           </div>
           <div className="np-body">
-            <div className="progress">
-              <div style={{ width: `${Math.round(job.progress * 100)}%` }} />
-              <span>{Math.round(job.progress * 100)}%</span>
+            <div className="progress" role="progressbar" aria-label="Project import" aria-valuenow={progress}>
+              <div style={{ width: `${progress}%` }} />
+              <span>{progress}%</span>
             </div>
             <pre className="job-log">{job.log.slice(-8).join("\n") || "Starting…"}</pre>
-            {job.status === "error" ? (
-              <p className="warn">{job.error}</p>
-            ) : (
-              <p className="dim small">Your footage stays where it is; beatsheet makes small preview copies.</p>
-            )}
+            {error || job.status === "error" ? (
+              <p className="warn" role="alert">{error || job.error}</p>
+            ) : folder && <p className="dim small">Your footage stays where it is. The studio makes small preview copies.</p>}
           </div>
-          {job.status === "error" && (
+          {!busy && (
             <div className="np-foot">
               <span className="spacer" />
-              <button onClick={() => setJob(null)}>Back</button>
+              <button onClick={close}>Close</button>
+              {job.status === "error" ? (
+                <button className="primary" onClick={() => setJob(null)}>Back to project details</button>
+              ) : (
+                <button className="primary" onClick={() => void create()}>{job.status === "done" ? "Open project" : "Check again"}</button>
+              )}
             </div>
           )}
         </div>
-      </div>
+      </ModalBackdrop>
     );
   }
 
@@ -221,21 +273,18 @@ export function NewProjectDialog() {
     const file = e.dataTransfer.files[0];
     if (!file || !desktop) return;
     e.preventDefault();
-    const path = desktop.pathFor(file);
-    setFolder(path);
-    if (!titleEdited) setTitle(titleFromFolder(path));
+    if (!busy) selectFolder(desktop.pathFor(file));
   };
 
   const activeStyleLabel = customStyle.trim() || style;
-  const presetLenIds = LENGTH_PRESETS.map((l) => l.id as string);
-  const customLen = !!target && !presetLenIds.includes(target);
+  const message = (attempted && issue) || error;
   const extraMoods = moods.filter((m) => !(MOOD_PRESETS as readonly string[]).includes(m));
   const wordCount = goal.trim() ? goal.trim().split(/\s+/).length : 0;
 
   return (
-    <div className="modal-back" onClick={close}>
-      <div className="modal new-project" onClick={(e) => e.stopPropagation()} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
-        <div className="np-head">
+    <ModalBackdrop title="New project" onClose={close}>
+      <div className="modal new-project" onDragOver={(e) => e.preventDefault()} onDrop={onDrop} onChange={() => setError("")}>
+        <div className="np-head" inert={busy}>
           <h3>New project</h3>
           <span className={`np-recipe-pill ${selectedRecipe ? "" : "blank"}`}>
             <select aria-label="Recipe" value={recipeId} onChange={(e) => switchRecipe(e.target.value)}>
@@ -257,14 +306,18 @@ export function NewProjectDialog() {
           </button>
         </div>
 
-        <div className="np-body">
+        <div className="np-body" inert={busy}>
           <div className="field">
             <label className="np-label" htmlFor="np-title">
               Title
             </label>
             <input
               id="np-title"
-              autoFocus={!dropped}
+              ref={titleRef}
+              required
+              aria-invalid={attempted && !title.trim()}
+              aria-describedby={attempted && !title.trim() ? "np-error" : undefined}
+              data-initial-focus={!dropped}
               value={title}
               placeholder={selectedRecipe?.titlePlaceholder ?? "Untitled video"}
               onChange={(e) => {
@@ -290,7 +343,7 @@ export function NewProjectDialog() {
               ref={goalRef}
               className="np-goal"
               rows={3}
-              autoFocus={!!dropped}
+              data-initial-focus={!!dropped}
               value={goal}
               placeholder={selectedRecipe?.goalPlaceholder ?? "Describe the video, paste a rough script or outline, or leave blank and figure it out with the agent…"}
               onChange={(e) => setGoal(e.target.value)}
@@ -316,11 +369,11 @@ export function NewProjectDialog() {
                 const shape = FORMAT_SHAPES[f.id] ?? { w: 18, h: 14 };
                 const on = formats.includes(f.id);
                 return (
-                  <button key={f.id} type="button" className={`np-format ${on ? "on" : ""}`} onClick={() => toggleFormat(f.id)}>
+                  <button key={f.id} type="button" aria-pressed={on} className={`np-format ${on ? "on" : ""}`} onClick={() => toggleFormat(f.id)}>
                     <span className="np-format-shape" style={{ width: shape.w, height: shape.h }} />
                     <span className="np-format-meta">
                       <strong>{f.label}</strong>
-                      <span className="dim">{f.hint}</span>
+                      <span className="dim" title={f.hint}>{f.id === "square" ? "Instagram, Facebook" : f.hint}</span>
                     </span>
                   </button>
                 );
@@ -333,13 +386,14 @@ export function NewProjectDialog() {
               <span className="np-label">
                 Visual style <span className="np-opt">(optional)</span>
               </span>
-              <span className="dim small">{activeStyleLabel || "Auto — agent decides"}</span>
+              <span className="dim small" title={activeStyleLabel}>{activeStyleLabel || "Auto — agent decides"}</span>
             </div>
             <div className="np-chips">
               {VISUAL_STYLES.map((s) => (
                 <button
                   key={s}
                   type="button"
+                  aria-pressed={style === s && !customStyle.trim()}
                   className={`np-chip ${style === s && !customStyle.trim() ? "on" : ""}`}
                   onClick={() => {
                     setCustomStyle("");
@@ -351,6 +405,7 @@ export function NewProjectDialog() {
               ))}
               <input
                 className="np-chip-input"
+                aria-label="Custom style"
                 value={customStyle}
                 placeholder="Custom style…"
                 onChange={(e) => {
@@ -372,6 +427,7 @@ export function NewProjectDialog() {
                 <button
                   key={m}
                   type="button"
+                  aria-pressed={moods.includes(m)}
                   className={`np-chip mood ${moods.includes(m) ? "on" : ""}`}
                   onClick={() => setMoods(moods.includes(m) ? moods.filter((x) => x !== m) : [...moods, m])}
                 >
@@ -380,11 +436,12 @@ export function NewProjectDialog() {
               ))}
               <input
                 className="np-chip-input"
+                aria-label="Custom mood"
                 value={customMood}
                 placeholder="+ Custom mood…"
                 onChange={(e) => setCustomMood(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     addCustomMood();
                   }
@@ -399,21 +456,28 @@ export function NewProjectDialog() {
               Target length <span className="np-opt">(optional)</span>
             </span>
             <div className="np-chips">
-              {LENGTH_PRESETS.map((l) => (
-                <button key={l.label} type="button" className={`np-chip ${target === l.id ? "on" : ""}`} onClick={() => setTarget(l.id)}>
-                  {l.label}
-                </button>
-              ))}
-              <label className={`np-len-custom ${customLen ? "on" : ""}`}>
+              {LENGTH_PRESETS.map((l) => {
+                const on = !target.custom && target.seconds === l.id;
+                return (
+                  <button key={l.label} type="button" aria-pressed={on} className={`np-chip ${on ? "on" : ""}`} onClick={() => setTarget({ seconds: l.id, custom: false })}>
+                    {l.label}
+                  </button>
+                );
+              })}
+              <label className={`np-len-custom ${target.custom ? "on" : ""}`}>
                 <input
+                  ref={lengthRef}
+                  aria-label="Custom length in seconds"
+                  aria-invalid={attempted && invalidLength}
+                  aria-describedby={attempted && title.trim() && invalidLength ? "np-error" : undefined}
                   type="number"
-                  min={5}
-                  step={5}
-                  placeholder="sec"
-                  value={customLen ? target : ""}
-                  onChange={(e) => setTarget(e.target.value.trim())}
+                  min={0}
+                  step="any"
+                  placeholder="Custom"
+                  value={target.custom ? target.seconds : ""}
+                  onChange={(e) => setTarget({ seconds: e.target.value, custom: !!e.target.value || e.target.validity.badInput })}
                 />
-                <span>s</span>
+                <span>sec</span>
               </label>
             </div>
           </div>
@@ -422,14 +486,14 @@ export function NewProjectDialog() {
             <span className="np-label">
               Footage <span className="np-opt">(optional)</span>
             </span>
-            <div className={`np-footage ${folder ? (scan && !scan.ok ? "bad" : "has") : ""}`}>
+            <div className={`np-footage ${folderIssue ? "bad" : scan ? "has" : ""}`}>
               <Icon name="folder" size={16} />
               <div className="np-footage-info">
                 {folder ? (
                   <>
                     <code title={folder}>{folder}</code>
-                    <span className={`small ${scan && !scan.ok ? "warn" : "dim"}`}>
-                      {scan ? (scan.ok ? `${scan.videos} videos · ${scan.photos} photos` : "No photos or videos here") : "Looking…"}
+                    <span role="status" className={`small ${folderIssue ? "warn" : "dim"}`}>
+                      {folderIssue || (scan ? `${scan.videos} video${scan.videos === 1 ? "" : "s"} · ${scan.photos} photo${scan.photos === 1 ? "" : "s"}` : "Checking folder…")}
                     </span>
                   </>
                 ) : (
@@ -438,18 +502,19 @@ export function NewProjectDialog() {
                   </span>
                 )}
               </div>
-              <button type="button" onClick={() => void chooseFolder()}>
+              {folderIssue && <button type="button" className="link small" onClick={() => setFootage({ folder })}>Check again</button>}
+              <button ref={folderRef} type="button" onClick={() => void choose("folder")}>
                 {folder ? "Change…" : "Choose folder…"}
               </button>
               {folder && (
-                <button type="button" className="link small" onClick={() => setFolder("")}>
+                <button type="button" className="link small" onClick={() => setFootage({ folder: "" })}>
                   Remove
                 </button>
               )}
             </div>
           </div>
 
-          <button type="button" className="link np-more" onClick={() => setMore(!more)}>
+          <button type="button" className="link np-more" aria-expanded={more} onClick={() => setMore(!more)}>
             <Icon name={more ? "down" : "right"} size={10} /> {more ? "Hide extra options" : "More options: audience, song, references"}
           </button>
 
@@ -467,7 +532,7 @@ export function NewProjectDialog() {
                 </span>
                 <div className="path-row">
                   {song ? <code>{song}</code> : <span className="dim small">None yet; the agent will ask or generate one when needed.</span>}
-                  <button type="button" onClick={() => void pick("audio").then((p) => p && setSong(p))}>
+                  <button type="button" onClick={() => void choose("audio")}>
                     Choose…
                   </button>
                   {song && (
@@ -480,15 +545,15 @@ export function NewProjectDialog() {
               <ReferencesField value={references} onChange={setReferences} />
             </div>
           )}
-
-          {error && <p className="warn small np-error">{error}</p>}
         </div>
 
+        {message && <p id="np-error" className="warn np-error" role="alert">{message}</p>}
         <div className="np-foot">
           {preferred ? (
             <label className="np-autostart">
               <input
                 type="checkbox"
+                disabled={busy}
                 checked={autoStart}
                 onChange={(e) => {
                   setAutoStartTouched(true);
@@ -496,21 +561,21 @@ export function NewProjectDialog() {
                 }}
               />
               <span>
-                <strong>Start agent</strong> on Turn 1
+                <strong>Start agent</strong> when the project opens
               </span>
             </label>
           ) : (
             <span />
           )}
           <span className="spacer" />
-          <button type="button" onClick={close}>
+          <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className="primary" onClick={() => void create()} disabled={!formats.length}>
-            {autoStart && preferred ? "Create & start" : "Create project"}
+          <button type="button" className="primary" onClick={() => void create()} disabled={busy || scanning || !formats.length}>
+            {busy ? "Creating…" : scanning ? "Checking folder…" : autoStart && preferred ? "Create & start" : "Create project"}
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

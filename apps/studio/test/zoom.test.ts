@@ -1,5 +1,48 @@
 import { describe, expect, it } from "vitest";
-import { zoomAnchor, zoomScrollLeft } from "../src/zoom.ts";
+import { revealPlayhead, tickStep, timelineScale, zoomAnchor, zoomScrollLeft } from "../src/zoom.ts";
+
+describe("timeline fit", () => {
+  it("fits an hour-long cut, preserves readable ticks and zooms one step from Fit", () => {
+    const fit = timelineScale(648, 3600, 0);
+    expect(fit.width).toBe(648);
+    expect(fit.atFit).toBe(true);
+    expect(fit.z).toBeCloseTo(1 / 6);
+    expect(tickStep(fit.z) * fit.z).toBeGreaterThanOrEqual(64);
+    const closer = timelineScale(648, 3600, fit.zoomIn);
+    expect(closer.z).toBeCloseTo(fit.z * 1.5);
+    expect(closer.atFit).toBe(false);
+    expect(closer.zoomOut).toBe(0);
+  });
+
+  it("doesn't zoom out past Fit, including after widening the window", () => {
+    const fit = timelineScale(848, 10, 60);
+    expect(fit.z).toBe(80);
+    expect(fit.atFit).toBe(true);
+    expect(fit.zoomOut).toBe(0);
+  });
+
+  it("disables zoom in for a short cut that already fills the viewport above the usual limit", () => {
+    const fit = timelineScale(848, 1, 0);
+    expect(fit.z).toBe(800);
+    expect(fit.zoomIn).toBe(fit.z);
+    expect(fit.canZoomIn).toBe(false);
+    expect(timelineScale(848, 10, 550).zoomIn).toBe(600);
+  });
+});
+
+describe("playhead visibility", () => {
+  it("reveals a paused seek outside the visible lanes without moving a visible playhead", () => {
+    expect(revealPlayhead(600, 400, 0, false)).toBe(0);
+    expect(revealPlayhead(600, 400, 990, false)).toBe(600);
+    expect(revealPlayhead(600, 400, 1000, false)).toBe(800);
+    expect(revealPlayhead(0, 400, 3000, false)).toBe(2800);
+  });
+
+  it("keeps the existing playback margin while playing", () => {
+    expect(revealPlayhead(600, 400, 910, true)).toBe(600);
+    expect(revealPlayhead(600, 400, 990, true)).toBe(910);
+  });
+});
 
 describe("timeline zoom anchor", () => {
   it("keeps a visible playhead at the same relative position in the viewport when zooming in or out", () => {

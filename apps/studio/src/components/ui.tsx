@@ -2,8 +2,58 @@ import { describeAnchor, formatTime, resolveAnchor, type Anchor, type Fidelity }
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { FIDELITY_LABEL } from "../lib";
 import { initial, markFile } from "../marks";
-import { useProject, useStore } from "../store";
+import { actions, getState, setState, useProject, useStore } from "../store";
 import { Icon } from "./Icon";
+
+/** Standard arrow navigation for a horizontal tab list. */
+export function navigateTabs(event: React.KeyboardEvent<HTMLElement>) {
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not(:disabled)')];
+  const at = tabs.findIndex((tab) => tab === event.target);
+  if (at < 0 || event.metaKey || event.ctrlKey || event.altKey) return;
+  const next = event.key === "ArrowRight" ? at + 1 : event.key === "ArrowLeft" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : undefined;
+  if (next === undefined) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const tab = tabs[(next + tabs.length) % tabs.length]!;
+  tab.focus();
+  tab.click();
+}
+
+/** Saving failures stay actionable in both modes, independently of dismissible studio messages. */
+export function Notice() {
+  const notice = useStore((s) => s.notice);
+  const error = useStore((s) => s.save === "error" ? s.saveError : undefined);
+  const conflict = useStore((s) => s.saveConflict);
+  const [reloading, setReloading] = useState(false);
+  const reload = async () => {
+    if (!window.confirm("Discard your unsaved edits and load the latest version from disk?")) return;
+    const { doc } = getState();
+    setReloading(true);
+    try {
+      await actions.reload(undefined, true);
+    } catch {
+      if (getState().doc === doc) setState({ saveError: "Couldn’t load the latest version. Your edits are still open here." });
+    } finally {
+      setReloading(false);
+    }
+  };
+  if (error) return (
+    <div className="notice save-failure" role="alert">
+      <Icon name="warn" size={16} />
+      <span><strong>Changes not saved.</strong> {error}</span>
+      {conflict
+        ? <button disabled={reloading} onClick={() => void reload()}>{reloading ? "Reloading…" : "Reload from disk…"}</button>
+        : <button onClick={() => void actions.retrySave()}>Retry save</button>}
+    </div>
+  );
+  if (!notice) return null;
+  return (
+    <div className="notice" role="status">
+      <span>{notice}</span>
+      <button className="link" onClick={actions.dismissNotice}>Dismiss</button>
+    </div>
+  );
+}
 
 export function AnchorChip({ anchor, fallback }: { anchor?: Anchor; fallback?: string }) {
   const project = useProject();

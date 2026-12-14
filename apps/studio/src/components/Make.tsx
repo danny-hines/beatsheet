@@ -15,6 +15,7 @@ import { AssetMenu } from "./Cast";
 import { CreatePage, type CreateLaunch } from "./CreatePage";
 import { GuideCompare, guideOfAsset } from "./GuideCompare";
 import { Icon } from "./Icon";
+import { Notice } from "./ui";
 import { CastMemberPage, CastPage } from "./MakeCast";
 import { useMakeSummary } from "./MakeSettings";
 import { draftFromAssetOrJob, Given, isOpen, ShotPage, shotPrompt, ShotsPage, shotsToMake } from "./MakeShots";
@@ -60,7 +61,6 @@ export function MakeView() {
   const cutId = useStore((s) => s.cutId);
   const page = useStore((s) => s.makePage);
   const sel = useStore((s) => s.selection);
-  const notice = useStore((s) => s.notice);
   const { jobs, setJobs, cancel, retry } = useJobs();
   const [creating, setCreating] = useState<CreateLaunch>();
 
@@ -105,14 +105,7 @@ export function MakeView() {
         onTab={() => setCreating(undefined)}
         onCreate={() => openCreate({ draft: shot ? { shot: shot.id } : undefined })}
       />
-      {notice && (
-        <div className="notice">
-          {notice}
-          <button className="link" onClick={actions.dismissNotice}>
-            Dismiss
-          </button>
-        </div>
-      )}
+      <Notice />
       <div className="make-scroll" ref={scroller} onScroll={(e) => void (places.current[where] = e.currentTarget.scrollTop)}>
         {creating ? (
           <CreatePage

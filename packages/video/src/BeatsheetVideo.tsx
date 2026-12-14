@@ -551,7 +551,7 @@ function Picture(props: { shot: Shot; r: ResolvedShot; a: Asset; version?: Asset
   // In the player a file that won't load (still being made, gone missing) shows as a card; a render still fails on it.
   const [broken, setBroken] = useState("");
   const onError = getRemotionEnvironment().isPlayer ? (err?: unknown) => setBroken(err instanceof Error ? err.message : "it didn't load") : undefined;
-  if (broken) return <MissingMedia label={a.label ?? a.id} why={broken} />;
+  if (broken) return <MissingMedia asset={shown} why={broken} />;
   return (
     <AbsoluteFill style={{ overflow: "hidden", transform: move }}>
       <GradeDefs grade={grade} />
@@ -585,14 +585,17 @@ function Picture(props: { shot: Shot; r: ResolvedShot; a: Asset; version?: Asset
 /** In the player, a sound that won't load is skipped (with a warning) instead of stopping the whole preview. */
 const mediaError = (what: string) => (getRemotionEnvironment().isPlayer ? (err: Error) => console.warn(`beatsheet: couldn't play ${what}: ${err.message}`) : undefined);
 
-/** Where a picture couldn't be shown in the player: what it was, and why. */
-function MissingMedia({ label, why }: { label: string; why: string }) {
+/** A player-only slate. Keep the filename legible even in a narrow portrait preview. */
+function MissingMedia({ asset, why }: { asset: Asset; why: string }) {
   const { width, height } = useVideoConfig();
   const u = Math.min(width, height) / 1080;
+  const file = asset.path.split(/[\\/]/).at(-1);
   return (
-    <AbsoluteFill style={{ background: "#15161b", color: "#c9ccd4", alignItems: "center", justifyContent: "center", textAlign: "center", padding: 60 * u, fontFamily: "Helvetica Neue, Arial, sans-serif" }}>
-      <div style={{ fontSize: 34 * u, fontWeight: 700 }}>Couldn't play “{label}”</div>
-      <div style={{ fontSize: 22 * u, opacity: 0.7, marginTop: 10 * u }}>{why}</div>
+    <AbsoluteFill title={why} style={{ background: "#191816", color: "#ede8dd", alignItems: "center", justifyContent: "center", textAlign: "center", padding: 72 * u, fontFamily: "Archivo, Helvetica Neue, Arial, sans-serif" }}>
+      <div style={{ width: 96 * u, height: 8 * u, background: asset.color ?? "#958e80", marginBottom: 40 * u }} />
+      <div style={{ font: `600 ${46 * u}px "Archivo Narrow", sans-serif`, letterSpacing: "0.09em", color: "#c0b9ad", textTransform: "uppercase" }}>Couldn't play {asset.kind === "image" ? "image" : "clip"}</div>
+      <div style={{ fontSize: 76 * u, fontWeight: 600, marginTop: 16 * u, maxWidth: "100%", overflowWrap: "anywhere", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{asset.label ?? asset.id}</div>
+      <div style={{ font: `${44 * u}px "IBM Plex Mono", monospace`, color: "#c0b9ad", marginTop: 20 * u, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{file}</div>
     </AbsoluteFill>
   );
 }

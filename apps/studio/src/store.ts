@@ -44,6 +44,7 @@ export type State = {
   list: ProjectSummary[];
   /** The project list has loaded at least once (an empty list then means there are no projects). */
   listed: boolean;
+  listError?: string;
   opening?: string;
   projectId?: string;
   /** The whole project file: every cut plus the shared footage and brief. */
@@ -78,6 +79,7 @@ export type State = {
   future: ProjectFile[];
   save: "saved" | "dirty" | "saving" | "error";
   saveError?: string;
+  saveConflict?: boolean;
   format: string;
   selection?: Selection;
   /** More shots selected with the one in `selection` (⇧-click for a run on a track, ⌘-click for one more). */
@@ -215,13 +217,10 @@ function scheduleSave() {
   saveTimer = setTimeout(() => void saveNow(), 600);
 }
 async function saveNow() {
-  if (saveInFlight) {
-    await saveInFlight;
-    if (state.save !== "dirty") return;
-  }
+  if (saveInFlight || state.save !== "dirty") return;
   const { doc, projectId } = state;
   if (!doc || !projectId) return;
-  setState({ save: "saving" });
+  setState({ save: "saving", saveError: undefined, saveConflict: false });
   const run = (async () => {
     try {
       const res = await fetch(`/api/projects/${projectId}`, {
@@ -230,7 +229,8 @@ async function saveNow() {
         body: JSON.stringify({ project: doc, version: state.version }),
       });
       if (res.status === 409) {
-        await actions.reload("This project changed on disk (probably a finished job or the agent), so your last edit wasn't saved. Reloaded the latest version.");
+        // Don't silently replace the person's unsaved edit with an agent's newer version.
+        setState({ save: "error", saveConflict: true, saveError: "The project changed on disk. Your edits are still open here." });
         return;
       }
       if (!res.ok) {
@@ -247,7 +247,7 @@ async function saveNow() {
       }
     } catch (err) {
       const msg = String(err instanceof Error ? err.message : err);
-      setState({ save: "error", saveError: msg, notice: `Couldn't save: ${msg}` });
+      setState({ save: "error", saveError: msg });
     }
   })();
   saveInFlight = run;
@@ -256,6 +256,22 @@ async function saveNow() {
   } finally {
     if (saveInFlight === run) saveInFlight = undefined;
   }
+}
+
+// Only the latest navigation may replace the editor. Flush at the point of leaving so even edits
+// made while the next project was loading have reached disk.
+let navigation = 0;
+let listRequest = 0;
+async function canLeave(request: number) {
+  await actions.flushSave();
+  if (request !== navigation) return false;
+  if (state.save === "error" && !window.confirm(`Your last changes couldn't be saved${state.saveError ? ` (${state.saveError})` : ""}. Leave and discard those changes?`)) {
+    if (state.projectId && state.cutId) showCut(state.projectId, state.cutId);
+    setState({ opening: undefined });
+    return false;
+  }
+  player?.pause();
+  return true;
 }
 
 /** Folds one streamed change into the agent view. A view change carries every field but the transcript. */
@@ -465,29 +481,54 @@ export const actions = {
   },
   /** Saves now instead of waiting for the debounce, so the server sees every edit before acting on the project. */
   async flushSave() {
-    if (state.save === "dirty") {
+    // An edit can arrive during a PUT. Drain the newer document with the version that PUT returned.
+    while (saveInFlight || (state.save === "dirty" && state.doc && state.projectId)) {
       clearTimeout(saveTimer);
-      await saveNow();
+      await (saveInFlight ?? saveNow());
     }
   },
+  async retrySave() {
+    if (state.save !== "error" || state.saveConflict) return;
+    setState({ save: "dirty" });
+    await actions.flushSave();
+  },
   async loadList() {
-    const res = await fetch("/api/projects");
-    setState({ list: await res.json(), listed: true });
+    const request = ++listRequest;
+    try {
+      const res = await fetch("/api/projects");
+      const list = res.ok && await res.json();
+      if (!Array.isArray(list)) throw new Error();
+      if (request === listRequest) setState({ list, listed: true, listError: undefined });
+    } catch {
+      if (request === listRequest) setState({ listError: state.listed ? "Couldn’t refresh your projects." : "Couldn’t load your projects." });
+    }
   },
 
   async open(id: string, cut?: string, mode: State["mode"] = "edit") {
-    if (state.projectId && state.projectId !== id) {
-      await actions.flushSave();
-      player?.pause();
+    const request = ++navigation;
+    if (state.projectId === id && state.doc) {
+      setState({ opening: undefined });
+      if (cut) actions.setCut(cut);
+      actions.setMode(mode);
+      return;
     }
-    clearTimeout(saveTimer);
-    const res = await fetch(`/api/projects/${id}`);
-    // Gone since it was linked (deleted, or renamed on disk): stay on the list.
-    if (res.status === 404) return actions.goHome();
-    const body = (await res.json()) as { project: unknown; version: string };
+    setState({ opening: id });
+    let body: { project: unknown; version: string };
+    try {
+      const res = await fetch(`/api/projects/${id}`);
+      if (!res.ok) throw new Error(res.status === 404 ? "The project was moved or deleted." : `The studio returned an error (${res.status}).`);
+      body = await res.json();
+    } catch (err) {
+      if (request !== navigation) return;
+      if (state.projectId && state.cutId) showCut(state.projectId, state.cutId);
+      else history.replaceState(null, "", location.pathname + location.search);
+      setState({ opening: undefined, notice: `Couldn’t open ${state.list.find((p) => p.id === id)?.title ?? id}. ${err instanceof Error ? err.message : ""}` });
+      return;
+    }
+    if (request !== navigation || !(await canLeave(request))) return;
     const parsed = parseFile(body.project);
     if (!parsed.ok) {
-      setState({ projectId: id, doc: undefined, project: undefined, loadError: parsed.issues.map((i) => `${i.path}: ${i.message}`) });
+      setState({ projectId: id, opening: undefined, doc: undefined, project: undefined, save: "saved", saveError: undefined, loadError: parsed.issues.map((i) => `${i.path}: ${i.message}`) });
       return;
     }
     const doc = parsed.file;
@@ -495,6 +536,7 @@ export const actions = {
     const p = cutView(doc, cutId);
     setState({
       projectId: id,
+      opening: undefined,
       brandsOpen: false,
       doc,
       cutId,
@@ -505,6 +547,8 @@ export const actions = {
       past: [],
       future: [],
       save: "saved",
+      saveError: undefined,
+      saveConflict: false,
       format: p.formats[0]!.id,
       selection: undefined,
       also: [],
@@ -525,11 +569,10 @@ export const actions = {
 
   /** Back to the list of projects. A hosted agent keeps working on its project meanwhile. */
   async goHome() {
-    await actions.flushSave();
-    if (state.save === "error" && !window.confirm(`Your last changes couldn't be saved${state.saveError ? ` (${state.saveError})` : ""}. Leave the project anyway?`)) return;
-    player?.pause();
+    if (!(await canLeave(++navigation))) return;
     setState({
       projectId: undefined,
+      opening: undefined,
       doc: undefined,
       cutId: undefined,
       project: undefined,
@@ -540,6 +583,7 @@ export const actions = {
       future: [],
       save: "saved",
       saveError: undefined,
+      saveConflict: false,
       selection: undefined,
       playing: false,
       playhead: 0,
@@ -693,20 +737,20 @@ export const actions = {
   },
 
   /** Re-reads the open project from disk, keeping the view (format, stage, selection, playhead). */
-  async reload(notice?: string) {
+  async reload(notice?: string, discard = false) {
     const { projectId: id, doc } = state;
-    if (!id) return;
-    clearTimeout(saveTimer);
+    if (!id || (state.save !== "saved" && !discard)) return;
     const res = await fetch(`/api/projects/${id}`);
+    if (!res.ok) throw new Error(`Couldn't reload the project (${res.status})`);
     const body = (await res.json()) as { project: unknown; version: string };
-    if (id !== state.projectId || doc !== state.doc) return;
+    if (id !== state.projectId || doc !== state.doc || saveInFlight) return;
     const parsed = parseFile(body.project);
     if (!parsed.ok) {
       setState({ loadError: parsed.issues.map((i) => `${i.path}: ${i.message}`) });
       return;
     }
-    const history = historyAfterReviews(parsed.file);
-    setState(showDoc(parsed.file, { version: body.version, past: history ? history.past : [], future: history ? history.future : [], save: "saved", saveError: undefined, notice }));
+    const history = !discard && historyAfterReviews(parsed.file);
+    setState(showDoc(parsed.file, { version: body.version, past: history ? history.past : [], future: history ? history.future : [], save: "saved", saveError: undefined, saveConflict: false, notice }));
   },
   /**
    * Runs something the studio asked the engine to do to the project (save a recording, voice the narration): the
@@ -729,7 +773,7 @@ export const actions = {
       return;
     }
     if (version === state.version) return;
-    if (state.save === "dirty" || state.save === "saving") return; // our pending save will hit the conflict and reload
+    if (state.save !== "saved") return; // keep unsaved edits visible, including after a failed save
     // The agent working on this project is expected to change things; say so only if its tab isn't already showing that.
     const working = agentFor(state, id).status === "running";
     if (quiet) return void actions.reload();
@@ -864,7 +908,8 @@ export const actions = {
     setState({ format, zoom: 0, playhead: Math.max(0, Math.min(next, to.duration)) });
   },
   setZoom(zoom: number) {
-    setState({ zoom: Math.max(4, Math.min(600, zoom)) });
+    // The timeline bounds the scale to its viewport. A long cut can fit at less than one pixel per second.
+    setState({ zoom });
   },
   setSide(side: State["side"]) {
     setState({ side });

@@ -12,6 +12,7 @@ const ICONS = {
   external: ["M6 3.5h6.5V10", "M12.5 3.5 4 12"],
   enlarge: ["M9.5 2.5h4v4", "M6.5 13.5h-4v-4", "M13.5 2.5 9 7", "M2.5 13.5 7 9"],
   search: ["M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M9.85 9.85 13.5 13.5"],
+  keyboard: ["M1.5 3.5h13v9h-13z", "M4 6h.1m2.6 0h.1m2.5 0h.1m2.6 0h.1", "M5.3 8.25h.1m2.6 0h.1m2.6 0h.1", "M5.5 10.5h5"],
   // Playing
   play: ["*M4.5 2.5v11L13.5 8z"],
   pause: ["*M4 3h3v10H4z", "*M9 3h3v10H9z"],
@@ -34,6 +35,8 @@ const ICONS = {
   export: ["M8 10.5v-8", "M5 5l3-3 3 3", "M3 9.5v4h10v-4"],
   folder: ["M2 4h4.5L8 6h6v7H2z"],
   library: ["M2.5 3.5h11v9h-11z", "M5 3.5v9", "M7.5 6.5h4", "M7.5 9.5h3"],
+  grid: ["M2.5 2.5h4v4h-4z", "M9.5 2.5h4v4h-4z", "M2.5 9.5h4v4h-4z", "M9.5 9.5h4v4h-4z"],
+  list: ["M2.5 3.5h1m3 0h7", "M2.5 8h1m3 0h7", "M2.5 12.5h1m3 0h7"],
   sync: ["M3 7a5 5 0 0 1 8.5-3.5L13 5", "M13 2.5V5h-2.5", "M13 9a5 5 0 0 1-8.5 3.5L3 11", "M3 13.5V11h2.5"],
   new: ["M2.5 2.5h11v11h-11z", "M8 5.5v5", "M5.5 8h5"],
   // What something is, or has on it

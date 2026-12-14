@@ -17,6 +17,8 @@ export function Preview({ at }: { at?: number }) {
   const playhead = useStore((s) => s.playhead);
   const formatId = useStore((s) => s.format);
   const rate = useStore((s) => s.rate);
+  const direction = useRef(rate);
+  direction.current = rate;
   const solo = useStore((s) => s.solo);
   const said = useStore((s) => s.said);
   const words = useMemo(() => Object.fromEntries(Object.entries(said).map(([id, x]) => [id, x.words])), [said]);
@@ -95,16 +97,18 @@ export function Preview({ at }: { at?: number }) {
     const onFrame = (e: { detail: { frame: number } }) => getState().playing && setState({ playhead: e.detail.frame / fps });
     const onPlay = () => setState({ playing: true });
     const onPause = () => setState({ playing: false, rate: 1, playhead: p.getCurrentFrame() / fps });
+    // Remotion emits ended before the last frame is committed, including on an End-key seek.
+    const onEnded = () => setState({ playing: false, rate: 1, playhead: direction.current < 0 ? 0 : (meta.durationInFrames - 1) / fps });
     p.addEventListener("frameupdate", onFrame);
     p.addEventListener("play", onPlay);
     p.addEventListener("pause", onPause);
-    p.addEventListener("ended", onPause);
+    p.addEventListener("ended", onEnded);
     return () => {
       registerPlayer(undefined);
       p.removeEventListener("frameupdate", onFrame);
       p.removeEventListener("play", onPlay);
       p.removeEventListener("pause", onPause);
-      p.removeEventListener("ended", onPause);
+      p.removeEventListener("ended", onEnded);
       if (getState().playing) setState({ playing: false });
     };
   }, [at, meta.fps, meta.durationInFrames, generation]);
@@ -290,17 +294,17 @@ export function Transport() {
   const nextCut = cuts.find((c) => c > playhead + 0.01);
   return (
     <div className="transport">
-      <button onClick={() => prevCut !== undefined && actions.seek(prevCut)} title="Previous cut (↑)"><Icon name="cut-back" /></button>
-      <button onClick={() => actions.seek(playhead - 1 / fps)} title="Back one frame (←)"><Icon name="step-back" /></button>
-      <button className="play" onClick={actions.togglePlay} title="Play / pause (space)"><Icon name={playing ? "pause" : "play"} /></button>
-      <button onClick={() => actions.seek(playhead + 1 / fps)} title="Forward one frame (→)"><Icon name="step-forward" /></button>
-      <button onClick={() => nextCut !== undefined && actions.seek(nextCut)} title="Next cut (↓)"><Icon name="cut-forward" /></button>
+      <button disabled={prevCut === undefined} onClick={() => prevCut !== undefined && actions.seek(prevCut)} title="Previous cut (↑)"><Icon name="cut-back" /></button>
+      <button disabled={playhead <= 0} onClick={() => actions.seek(playhead - 1 / fps)} title="Back one frame (←)"><Icon name="step-back" /></button>
+      <button className="play" onClick={actions.togglePlay} title={playing ? "Pause (Space)" : "Play (Space)"}><Icon name={playing ? "pause" : "play"} /></button>
+      <button disabled={playhead >= (Math.ceil(tl.duration * fps) - 1) / fps} onClick={() => actions.seek(playhead + 1 / fps)} title="Forward one frame (→)"><Icon name="step-forward" /></button>
+      <button disabled={nextCut === undefined} onClick={() => nextCut !== undefined && actions.seek(nextCut)} title="Next cut (↓)"><Icon name="cut-forward" /></button>
       <span className="tc">
         {formatTime(playhead)} <span className="dim">/ {formatTime(tl.duration)}</span>
       </span>
       {shot && (
-        <span className="now-playing">
-          <FidelityPill fidelity={shot.fidelity} /> <span className="mono dim">{shot.id}</span> {shot.label}{" "}
+        <span className="now-playing" title={`${shot.id} · ${shot.label || KIND_LABEL[shot.content.kind]}`}>
+          <FidelityPill fidelity={shot.fidelity} /> <span className="mono dim">{shot.id}</span> <span className="playing-label">{shot.label}</span>
           <span className="dim small">{KIND_LABEL[shot.content.kind]}</span>
         </span>
       )}
@@ -323,15 +327,27 @@ function Crashed({ error, onCrash }: { error: Error; onCrash: (message: string) 
 /** The player's ⋯ menu, shown on hover: start the preview again, or the whole studio (the project and cut stay put). */
 function PreviewMenu({ onReload }: { onReload: () => void }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(false);
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      close();
+      trigger.current?.focus();
+    };
     window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", key);
+    };
   }, [open]);
   return (
-    <div className={`preview-menu ${open ? "open" : ""}`} onPointerDown={(e) => e.stopPropagation()}>
-      <button className="preview-menu-button" title="Preview options" onClick={() => setOpen(!open)}>
+    <div className={`preview-menu ${open ? "open" : ""}`} onPointerDown={(e) => e.stopPropagation()} onBlur={(e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+    }}>
+      <button className="preview-menu-button" ref={trigger} title="Preview options" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="more" />
       </button>
       {open && (

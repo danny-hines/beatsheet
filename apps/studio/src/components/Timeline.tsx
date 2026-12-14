@@ -3,12 +3,11 @@ import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Mo
 import { deleteSelected, putSource, splitHere } from "../editing";
 import { ASSET_DRAG, assetMap, dropAsset, noteTime, posterUrl, RANGE_DRAG, selectionForTarget, shotAsset, shotsTarget, shotSummary, shotSwatch, keys, WINDOWS } from "../lib";
 import { actions, getState, setState, useProject, useStore, useTimeline, type Selection } from "../store";
-import { zoomAnchor, zoomScrollLeft, type ZoomAnchor } from "../zoom";
+import { revealPlayhead, tickStep, timelineScale, zoomAnchor, zoomScrollLeft, type ZoomAnchor } from "../zoom";
 import { Strip, Wave } from "./TrackMedia";
 import { Mixer } from "./Mixer";
 import { Icon, type IconName } from "./Icon";
 
-const PAD = 48;
 const RULER_H = 22;
 const H = { voice: 46, music: 46, picture: 58, overlay: 28, text: 28, audio: 28, sfx: 28, notes: 22 } as const;
 
@@ -30,6 +29,7 @@ export function Timeline() {
   const format = useStore((s) => s.format);
   const projectId = useStore((s) => s.projectId)!;
   const scroller = useRef<HTMLDivElement>(null);
+  const labels = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragPoints = useRef<SnapPoint[]>([]);
@@ -40,32 +40,29 @@ export function Timeline() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setViewW(el.clientWidth);
+    const column = labels.current!;
+    const measure = () => setViewW(el.clientWidth - column.offsetWidth);
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    ro.observe(column);
     return () => ro.disconnect();
   }, []);
-  const fitZ = Math.max(4, (viewW - PAD) / duration);
-  const z = zoom || fitZ;
-  const width = duration * z + PAD;
+  const { z, width, atFit, zoomOut, zoomIn, canZoomIn } = timelineScale(viewW, duration, zoom);
   // Zooming keeps the playhead at the same spot in the view when it's visible, otherwise the middle of the view:
   // note it before the scale changes, then scroll back once the new width is laid out (before the browser clamps it).
   const zoomPin = useRef<ZoomAnchor | null>(null);
   const zoomTo = (next: number) => {
     const sc = scroller.current;
-    zoomPin.current = sc ? zoomAnchor(sc.scrollLeft, sc.clientWidth, z, getState().playhead) : null;
-    if (next) actions.setZoom(next);
-    else setState({ zoom: 0 });
-    // Already at the limit (or Fit matches the current scale): z won't change, so don't leave a pin for later.
-    if ((getState().zoom || fitZ) === z) zoomPin.current = null;
+    zoomPin.current = sc && next ? zoomAnchor(sc.scrollLeft, viewW, z, getState().playhead) : null;
+    actions.setZoom(next);
   };
   useLayoutEffect(() => {
     const sc = scroller.current;
     const pin = zoomPin.current;
     zoomPin.current = null;
-    if (sc && pin) sc.scrollLeft = zoomScrollLeft(pin, z, sc.clientWidth);
-  }, [z]);
+    if (sc && pin) sc.scrollLeft = zoomScrollLeft(pin, z, viewW);
+  }, [z, viewW]);
   const x = (t: number) => t * z;
   const assets = useMemo(() => assetMap(project), [project]);
   const shotById = useMemo(() => new Map(project.shots.map((s) => [s.id, s])), [project]);
@@ -274,11 +271,9 @@ export function Timeline() {
         <button className="tl-tool" onClick={() => deleteSelected(false)} title={`Delete the selection; the shot before holds on (${keys("⌫")}). ${keys("⇧⌫")} closes the gap.`}>
           Delete
         </button>
-        <span className={`tl-hint ${hint ? "news" : ""}`}>
-          {hint ??
-            `Drag a shot to move it, ${keys("⌘")}-drag to slip its footage, drag an edge to move its cut. It snaps to ${project.spine === "music" ? "bars and beats" : "words and lines"}; hold ${keys("⌥")} to place it freely. I and O mark a stretch.`}
+        <span className={`tl-hint ${hint ? "news" : ""}`} role="status" title={hint ?? `Drag a shot to move it or its edge to trim. ${keys("⌘")}-drag to slip footage. Hold ${keys("⌥")} to ignore snapping to ${project.spine === "music" ? "bars and beats" : "words and lines"}. I and O mark a stretch.`}>
+          {hint ?? <><span>Drag to move</span><span>Drag an edge to trim</span><span>{keys("⌘")}-drag to slip</span></>}
         </span>
-        <span className="spacer" />
         {marked && (
           <button className="link small" onClick={() => setState({ marks: {} })} title="Clear the in and out marks">
             {marks.in !== undefined ? formatTime(marks.in) : "…"} → {marks.out !== undefined ? formatTime(marks.out) : "…"} <Icon name="close" size={10} />
@@ -288,22 +283,24 @@ export function Timeline() {
           <Icon name="music" size={12} /> Sounds
         </button>
         <Mixer />
-        <button onClick={() => zoomTo(z / 1.5)} title="Zoom out" aria-label="Zoom out"><Icon name="minus" size={12} /></button>
-        <button onClick={() => zoomTo(0)}>Fit</button>
-        <button onClick={() => zoomTo(z * 1.5)} title="Zoom in" aria-label="Zoom in"><Icon name="add" size={12} /></button>
-      </div>
-      <div className="tl-body">
-        <div className="tl-labels">
-          <div style={{ height: RULER_H }} />
-          {tl.lines.length > 0 && <LaneLabel part="voice" label="Voice" height={H.voice} solo={solo} />}
-          {tl.cues.length > 0 && <LaneLabel part="music" label="Music" height={H.music} solo={solo} />}
-          {tl.sfx.length > 0 && <LaneLabel part="sfx" label="Sound" height={H.sfx} solo={solo} />}
-          {project.tracks.map((t) => (
-            <LaneLabel key={t.id} part={t.id} label={t.label} height={H[t.kind]} solo={solo} />
-          ))}
-          <div className="tl-label" style={{ height: H.notes }}>Notes</div>
+        <div className="segmented tl-zoom" role="group" aria-label="Timeline zoom">
+          <button onClick={() => zoomTo(zoomOut)} disabled={atFit} title="Zoom out" aria-label="Zoom out"><Icon name="minus" size={12} /></button>
+          <button onClick={() => zoomTo(0)} className={atFit ? "on" : ""} aria-pressed={atFit} title="Fit the entire cut in the timeline">Fit</button>
+          <button onClick={() => zoomTo(zoomIn)} disabled={!canZoomIn} title="Zoom in" aria-label="Zoom in"><Icon name="add" size={12} /></button>
         </div>
-        <div className="tl-scroll" ref={scroller}>
+      </div>
+      <div className="tl-scroll" ref={scroller}>
+        <div className="tl-body">
+          <div className="tl-labels" ref={labels}>
+            <div className="tl-corner" style={{ height: RULER_H }} />
+            {tl.lines.length > 0 && <LaneLabel part="voice" label="Voice" height={H.voice} solo={solo} />}
+            {tl.cues.length > 0 && <LaneLabel part="music" label="Music" height={H.music} solo={solo} />}
+            {tl.sfx.length > 0 && <LaneLabel part="sfx" label="Sound" height={H.sfx} solo={solo} />}
+            {project.tracks.map((t) => (
+              <LaneLabel key={t.id} part={t.id} label={t.label} height={H[t.kind]} solo={solo} />
+            ))}
+            <div className="tl-label" style={{ height: H.notes }}>Notes</div>
+          </div>
           <div className="tl-canvas" ref={canvas} style={{ width }} onPointerMove={(e) => (drag?.mode === "edge" ? moveEdge(e) : shotMove(e))} onPointerUp={(e) => (press.current ? shotUp(e) : finishDrag())}>
             <div className="tl-ruler" style={{ height: RULER_H }} onPointerDown={rulerDown} onPointerMove={rulerMove} onPointerUp={rulerUp} title={`Click or drag to move the playhead; ${WINDOWS ? "Shift-drag" : "⇧-drag"} to note a stretch of the cut`}>
               <Ruler z={z} duration={duration} />
@@ -338,7 +335,7 @@ export function Timeline() {
 
             {tl.cues.length > 0 && (
               <div className="lane music-lane" style={{ height: H.music }} {...lane}>
-                {tl.sections.map((s, i) => (
+                {tl.sections.filter((s) => s.end > s.start).map((s) => (
                   <div
                     key={s.id}
                     className="section-band"
@@ -346,7 +343,7 @@ export function Timeline() {
                     title={`${s.label} ${formatTime(s.start)} · right-click for a note`}
                     onContextMenu={noteMenu({ kind: "section", section: s.id })}
                   >
-                    {s.label}
+                    {x(s.end - s.start) >= 28 ? s.label : ""}
                   </div>
                 ))}
                 {tl.beats.map((b, i) => (
@@ -407,12 +404,18 @@ export function Timeline() {
                     const thumb = track.kind === "picture" && shotAsset(shot) && !media?.strip ? `url(${posterUrl(projectId, shotAsset(shot)!)})` : undefined;
                     const lifted = moving?.shot === r.id;
                     const w = Math.max(3, x(r.end) - x(r.start));
+                    const compact = w < 48;
+                    // A small shot can still show a short id or a note badge without hiding the cut under it.
+                    const shortId = !notes && w >= 2 + 6 * r.id.length ? r.id : undefined;
+                    const label = compact ? shortId : shot.label ?? r.id;
+                    const summary = shotSummary(shot, assets);
+                    const detail = w >= 120 && label !== summary ? summary : formatTime(r.end - r.start);
                     return (
                       <div
                         key={r.id}
-                        className={`shot-block kind-${shot.content.kind} fid-${shot.fidelity} ${sel ? "sel" : ""} ${lifted ? "lifted" : ""} ${landing?.id === r.id && !lifted ? "landing" : ""} ${frozen(project, shot) ? "locked" : ""}`}
-                        style={{ left: x(r.start), width: Math.max(3, x(r.end) - x(r.start)), "--swatch": shotSwatch(shot, assets), "--thumb": thumb } as CSSProperties}
-                        title={`${r.id} · ${shot.label ?? ""}\n${formatTime(r.start)} → ${formatTime(r.end)}\n${shotSummary(shot, assets)}\nDouble-click to inspect`}
+                        className={`shot-block kind-${shot.content.kind} fid-${shot.fidelity} ${compact ? "compact" : ""} ${sel ? "sel" : ""} ${lifted ? "lifted" : ""} ${landing?.id === r.id && !lifted ? "landing" : ""} ${frozen(project, shot) ? "locked" : ""}`}
+                        style={{ left: x(r.start), width: w, "--swatch": shotSwatch(shot, assets), "--thumb": thumb } as CSSProperties}
+                        title={`${r.id} · ${shot.label ?? ""}\n${formatTime(r.start)} → ${formatTime(r.end)}\n${summary}\nDouble-click to inspect`}
                         onPointerDown={(e) => shotDown(e, r)}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
@@ -424,10 +427,12 @@ export function Timeline() {
                           <Strip url={`/media/${projectId}/asset/${media.asset.id}/frames`} duration={media.asset.duration ?? 1} from={media.from} seconds={media.seconds} width={w} height={H[track.kind] - 10} aspect={media.aspect} />
                         )}
                         {media?.sound && <Wave url={`/media/${projectId}/asset/${media.asset.id}/peaks`} from={media.from} seconds={media.seconds} width={w} height={14} className={`shot-wave ${media.quiet ? "quiet" : ""}`} />}
-                        <span className="shot-label">{shot.label ?? r.id}</span>
-                        <ShotBadges shot={shot} format={format} assets={assets} />
-                        {track.kind === "picture" && <span className="shot-sub">{shotSummary(shot, assets)}</span>}
-                        {notes > 0 && <span className="shot-notes">{notes}</span>}
+                        <div className="shot-heading">
+                          {label && <span className="shot-label">{label}</span>}
+                          {w >= 88 && <ShotBadges shot={shot} format={format} assets={assets} />}
+                          {notes > 0 && <span className="shot-notes">{notes}</span>}
+                        </div>
+                        {w >= 60 && track.kind === "picture" && <span className="shot-sub">{detail}</span>}
                         {shot.keys?.map((k, i) => <span key={i} className="key-dot" style={{ left: x(r.start + k.t) - x(r.start) }} title={`A key at ${formatTime(k.t)} into the shot`} />)}
                         {slipping?.shot === r.id && <span className="slip-label">slip {slipping.delta >= 0 ? "+" : "−"}{formatTime(Math.abs(slipping.delta))}</span>}
                         {!frozen(project, shot) && <span className="handle start" onPointerDown={(e) => startEdge(e, r.id, "start")} />}
@@ -467,7 +472,7 @@ export function Timeline() {
                 title="The marked stretch: Delete takes it out, N notes it"
               />
             )}
-            <Playhead z={z} />
+            <Playhead z={z} viewW={viewW} />
             {dropAt && (
               <div className={`drag-ghost ${dropAt.snapped ? "snapped" : ""}`} style={{ left: x(dropAt.t) }}>
                 <span className="drag-label">
@@ -538,26 +543,26 @@ function LaneLabel({ part, label, height, solo }: { part: string; label: string;
       else l.muted = true;
     });
   return (
-    <div className={`tl-label ${track?.hidden ? "off" : ""}`} style={{ height }} title={label}>
+    <div className={`tl-label ${height <= H.overlay ? "short" : ""} ${track?.hidden ? "off" : ""}`} style={{ height }} title={label}>
       <span>{label}</span>
       <span className="tk-btns">
         {sounds && (
-          <button className={`tk-btn ${level?.muted ? "on" : ""}`} onClick={() => flip("muted")} title={level?.muted ? "Unmute" : "Mute"}>
+          <button className={`tk-btn ${level?.muted ? "on" : ""}`} aria-label={`Mute ${label}`} aria-pressed={!!level?.muted} onClick={() => flip("muted")} title={level?.muted ? "Unmute" : "Mute"}>
             M
           </button>
         )}
         {sounds && (
-          <button className={`tk-btn ${solo === part ? "on solo" : ""}`} onClick={() => setState({ solo: solo === part ? undefined : part })} title={solo === part ? "Hear everything again" : "Hear only this (in the studio; nothing is saved)"}>
+          <button className={`tk-btn ${solo === part ? "on solo" : ""}`} aria-label={`Solo ${label}`} aria-pressed={solo === part} onClick={() => setState({ solo: solo === part ? undefined : part })} title={solo === part ? "Hear everything again" : "Hear only this in the studio"}>
             S
           </button>
         )}
         {track && track.kind !== "audio" && track.kind !== "sfx" && (
-          <button className={`tk-btn ${track.hidden ? "on" : ""}`} onClick={() => flip("hidden")} title={track.hidden ? "Show it" : "Hide it"}>
+          <button className={`tk-btn ${track.hidden ? "on" : ""}`} aria-label={`Hide ${label}`} aria-pressed={!!track.hidden} onClick={() => flip("hidden")} title={track.hidden ? "Show track" : "Hide track"}>
             H
           </button>
         )}
         {track && (
-          <button className={`tk-btn ${track.locked ? "on" : ""}`} onClick={() => flip("locked")} title={track.locked ? "Unlock it" : "Lock it: its shots can't be changed by hand"}>
+          <button className={`tk-btn ${track.locked ? "on" : ""}`} aria-label={`Lock ${label}`} aria-pressed={!!track.locked} onClick={() => flip("locked")} title={track.locked ? "Unlock track" : "Lock track to prevent manual edits"}>
             L
           </button>
         )}
@@ -567,7 +572,7 @@ function LaneLabel({ part, label, height, solo }: { part: string; label: string;
 }
 
 function Ruler({ z, duration }: { z: number; duration: number }) {
-  const step = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60].find((s) => s * z >= 64) ?? 120;
+  const step = tickStep(z);
   const ticks = [];
   for (let t = 0; t <= duration + 1e-6; t += step) {
     ticks.push(
@@ -579,18 +584,21 @@ function Ruler({ z, duration }: { z: number; duration: number }) {
   return <>{ticks}</>;
 }
 
-function Playhead({ z }: { z: number }) {
+function Playhead({ z, viewW }: { z: number; viewW: number }) {
   const t = useStore((s) => s.playhead);
-  // Keep the playhead in view while playing.
   const playing = useStore((s) => s.playing);
   const ref = useRef<HTMLDivElement>(null);
+  const last = useRef(t);
   useLayoutEffect(() => {
-    if (!playing || !ref.current) return;
-    const sc = ref.current.closest(".tl-scroll") as HTMLElement | null;
+    // A paused seek should follow Home, End and jumps between cuts, but a zoom can intentionally be off the playhead.
+    const moved = last.current !== t;
+    last.current = t;
+    if (!playing && !moved) return;
+    const sc = ref.current?.closest<HTMLElement>(".tl-scroll");
     if (!sc) return;
-    const px = t * z;
-    if (px > sc.scrollLeft + sc.clientWidth - 80 || px < sc.scrollLeft) sc.scrollLeft = px - 80;
-  }, [t, z, playing]);
+    const left = revealPlayhead(sc.scrollLeft, viewW, t * z, playing);
+    if (left !== sc.scrollLeft) sc.scrollLeft = left;
+  }, [t, z, viewW, playing]);
   return <div ref={ref} className="playhead" style={{ left: t * z }} />;
 }
 

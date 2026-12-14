@@ -22,6 +22,8 @@ export type ProjectSummary = {
   recipe: string;
   where: "projects" | "examples";
   cuts: number;
+  /** Number of shots across cuts, including projects made without imported footage. */
+  shots?: number;
   /** When the project file last changed. */
   edited?: string;
   /** Footage brought in (not cut-outs or anything generated). */
@@ -70,6 +72,7 @@ export function listProjects(): ProjectSummary[] {
           recipe: p.cuts?.[0]?.recipe ?? p.recipe ?? "",
           where,
           cuts: p.cuts?.length ?? 1,
+          shots: p.cuts?.reduce((total: number, cut: { shots?: unknown[] }) => total + (cut.shots?.length ?? 0), 0) ?? p.shots?.length ?? 0,
           edited: statSync(file).mtime.toISOString(),
           videos: footage.filter((a) => a.kind === "video").length,
           photos: footage.filter((a) => a.kind === "image").length,
