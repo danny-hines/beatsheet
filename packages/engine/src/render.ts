@@ -67,6 +67,8 @@ export async function renderProject(
     kind?: ExportKind;
     /** Only this stretch of the cut, in seconds. */
     range?: { from: number; to: number };
+    /** Actual cut, format and frame-rounded range for a review of this MP4. */
+    onMovie?: (movie: { cut: string; format: string; title: string; offset: number; duration: number }) => void;
     /** Optional stand-in project override (e.g. a synthetic 1-shot kit:ClayHead mask render). */
     project?: Project;
   } = {},
@@ -106,9 +108,14 @@ export async function renderProject(
       copyFileSync(out, opts.saveAs);
       rmSync(out, { force: true });
     }
-    return opts.saveAs;
   }
-  return out;
+  if (kind === "mp4") opts.onMovie?.({
+    cut: project.cut.id, format: fmt.id,
+    title: project.cut.id === "main" ? project.title : `${project.title} · ${project.cut.name}`,
+    offset: (frameRange?.[0] ?? 0) / fmt.fps,
+    duration: (frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames) / fmt.fps,
+  });
+  return opts.saveAs ?? out;
 }
 
 /**

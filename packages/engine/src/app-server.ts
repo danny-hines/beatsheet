@@ -54,12 +54,16 @@ function serveStudio(dir: string, req: IncomingMessage, res: ServerResponse) {
  * Starts the app's server on 127.0.0.1: on `port` when it's free, else on any free port. The page keeps what it
  * remembers (the last cut of each project, the export folder) per address, so a steady port keeps it across launches.
  */
-export async function serveApp(opts: { studioDir: string; port?: number }): Promise<{ origin: string; close: () => void }> {
+export async function serveApp(opts: {
+  studioDir: string;
+  port?: number;
+  pickReviewExport?: () => Promise<string | null>;
+}): Promise<{ origin: string; close: () => void }> {
   // Opened from Finder, the app has a bare PATH; ffmpeg and friends are on the login shell's.
   await useLoginPath();
   // An installed app's workspace gets its instructions, recipes and tools before any agent starts in it.
   prepareWorkspace();
-  const api = beatsheetHandler();
+  const api = beatsheetHandler(opts.pickReviewExport);
   const stopEvents = startEvents();
   const server = createServer((req, res) => {
     const path = req.url ?? "/";

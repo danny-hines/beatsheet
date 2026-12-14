@@ -199,7 +199,7 @@ export function updateFile(id: string, change: (draft: ProjectFile) => void): { 
  * renders, turn snapshots and anything made for it (`made` counts those). The footage folders it points at (`keeps`)
  * aren't touched. `blocked` says why it can't go: it's an example, or some footage lives inside the project folder.
  */
-export type TrashPlan = { folder: string; bytes: number; keeps: string[]; made: number; recordings: number; blocked?: string };
+export type TrashPlan = { folder: string; bytes: number; keeps: string[]; made: number; recordings: number; blocked?: string; onlineReviews?: number };
 
 export function trashPlan(id: string): TrashPlan {
   const dir = projectDir(id);

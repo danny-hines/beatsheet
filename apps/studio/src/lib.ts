@@ -368,14 +368,15 @@ export const isTyping = (e: KeyboardEvent) => {
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
 };
 
-export type EngineJob = { id: string; status: "running" | "done" | "error"; progress: number; log: string[]; output?: string; error?: string };
+export type EngineJob = { id: string; status: "running" | "done" | "error"; progress: number; phase?: "rendering" | "uploading"; log: string[]; output?: string; error?: string };
 /** Starts an engine job and waits for it, reporting progress; resolves to its output, or throws its error. */
-export async function runJob(url: string, body: unknown, onProgress?: (fraction: number) => void): Promise<string | undefined> {
+export async function runJob(url: string, body: unknown, onProgress?: (fraction: number, phase?: EngineJob["phase"]) => void): Promise<string | undefined> {
   const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   let j = (await res.json()) as EngineJob & { error?: string };
   if (!res.ok) throw new Error(j.error ?? `${res.status}`);
   while (j.status === "running") {
-    onProgress?.(j.progress);
+    if (j.phase) onProgress?.(j.progress, j.phase);
+    else onProgress?.(j.progress);
     await new Promise((r) => setTimeout(r, 400));
     j = (await (await fetch(`/api/jobs/${j.id}`)).json()) as EngineJob;
   }

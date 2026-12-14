@@ -69,7 +69,20 @@ async function studioUrl(): Promise<string> {
   // Loaded only now, after BEATSHEET_REPO is set (the engine reads its folders as it loads).
   const { serveApp } = await import("../../../packages/engine/src/app-server.ts");
   // The same port every launch, so the studio remembers each project's last cut (and the rest of what it keeps).
-  const server = await serveApp({ studioDir: join(RESOURCES, "apps", "studio", "dist"), port: Number(process.env.BEATSHEET_PORT ?? 47219) });
+  const server = await serveApp({
+    studioDir: join(RESOURCES, "apps", "studio", "dist"),
+    port: Number(process.env.BEATSHEET_PORT ?? 47219),
+    async pickReviewExport() {
+      if (!win) return null;
+      const result = await dialog.showOpenDialog(win, {
+        title: "Choose an existing export for review",
+        buttonLabel: "Choose MP4",
+        filters: [{ name: "H.264 video", extensions: ["mp4"] }],
+        properties: ["openFile"],
+      });
+      return result.canceled ? null : result.filePaths[0] ?? null;
+    },
+  });
   stopServer = server.close;
   return server.origin;
 }

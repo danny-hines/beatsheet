@@ -22,6 +22,8 @@ export type Settings = {
   checks: Partial<Record<AgentId, { ok: boolean; detail: string; at: string }>>;
   /** Services with a key in the Keychain, and what checking the key said. */
   services: Record<string, { addedAt: string; detail?: string }>;
+  /** Review hosts owned by the editor. Publishing keys live in the OS credential store, scoped to the host. */
+  publishing?: Record<string, { url: string; addedAt: string }>;
   /**
    * How much the agent does without asking. "ask" (the default): beatsheet's tools and looking around are free, and
    * anything else (a command that changes things, an edit outside the workspace, the web) asks first. "free": it runs

@@ -21,6 +21,9 @@ import { readTranscript, transcribeAsset, transcribeChoices, transcriberStates, 
 import { cancelWhisperInstall, installWhisper, installWhisperSpeakers, MODELS, removeWhisper, whisperStatus, type ModelSize } from "./whispercpp.ts";
 import { addServiceKey, capabilities, findSavedKeys, listServices, recheckService, removeServiceKey } from "./services.ts";
 import { readSettings, updateSettings } from "./settings.ts";
+import { connectedHost, connectHosting, disconnectHosting, listHosting } from "./hosting.ts";
+import { movieStamp, PublishOptions, publishReview, renderAndPublish, reviewsOf, revokeReview, syncReviews, type ReviewMovie } from "./publishing.ts";
+import { pickReviewFile, reviewFromSelection } from "./review-file.ts";
 import { answerMessage, currentTurn, keepProposals, skipAsk, takeNotes, undoAgentTurn, type Answer } from "./turns.ts";
 import { streamEvents } from "./events.ts";
 import { cancelSamInstall, installSam, removeSam, samStatus } from "./sam.ts";
@@ -131,17 +134,21 @@ export function sendFile(req: IncomingMessage, res: ServerResponse, file: string
 
 export type Job = {
   id: string;
-  kind: "render" | "import" | "install" | "subjects" | "record" | "narrate" | "transcribe" | "clean" | "restore" | "angles" | "stems" | "swap" | "perform";
+  kind: "render" | "publish" | "import" | "install" | "subjects" | "record" | "narrate" | "transcribe" | "clean" | "restore" | "angles" | "stems" | "swap" | "perform";
   project: string;
   format?: string;
   status: "running" | "done" | "error";
+  phase?: "rendering" | "uploading";
   progress: number;
   log: string[];
   output?: string;
+  /** What reviewers will see and how much will be uploaded. Present on reviewable MP4 exports. */
+  movie?: { title: string; bytes: number };
   error?: string;
 };
 const JOB_WORDS: Record<Job["kind"], string> = {
   render: "exporting",
+  publish: "publishing a review",
   import: "bringing in footage",
   install: "installing",
   subjects: "finding people",
@@ -158,6 +165,8 @@ const JOB_WORDS: Record<Job["kind"], string> = {
 /** Kept for older imports. */
 export type RenderJob = Job;
 const jobs = new Map<string, Job>();
+/** Completed renders keep their original cut and offset. No publish request accepts a file path. */
+const movies = new WeakMap<Job, ReviewMovie>();
 
 function startJob(kind: Job["kind"], project: string, work: (job: Job) => Promise<string | void>, extra: Partial<Job> = {}): Job {
   const job: Job = { id: `${kind[0]}${Date.now().toString(36)}`, kind, project, status: "running", progress: 0, log: [], ...extra };
@@ -243,14 +252,14 @@ function trusted(req: IncomingMessage): boolean {
   return req.method === "GET" || req.method === "HEAD" || req.headers["x-beatsheet"] === "1";
 }
 
-export function beatsheetHandler() {
+export function beatsheetHandler(pickReviewExport: () => Promise<string | null> = () => pick("file")) {
   return async (req: IncomingMessage, res: ServerResponse, next?: Next) => {
     const url = new URL(req.url ?? "/", "http://local");
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     try {
       if ((parts[0] === "api" || parts[0] === "media") && !trusted(req)) return json(res, 403, { error: "Not from the studio" });
       if (parts[0] === "api" && parts[1] === "events" && req.method === "GET") return streamEvents(req, res);
-      if (parts[0] === "api") return await api(req, res, parts.slice(1));
+      if (parts[0] === "api") return await api(req, res, parts.slice(1), pickReviewExport);
       if (parts[0] === "media") return await media(req, res, parts.slice(1));
       if (next) return next();
       json(res, 404, { error: "not found" });
@@ -263,7 +272,7 @@ export function beatsheetHandler() {
   };
 }
 
-async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
+async function api(req: IncomingMessage, res: ServerResponse, parts: string[], pickReviewExport: () => Promise<string | null>) {
   const [section, id, action] = parts;
   if (section === "projects" && !id && req.method === "GET") return json(res, 200, listProjects());
   if (section === "projects" && !id && req.method === "POST") {
@@ -377,6 +386,19 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
   if (section === "log" && req.method === "POST") {
     const body = JSON.parse((await readBody(req)) || "{}") as { where?: string; message?: string; stack?: string; url?: string };
     appendStudioLog(`${new Date().toISOString()} ${body.where ?? "?"} ${body.url ?? ""}\n${body.message ?? ""}\n${body.stack ?? ""}\n`);
+    return json(res, 200, { ok: true });
+  }
+  if (section === "publishing") {
+    res.setHeader("cache-control", "no-store");
+    if (!id && req.method === "GET") return json(res, 200, listHosting());
+    if (!id || parts.length > 3) return json(res, 404, { error: "Unknown publishing action." });
+    if (req.method === "POST" && action === "check") await (await connectedHost(id)).check();
+    else if (req.method === "POST" && !action) {
+      const body = JSON.parse(await readBody(req)) as { url?: string; key?: string };
+      if (typeof body?.url !== "string" || typeof body?.key !== "string") return json(res, 400, { error: "Enter the site address and publishing key." });
+      await connectHosting(id, body.url, body.key);
+    } else if (req.method === "DELETE" && !action) await disconnectHosting(id);
+    else return json(res, 404, { error: "Unknown publishing action." });
     return json(res, 200, { ok: true });
   }
   if (section === "settings") {
@@ -723,7 +745,10 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       return json(res, 200, { ok: true });
     }
   }
-  if (section === "projects" && id && action === "trash" && req.method === "GET") return json(res, 200, trashPlan(id));
+  if (section === "projects" && id && action === "trash" && req.method === "GET") {
+    const onlineReviews = reviewsOf(id).filter((r) => r.pending || Date.parse(r.expiresAt) > Date.now()).length;
+    return json(res, 200, { ...trashPlan(id), onlineReviews });
+  }
   // Making takes from the studio: which models could make one (and why the others can't), making them, and the jobs.
   // The person asks here themselves, so there's no turn budget; each button says what it costs.
   if (section === "projects" && id && action === "make" && req.method === "GET") {
@@ -1815,7 +1840,18 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
       id,
       async (j) => {
         const { renderProject } = await import("./render.ts");
-        return renderProject(id, { cut: body.cut, format: body.format, quality: body.quality, saveAs: body.saveAs, kind, range: body.range, onProgress: (p) => (j.progress = p) });
+        let movie: Omit<ReviewMovie, "path" | "stamp"> | undefined;
+        const path = await renderProject(id, {
+          cut: body.cut, format: body.format, quality: body.quality, saveAs: body.saveAs, kind, range: body.range,
+          onProgress: (p) => (j.progress = p), onMovie: (output) => { movie = output; },
+        });
+        if (movie) {
+          const stat = statSync(path, { bigint: true });
+          const title = movie.title.trim().slice(0, 300) || "Untitled review";
+          movies.set(j, { ...movie, title, path, stamp: movieStamp(stat) });
+          j.movie = { title, bytes: Number(stat.size) };
+        }
+        return path;
       },
       { format: body.format },
     );
@@ -1833,6 +1869,50 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[]) {
     const body = JSON.parse((await readBody(req)) || "{}") as { cut?: string; format?: string; kind?: "otio" | "xml" };
     const { timelineFile } = await import("./render.ts");
     return json(res, 200, { path: await timelineFile(id, { cut: body.cut, format: body.format, kind: body.kind === "xml" ? "xml" : "otio" }) });
+  }
+  if (section === "projects" && id && action === "reviews") {
+    res.setHeader("cache-control", "no-store");
+    const link = parts[3];
+    if (parts.length > 4) return json(res, 404, { error: "Unknown review action." });
+    if (!link && req.method === "GET") return json(res, 200, reviewsOf(id));
+    if (req.method === "POST" && link === "pick") {
+      const body = JSON.parse(await readBody(req)) as { cut?: string };
+      if (!body?.cut || typeof body.cut !== "string" || Object.keys(body).length !== 1)
+        return json(res, 400, { error: "Choose a cut before selecting a review file." });
+      return json(res, 200, await pickReviewFile(id, body.cut, pickReviewExport));
+    }
+    if (req.method === "POST" && link === "sync") {
+      const body = JSON.parse(await readBody(req)) as { version?: string; link?: string };
+      if (!body?.version || typeof body.version !== "string" || (body.link !== undefined && !/^[0-9a-f]{32}$/.test(body.link)))
+        return json(res, 400, { error: "Choose a review and save the project first." });
+      return json(res, 200, await syncReviews(id, body.version, body.link));
+    }
+    if (req.method === "POST" && !link) {
+      const opts = PublishOptions.safeParse(JSON.parse(await readBody(req)));
+      if (!opts.success) return json(res, 400, { error: "Choose a review host, one source and an expiry between 1 and 90 days." });
+      const source = opts.data;
+      if ("render" in source) {
+        return json(res, 202, startJob("publish", id, (j) => renderAndPublish(id, source, (phase, n) => {
+          j.phase = phase;
+          j.progress = n;
+        }), { format: source.render.format, phase: "rendering" }));
+      }
+      let movie: ReviewMovie | undefined;
+      if ("selection" in source) {
+        const { id: selection, format, offset } = source.selection;
+        movie = reviewFromSelection(id, selection, format, offset);
+      } else {
+        const job = jobs.get(source.job);
+        if (job?.project === id && job.status === "done") movie = movies.get(job);
+      }
+      if (!movie) return json(res, 400, { error: "Choose an H.264 MP4 or publish the current cut." });
+      return json(res, 202, startJob("publish", id, (j) => publishReview(id, movie, source, (n) => (j.progress = n)), { format: movie.format, phase: "uploading" }));
+    }
+    if (req.method === "DELETE" && link) {
+      await revokeReview(id, link);
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { error: "Unknown review action." });
   }
   // Sharing an export for review on the local network: the links, sharing one, and stopping.
   if (section === "projects" && id && action === "shares" && req.method === "GET") {

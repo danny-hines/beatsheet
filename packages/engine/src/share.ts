@@ -118,7 +118,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 function notesOf(s: Share) {
   const { project } = loadProject(s.project, s.cut);
   return project.notes
-    .filter((n) => n.author === "reviewer" && (n.at ?? 0) >= (s.offset ?? 0))
+    .filter((n) => n.author === "reviewer" && !n.review && (n.at ?? 0) >= (s.offset ?? 0))
     .map((n) => ({ by: n.by ?? "A reviewer", text: n.text, t: Math.round(((n.at ?? 0) - (s.offset ?? 0)) * 100) / 100, done: n.status === "done", reply: n.reply }));
 }
 

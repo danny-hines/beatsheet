@@ -5,6 +5,7 @@ import { actions, useStore, type State } from "../store";
 import { Mark, MarksNote, ServiceMark } from "./ui";
 import { refreshVoices, useVoices, voiceLabel, VoicesSection } from "./Voices";
 import { MakeSection, ProvidersSetup, useMakeSummary } from "./MakeSettings";
+import { PublishingSection, useHosting } from "./Publishing";
 import { TranscribeSection, useTranscribeSummary } from "./TranscribeSettings";
 import { RestoreSection, useRestoreSummary } from "./RestoreSettings";
 import { SoundSection, useSoundSummary } from "./SoundSettings";
@@ -29,6 +30,7 @@ const ABOUT = {
   sounds: "Built-in studio sound effects and your own local SFX folders, ready for you and your agent to search, audition, and drop into cuts.",
   abilities: "Everything the agent can do with what's set up now.",
   make: "The services that make your stills and video, your local hardware, and what making may spend.",
+  publishing: "Let people watch an export and leave notes from anywhere. Review links live on your account, even when beatsheet is closed.",
   transcribe: "Turning what's said in a clip into words with their times: on this computer, or a service with your key.",
   restore: "Old footage at its best: voices cleaned of hiss and hum, and the picture steadier, sharper and smoother. On this computer, or a service with your key.",
 };
@@ -124,6 +126,7 @@ const PANES = [
   { id: "make", label: "Making", icon: "picture" },
   { id: "transcribe", label: "Transcription", icon: "words" },
   { id: "restore", label: "Restoring", icon: "restore" },
+  { id: "publishing", label: "Publishing", icon: "export" },
   { id: "abilities", label: "What it can do", icon: "checked" },
 ] as const satisfies readonly { id: string; label: string; icon: IconName }[];
 type Pane = (typeof PANES)[number]["id"];
@@ -142,6 +145,7 @@ export function SettingsDialog() {
   const makeSummary = useMakeSummary();
   const transcribeSummary = useTranscribeSummary();
   const restoreSummary = useRestoreSummary();
+  const hosting = useHosting();
   const close = () => actions.setSettingsOpen(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -161,6 +165,7 @@ export function SettingsDialog() {
     make: makeSummary,
     transcribe: transcribeSummary,
     restore: restoreSummary,
+    publishing: hosting.connected.map((host) => host.label).join(", ") || "Local network only",
     abilities: `${BUILT_IN.length + ON_THIS_MAC.filter((x) => localAbility(setup, x)).length + setup.capabilities.length} things`,
   };
   const title = PANES.find((p) => p.id === pane)!.label;
@@ -206,6 +211,8 @@ export function SettingsDialog() {
               <TranscribeSection />
             ) : pane === "restore" ? (
               <RestoreSection />
+            ) : pane === "publishing" ? (
+              <PublishingSection hosting={hosting} />
             ) : (
               <Abilities setup={setup} />
             )}

@@ -44,6 +44,7 @@ export type State = {
   list: ProjectSummary[];
   /** The project list has loaded at least once (an empty list then means there are no projects). */
   listed: boolean;
+  opening?: string;
   projectId?: string;
   /** The whole project file: every cut plus the shared footage and brief. */
   doc?: ProjectFile;
@@ -326,6 +327,46 @@ function showDoc(doc: ProjectFile, patch: Partial<State> = {}): Partial<State> {
   const project = cutView(doc, cutId);
   const format = project.formats.some((f) => f.id === (patch.format ?? state.format)) ? (patch.format ?? state.format) : project.formats[0]!.id;
   return { ...patch, doc, cutId, project, format };
+}
+
+/**
+ * Feedback can arrive on disk between edits. Carry those notes through undo and redo only if appending
+ * review notes explains the entire change. Other external changes still invalidate local history.
+ */
+function historyAfterReviews(next: ProjectFile) {
+  const { doc, past, future } = state;
+  if (!doc || (!past.length && !future.length)) return;
+  const additions = new Map<string, Note[]>();
+  for (const cut of next.cuts) {
+    const previous = doc.cuts.find((c) => c.id === cut.id);
+    if (!previous) return;
+    const added = cut.notes.slice(previous.notes.length);
+    if (added.some((n) => n.author !== "reviewer" || !n.review || (n.target.kind !== "time" && n.target.kind !== "project"))) return;
+    if (added.length) additions.set(cut.id, added);
+  }
+  if (!additions.size) return;
+  const append = (file: ProjectFile): ProjectFile => ({
+    ...file,
+    cuts: file.cuts.map((cut) => {
+      const added = additions.get(cut.id);
+      if (!added) return cut;
+      // An older snapshot may still contain a deleted note whose number was reused.
+      const ids = new Set(cut.notes.map((n) => n.id));
+      let k = ids.size + 1;
+      const notes = [...cut.notes];
+      for (const n of added) {
+        let id = n.id;
+        while (ids.has(id)) id = `n${k++}`;
+        ids.add(id);
+        notes.push(id === n.id ? n : { ...n, id });
+      }
+      return { ...cut, notes };
+    }),
+  });
+  // Compare both files in schema order. Local edits may have reordered object keys before saving.
+  const expected = parseFile(append(doc));
+  if (!expected.ok || JSON.stringify(expected.file) !== JSON.stringify(next)) return;
+  return { past: past.map(append), future: future.map(append) };
 }
 
 // ---- Actions.
@@ -653,17 +694,19 @@ export const actions = {
 
   /** Re-reads the open project from disk, keeping the view (format, stage, selection, playhead). */
   async reload(notice?: string) {
-    const id = state.projectId;
+    const { projectId: id, doc } = state;
     if (!id) return;
     clearTimeout(saveTimer);
     const res = await fetch(`/api/projects/${id}`);
     const body = (await res.json()) as { project: unknown; version: string };
+    if (id !== state.projectId || doc !== state.doc) return;
     const parsed = parseFile(body.project);
     if (!parsed.ok) {
       setState({ loadError: parsed.issues.map((i) => `${i.path}: ${i.message}`) });
       return;
     }
-    setState(showDoc(parsed.file, { version: body.version, past: [], future: [], save: "saved", saveError: undefined, notice }));
+    const history = historyAfterReviews(parsed.file);
+    setState(showDoc(parsed.file, { version: body.version, past: history ? history.past : [], future: history ? history.future : [], save: "saved", saveError: undefined, notice }));
   },
   /**
    * Runs something the studio asked the engine to do to the project (save a recording, voice the narration): the

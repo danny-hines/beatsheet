@@ -19,6 +19,7 @@ import { useTurn } from "./components/Turn";
 import { clearMarks, copySelected, deleteSelected, duplicate, mark, nudge, paste, selectTrack, shuttleKey, slip, sourceClock, splitHere } from "./editing";
 import { desktop, isTyping, noteHere, pictureTrack, WINDOWS } from "./lib";
 import { angleKey } from "./multicam";
+import { useReviewSync } from "./reviewSync";
 import { actions, getState, hasPlayer, setState, timelineFor, useStore } from "./store";
 import { Icon } from "./components/Icon";
 
@@ -102,6 +103,7 @@ export function App() {
   }, []);
   usePlayback();
   useKeys();
+  useReviewSync();
 
   // Nothing until the settings answer, so first launch doesn't flash the editor before its own screen.
   if (!settingsLoaded) return null;

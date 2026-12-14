@@ -499,6 +499,12 @@ function TrashDialog({ p, onClose }: { p: ProjectSummary; onClose: () => void })
               {plan.made ? `, ${plan.recordings ? "" : "and "}${plan.made === 1 ? "one file" : `${plan.made} files`} made for it (cut-outs, clips)` : ""}
               {plan.recordings ? `, and ${plan.recordings === 1 ? "the recording" : `the ${plan.recordings} recordings`} you made in beatsheet` : ""}. {WINDOWS ? "You can restore it from the Recycle Bin." : "You can put it back from the Trash in Finder."}
             </p>
+            {!!plan.onlineReviews && (
+              <p className="warn">
+                {plan.onlineReviews === 1 ? "One online review link stays" : `${plan.onlineReviews} online review links stay`} active until expiry.
+                To end access now, cancel and revoke {plan.onlineReviews === 1 ? "the link" : "the links"} in Export first.
+              </p>
+            )}
           </>
         )}
         {working && <p className="warn small">{AGENT_NAMES[agent.agent ?? "other"]} is working on it, and stops first.</p>}

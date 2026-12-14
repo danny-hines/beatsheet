@@ -939,6 +939,8 @@ export const Note = z.object({
   stage: StageId.optional(),
   author: z.enum(["you", "agent", "reviewer"]),
   by: z.string().optional().describe("Who wrote it, when a reviewer did (their name as they gave it)"),
+  /** The reviewed revision and a deduplication fingerprint. The private review URL stays off the project file. */
+  review: z.object({ number: z.number().int().positive(), source: z.string(), approved: z.boolean().optional() }).optional(),
   createdAt: z.string(),
   reply: z.string().optional(),
   batch: z.string().optional(),

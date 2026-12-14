@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { desktop, isTyping, OS, keys, runJob, WINDOWS } from "../lib";
 import { actions, getState, timelineFor, useProject, useStore } from "../store";
+import { Icon } from "./Icon";
+import { OnlineReviews, type ReviewDraft } from "./OnlineReviews";
 import { keptReferences, ReferencesField } from "./References";
 import { NumberField, TextField } from "./ui";
 
@@ -26,7 +28,7 @@ function Dialog({ title, onClose, children }: { title: string; onClose: () => vo
           <span className="spacer" />
           <button onClick={onClose}>Done</button>
         </div>
-        {children}
+        <div className="dialog-body">{children}</div>
       </div>
     </div>,
     document.body,
@@ -139,11 +141,15 @@ function BriefReferences({ value, onCommit }: { value: Reference[]; onCommit: (r
 /** Export: each format of the cut on screen, with a quick draft or a full-quality render. */
 export function ExportDialog({ onClose }: { onClose: () => void }) {
   const p = useProject();
+  const save = useStore((s) => s.save);
+  const [review, setReview] = useState<ReviewDraft>();
+  // The renderer reads the file on disk. Finish any debounced edits before offering export.
+  useEffect(() => { void actions.flushSave(); }, []);
   const open = p.notes.filter((n) => n.status === "open" || n.status === "queued" || n.status === "working").length;
   return (
     <Dialog title={`Export · ${p.cut.name}`} onClose={onClose}>
-      {open > 0 && <p className="warn small">{open} notes on this cut are still open or with the agent.</p>}
-      <MoreExports />
+      {save === "error" ? <p className="warn small" role="alert">Couldn’t save changes. Save the project before exporting.</p> : save !== "saved" && <p role="status" className="dim">Saving changes before export…</p>}
+      {open > 0 && <p className="warn small">{open} {open === 1 ? "note is" : "notes are"} still open or with the agent.</p>}
       <div className="format-cards">
         {p.formats.map((f) => {
           const tl = timelineFor(p, f.id);
@@ -160,12 +166,15 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
                   {formatTime(tl.duration)} {p.spec.targetLength ? `(target ${formatTime(p.spec.targetLength)})` : ""}
                 </div>
                 {tl.diagnostics.length > 0 && <div className="warn">{tl.diagnostics.length} timing problems</div>}
-                <RenderControls format={f.id} label={f.label} />
+                <RenderControls format={f.id} label={f.label} saved={save === "saved"} publish={setReview}
+                  onStart={() => setReview((draft) => draft?.job && draft.format === f.id ? undefined : draft)} />
               </div>
             </div>
           );
         })}
       </div>
+      <OnlineReviews draft={review} select={setReview} close={() => setReview(undefined)} />
+      <MoreExports />
     </Dialog>
   );
 }
@@ -174,12 +183,15 @@ export function ExportDialog({ onClose }: { onClose: () => void }) {
  * Draft or full-quality export of one format. In the Mac app the person says where it goes and what it's called (the
  * folder is remembered), then can show it in Finder or open it; in a browser it lands in the project's out/ folder.
  */
-function RenderControls({ format, label }: { format: string; label: string }) {
+function RenderControls({ format, label, saved, publish, onStart }: {
+  format: string; label: string; saved: boolean; publish: (draft: ReviewDraft) => void; onStart: () => void;
+}) {
   const projectId = useStore((s) => s.projectId)!;
   const marks = useStore((s) => s.marks);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState("");
   const [kind, setKind] = useState<ExportKind>("mp4");
+  const [renderedKind, setRenderedKind] = useState<ExportKind>();
   const [onlyMarked, setOnlyMarked] = useState(false);
   const range = onlyMarked && marks.in !== undefined && marks.out !== undefined ? { from: marks.in, to: marks.out } : undefined;
   const [rendered, setRendered] = useState<{ from: number; to: number } | undefined>();
@@ -199,7 +211,10 @@ function RenderControls({ format, label }: { format: string; label: string }) {
     const res = await fetch(`/api/projects/${projectId}/render`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cut: getState().cutId, format, quality, saveAs, kind, range }) });
     if (!res.ok) return setError(((await res.json().catch(() => ({}))) as { error?: string }).error ?? "The export didn't start");
     let j = (await res.json()) as Job;
+    // A new render can overwrite the file an open publishing form refers to.
+    onStart();
     setRendered(range);
+    setRenderedKind(kind);
     setJob(j);
     while (j.status === "running") {
       await new Promise((r) => setTimeout(r, 700));
@@ -214,7 +229,7 @@ function RenderControls({ format, label }: { format: string; label: string }) {
   return (
     <div className="render">
       <div className="row">
-        <select value={kind} onChange={(e) => setKind(e.target.value as ExportKind)} title={EXPORT_KINDS[kind].why}>
+        <select aria-label={`File type for ${label}`} value={kind} onChange={(e) => setKind(e.target.value as ExportKind)} title={EXPORT_KINDS[kind].why}>
           {(Object.keys(EXPORT_KINDS) as ExportKind[]).map((k) => (
             <option key={k} value={k}>
               {EXPORT_KINDS[k].label}
@@ -229,10 +244,10 @@ function RenderControls({ format, label }: { format: string; label: string }) {
       </div>
       <div className="dim small">{EXPORT_KINDS[kind].why}</div>
       <div className="row">
-        <button onClick={() => start("proxy")} disabled={job?.status === "running"} title="Fast, from the preview copies">
+        <button onClick={() => start("proxy")} disabled={!saved || job?.status === "running"} title="Fast, from the preview copies">
           Draft {label}
         </button>
-        <button className="primary" onClick={() => start("original")} disabled={job?.status === "running"} title="Full quality, from the original footage">
+        <button className="primary" onClick={() => start("original")} disabled={!saved || job?.status === "running"} title="Full quality, from the original footage">
           Render {label}
         </button>
       </div>
@@ -257,6 +272,11 @@ function RenderControls({ format, label }: { format: string; label: string }) {
               </a>
             )}
             {/\.(mp4|webm|mov)$/i.test(file) && <ShareButton file={job.output!} format={format} offset={rendered?.from} />}
+            {renderedKind === "mp4" && (
+              <button onClick={() => publish({ job: job.id, format, file, movie: job.movie })} title="Review from anywhere through your hosting account">
+                <Icon name="export" size={12} /> Publish online
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -283,7 +303,7 @@ function ShareButton({ file, format, offset }: { file: string; format: string; o
     return (
       <>
         <button onClick={() => void go()} title="A link anyone on this network can open to watch it and leave notes">
-          Share for review
+          Share on network
         </button>
         {error && <span className="warn small">{error}</span>}
       </>
