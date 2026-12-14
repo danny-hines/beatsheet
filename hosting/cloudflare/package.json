@@ -1,0 +1,24 @@
+{
+  "name": "beatsheet-review",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply DB --local && wrangler dev",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "cloudflare": {
+    "bindings": {
+      "PUBLISH_KEY": {
+        "description": "Paste the 64-character publishing key from Beatsheet Settings → Publishing. Keep this secret. Anyone with the key can publish and remove reviews."
+      },
+      "DB": { "description": "Stores review settings and feedback in your account." },
+      "VIDEO": { "description": "Private bucket for the MP4 review copies. Leave public access disabled." }
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261210.1",
+    "typescript": "^7.0.2",
+    "wrangler": "4.173.1"
+  }
+}
