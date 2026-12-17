@@ -3,11 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>beatsheet: a video editor your agent runs</title>
-  <meta name="description" content="A video editor where an AI agent does the editing and you direct it with notes. It runs the agent you already have, on your own computer. Free and open source.">
-  <meta property="og:title" content="beatsheet: a video editor your agent runs">
-  <meta property="og:description" content="Drop in footage, pick a direction, and take turns with an AI agent until the cut is right. Free and open source.">
+  <title>beatsheet — Edit video with your AI agent</title>
+  <meta name="description" content="An open-source desktop video editor for Claude Code, Codex, Antigravity and Muse Code. Try a two-format edit in your browser without signing in.">
+  <meta property="og:title" content="beatsheet — You direct. Your agent edits.">
+  <meta property="og:description" content="Give your agent footage, pick a direction and pin notes to the cut. Try one edit in two formats, right in your browser.">
   <meta property="og:type" content="website">
+  <meta property="og:image" content="{{PREVIEW}}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="beatsheet holds the diner shot for another 1.25 seconds in widescreen while the vertical cut stays unchanged.">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="color-scheme" content="dark">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -29,46 +34,20 @@
   <main id="top">
     <section class="hero">
       <div class="hero-words">
-        <p class="label">A video editor your agent runs</p>
+        <p class="label">Open-source desktop video editor</p>
         <h1><span class="you">You direct.</span><br><span class="agent">Your agent edits.</span></h1>
-        <p class="lede">Drop in a folder of footage. The agent watches it, comes back with a few directions, and builds a cut you can play. Then you take turns: you pin notes to anything, it makes the changes.</p>
-        {{GET_HERO}}
+        <p class="lede">Give Claude Code, Codex, Antigravity or Muse Code a folder of footage. Pick a direction, watch the first cut and pin notes to the frames you want changed.</p>
+        <div class="downloads">{{GET_HERO}}</div>
       </div>
 
-      <figure class="strip" data-song="a">
-        <div class="strip-head">
-          <span class="chip song"><i>song</i><b class="song-a">Alfama Nights · 96 bpm</b><b class="song-b">Tejo Drive · 124 bpm</b></span>
-          <span class="chip">9:16</span>
-        </div>
-        <div class="lane">
-          <span class="lane-name">Music</span>
-          <div class="track sections">
-            <span class="sec intro">intro</span>
-            <span class="sec verse">verse</span>
-            <span class="sec drop">drop</span>
-          </div>
-        </div>
-        <div class="lane">
-          <span class="lane-name">Shots</span>
-          <div class="track shots">
-            <span class="shot clip s1"><b>tram</b><i>intro</i></span>
-            <span class="shot clip s2"><b>alley</b><i>verse · bar 1</i></span>
-            <span class="shot clip s3"><b>rooftop</b><i>verse · bar 3</i></span>
-            <span class="shot coded s4"><b>title</b><i>drop</i></span>
-            <span class="shot clip s5"><b>sunset</b><i>drop · bar 2</i></span>
-          </div>
-        </div>
-        <div class="thread">
-          <p class="note you"><i>You, on “rooftop”</i>Hold this one until the drop.</p>
-          <p class="note agent"><i>Agent · done</i>It ends on the drop now, and the title starts there.</p>
-        </div>
-        <figcaption>Shots start on bars, beats and words, not timecodes. Swap the song and every shot moves with its anchor.</figcaption>
-      </figure>
+      <div id="sample" class="cut-demo" role="region" tabindex="-1" aria-label="Try a sample edit in two formats">
+        <noscript>Enable JavaScript to try a sample edit in two formats.</noscript>
+      </div>
     </section>
 
     <section id="how" class="band">
       <p class="label">How it works</p>
-      <h2>Three steps, then turns</h2>
+      <h2>From footage to first cut</h2>
       <ol class="steps">
         <li>
           <span class="num">1</span>
@@ -90,14 +69,14 @@
 
     <section class="band">
       <p class="label">Why it's different</p>
-      <h2>Built for the second cut, not the first</h2>
+      <h2>Built for the next revision</h2>
       <div class="cards">
         <article>
-          <h3>Anchors, not timecodes</h3>
-          <p>A shot starts on a word, a beat, a bar or a moment inside a clip. Swap the song or re-record a line, and everything that hangs off it re-times itself.</p>
+          <h3>Shots that follow the edit</h3>
+          <p>A shot starts on a word, a beat, a bar or a moment inside a clip. Re-record a line and the shots anchored to it follow. Review the timing in each format and jump to any change.</p>
         </article>
         <article>
-          <h3>Notes, not prompts</h3>
+          <h3>Notes on the frame</h3>
           <p>Anything a drag or a slider can do, you do yourself, and it costs nothing. Anything that needs judgment becomes a note pinned to the thing it's about.</p>
         </article>
         <article>
@@ -105,18 +84,20 @@
           <p>It runs Claude Code, Codex, Antigravity or Muse Code on your own sign-in. There's no beatsheet subscription and no second meter.</p>
         </article>
         <article>
-          <h3>On your computer</h3>
-          <p>Projects and footage stay on your disk. There's no beatsheet account and no beatsheet server. The agent and the services you connect see what a job sends them, under their own terms.</p>
+          <h3>Review from anywhere</h3>
+          <p>Publish a cut or an existing MP4 to your own Cloudflare account. Reviewers can comment and approve in a browser. Their notes come back into your project.</p>
         </article>
       </div>
       <ul class="does" aria-label="What else it does">
         <li>Narration and captions</li>
         <li>Designed scenes and titles</li>
-        <li>Generated shots, with a cast that stays consistent</li>
+        <li>Reusable cut templates</li>
+        <li>Generated shots with a reusable cast</li>
+        <li>Choose a generation service per shot or use local ComfyUI</li>
         <li>Tracking, cut-outs and reframing</li>
         <li>Cleaning up old tape</li>
         <li>Several cameras</li>
-        <li>Review links</li>
+        <li>Local network sharing</li>
         <li>Exports to OTIO and Final Cut XML</li>
       </ul>
     </section>
@@ -132,21 +113,22 @@
 
     <section id="costs" class="band">
       <p class="label">What it costs</p>
-      <h2>Nothing, plus what you already pay for</h2>
+      <h2>Free app. Bring your own agent.</h2>
       <div class="cards three">
         <article>
           <h3>The app</h3>
-          <p>Free and open source, under the MIT license. Read it, build it, change it.</p>
+          <p>Keep your projects and footage on your computer. There’s no beatsheet account or subscription.</p>
         </article>
         <article>
           <h3>The agent</h3>
-          <p>Your own plan: Claude, ChatGPT, Google or Meta. beatsheet runs that agent inside the app and gives it the tools to edit, look at frames and render.</p>
+          <p>Sign in to one supported agent to edit your own footage. Your plan’s limits and charges apply. You can try the sample without an agent.</p>
         </article>
         <article>
           <h3>The extras</h3>
-          <p>Voices, music and generated shots run on services you connect with your own keys, or on your own graphics card. The tools that run on your computer are free.</p>
+          <p>Generate locally with ComfyUI or connect a provider. Online generation and review hosting use your own accounts and may cost extra.</p>
         </article>
       </div>
+      <p class="sub">Your agent and connected services receive the material you send them. Publishing an online review uploads the export to your host. Anyone with the link can watch it.</p>
     </section>
 
     <section class="band last">
@@ -167,6 +149,7 @@
     <p><a href="{{REPO}}">GitHub</a> · <a href="{{REPO}}/releases">Releases</a> · <a href="{{REPO}}/issues">Report a problem</a></p>
   </footer>
 
+  <script type="module">{{DEMO}}</script>
   <script src="site.js" defer></script>
 </body>
 </html>

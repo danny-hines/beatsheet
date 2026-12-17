@@ -11,8 +11,10 @@
 // The download buttons point at the latest published release's own files. Until one is published they say so, and
 // point at the repository. Build again after publishing a release.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sampleMedia, sampleTimelines } from "../studio/src/demo/sample.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..");
@@ -23,6 +25,9 @@ const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, 
 const { updates } = JSON.parse(read("apps", "desktop", "package.json"));
 if (updates?.provider !== "github") throw new Error('The site links to GitHub releases, and "updates" in apps/desktop/package.json doesn\'t name a GitHub repository.');
 const repoUrl = `https://github.com/${updates.owner}/${updates.repo}`;
+// Link previews need an absolute URL even when the page is shared with a fragment.
+const publicHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || "beatsheet-six.vercel.app";
+const preview = new URL("/share.jpg", `https://${publicHost}`).href;
 
 // ---- The icon
 
@@ -86,14 +91,24 @@ function download(place) {
       <p class="get-note">${notes.join(" · ")}</p>`;
 }
 
-// ---- The page
+// Resolve the studio sample here. Visitors get the same player, with no runtime dependencies.
+const media = sampleMedia((id) => {
+  if (!recipes.some((r) => r.id === id)) throw new Error("Missing demo clip " + id);
+  return `media/recipes/${id}.mp4`;
+});
+const player = stripTypeScriptTypes(read("apps", "studio", "src", "demo", "player.ts"));
+const demo = `${player}\nmountSample(document.querySelector(".cut-demo"), ${JSON.stringify(sampleTimelines())}, ${JSON.stringify(media)});`;
+
+// ---- The page (an inline module also works when opening dist/index.html directly from disk)
 
 const page = readFileSync(join(here, "src", "index.html"), "utf8")
   .replaceAll("{{MARK}}", mark)
   .replaceAll("{{REPO}}", repoUrl)
+  .replace("{{PREVIEW}}", esc(preview))
   .replace("{{GET_HERO}}", download("hero"))
   .replace("{{GET_FOOT}}", download("foot"))
-  .replace("{{GALLERY}}", gallery);
+  .replace("{{GALLERY}}", gallery)
+  .replace("{{DEMO}}", () => demo);
 const left = /\{\{[A-Z_]+\}\}/.exec(page);
 if (left) throw new Error(`The page still has ${left[0]} in it`);
 
@@ -101,7 +116,8 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "media", "recipes"), { recursive: true });
 writeFileSync(join(out, "index.html"), page);
 writeFileSync(join(out, "favicon.svg"), icon);
-cpSync(join(here, "src", "site.css"), join(out, "site.css"));
+cpSync(join(here, "src", "share.jpg"), join(out, "share.jpg"));
+writeFileSync(join(out, "site.css"), read("apps", "site", "src", "site.css") + read("apps", "studio", "src", "demo", "demo.css"));
 cpSync(join(here, "src", "site.js"), join(out, "site.js"));
 for (const r of recipes) cpSync(join(repo, "apps", "studio", "src", "assets", "recipes", `${r.id}.mp4`), join(out, "media", "recipes", `${r.id}.mp4`));
 

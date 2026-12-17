@@ -8,6 +8,12 @@ Under the hood, **nothing is placed at a fixed time unless it has to be**. A sho
 
 ## Run it
 
+**Try it first.** Open the browser sample or choose **Try a sample edit** on the app’s welcome screen. Choose **Hold the diner**. The widescreen cut gains 1.25 seconds and the vertical cut stays exactly the same. Choose **Hold the coast** and both cuts change. The sample works without an account or footage.
+
+**Make your first cut.** On the welcome screen, connect one supported agent and choose **Start using beatsheet**. Drop in a small folder of clips you can share with that agent. Ask for a 15-second cut using only those clips. Pick a direction, watch the cut and press **N** to leave a note on a shot. Send it to the agent and check the change before exporting. Your agent’s usage limits apply. You can skip media generation and online hosting.
+
+**Run from source** with Node.js 24 or later, npm, ffmpeg and ffprobe. See the [Windows setup](#windows) for platform-specific steps.
+
 ```bash
 npm install
 npm run desktop                  # the Mac app, from this folder
@@ -40,6 +46,8 @@ npm run release
 There are two channels. A version like `0.3.0` is a released one, which every installed app takes. A version like `0.3.0-beta.1` is a beta: its release is marked a pre-release, so it isn't what GitHub or the site offers to download, and only apps with **Get Beta Versions** ticked (beside Check for Updates…) take it. Someone who installs a beta keeps getting betas until they untick it; unticking waits for the next released version.
 
 ## How it works
+
+**Run the site locally.** Build with `SITE_OFFLINE=1 node apps/site/build.mjs` and open `apps/site/dist/index.html`.
 
 **First launch.** Setup asks for one working agent. Each card says whether that CLI is installed and signed in: **Install** runs the official installer, **Sign in** opens the CLI's own sign-in in Terminal, and **Check again** tries it. beatsheet never sees your agent's credentials. Below the agents, one optional step connects services for stills and video (plans your agents are signed in on, or fal, OpenRouter, Gemini, Meta, OpenAI, Runway, Higgsfield or Tein with a key). Every connected service is ready to use at once, and you can optionally set a preferred default in Settings → Making. Other services (ElevenLabs) add voices, music and sound. Each key is verified before it's saved and kept in the macOS Keychain. Setup is under ⚙ (or ⌘,) any time.
 
