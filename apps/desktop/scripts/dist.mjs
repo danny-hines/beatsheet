@@ -44,6 +44,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync,
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as packageApp, Platform } from "electron-builder";
+import { buildSource, checkoutState } from "./build-source.mjs";
 import { writeIcns, writeIco } from "./icon.mjs";
 
 const MAC = process.platform === "darwin";
@@ -55,6 +56,8 @@ if (!MAC && !WINDOWS) {
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(desktop, "..", "..");
+const started = checkoutState(repo);
+if (started.uncommitted) console.log("Uncommitted changes or untracked files found. This build is for local testing only.");
 const release = join(desktop, "release");
 const stage = join(release, "stage");
 const out = join(release, "dist");
@@ -118,9 +121,6 @@ const carry = (path) => {
     cpSync(join(repo, file), join(stage, file));
   }
 };
-
-const changed = execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: repo }).toString().trim();
-if (changed) console.log(`  Note: ${changed.split("\n").length} tracked files have changes that aren't committed; the app is built from them as they are.`);
 
 carryBuilt("apps/desktop/dist");
 carryBuilt("apps/studio/dist");
@@ -348,8 +348,9 @@ if (signed && !dirOnly) {
 }
 // What `npm run release` checks before anything goes to GitHub: which version and commit this is, and how it's signed.
 if (!dirOnly) {
-  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo }).toString().trim();
-  writeFileSync(join(out, "build.json"), `${JSON.stringify({ version, platform: process.platform, arch, commit, uncommitted: !!changed, signed, notarized: notarize, ownFfmpeg, feed }, null, 2)}\n`);
+  const source = buildSource(started, checkoutState(repo));
+  if (source.uncommitted && !started.uncommitted) console.warn("The checkout changed during packaging. This build is for local testing only.");
+  writeFileSync(join(out, "build.json"), `${JSON.stringify({ version, platform: process.platform, arch, ...source, signed, notarized: notarize, ownFfmpeg, feed }, null, 2)}\n`);
 }
 console.log(`\nMade ${relative(repo, app)} (${megabytes(app)} MB)`);
 if (!dirOnly) for (const f of readdirSync(out).filter((f) => /\.(dmg|zip|exe)$/.test(f))) console.log(`     ${relative(repo, join(out, f))} (${Math.round(statSync(join(out, f)).size / 1048576)} MB)`);

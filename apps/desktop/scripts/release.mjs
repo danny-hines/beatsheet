@@ -15,7 +15,7 @@
 // on GitHub or with the command this prints. A published release isn't touched: to change one, release a new version.
 //
 // Channels. 0.3.0 is a released version, which everyone gets. 0.3.0-beta.1 is a beta: its release is marked a
-// pre-release, so GitHub doesn't call it the latest, the site's download buttons don't point at it, and only apps
+// pre-release, so GitHub doesn't call it the latest, the site labels its downloads separately, and only apps
 // with Get Beta Versions ticked take it (apps/desktop/src/updates.ts).
 //
 // It uses the `gh` command, signed in as someone who can write to the repository, and refuses a build that isn't the
@@ -41,6 +41,7 @@ const stop = (message) => {
   console.error(`Can't release: ${message}`);
   process.exit(1);
 };
+if (notesArg > 0 && (!notesFile || notesFile.startsWith("--"))) stop("Give --notes the path to a Markdown file.");
 const git = (...args) => execFileSync("git", args, { cwd: repo }).toString().trim();
 // What gh printed, or nothing when its output went straight to the terminal (an upload's progress).
 const gh = (args, opts = {}) => execFileSync("gh", args, { cwd: repo, stdio: ["ignore", "pipe", "pipe"], ...opts })?.toString() ?? "";
@@ -103,10 +104,11 @@ try {
   if (!/release not found/i.test(said)) stop(`GitHub didn't answer about ${tag}: ${said.trim().split("\n")[0]}`);
 }
 if (existing && !existing.isDraft) stop(`${tag} is already published (${existing.url}). A published release stays as it is: set a new version in apps/desktop/package.json.`);
-if (existing && existing.targetCommitish !== head) {
+const replacing = existing && existing.targetCommitish !== head ? existing : undefined;
+if (replacing) {
   if (!replace) stop(`the draft of ${tag} was made from ${existing.targetCommitish.slice(0, 7)}, and this build is from ${head.slice(0, 7)}. Both computers build the same commit. To start the draft again from this build, run \`npm run release -- --replace\`; the other computer then builds ${head.slice(0, 7)} and adds its own.`);
-  console.log(`${dryRun ? "Would delete" : "Deleting"} the draft of ${tag} made from ${existing.targetCommitish.slice(0, 7)} (${existing.assets.length} files), to make it again from ${head.slice(0, 7)}.`);
-  if (!dryRun) gh(["release", "delete", tag, "--repo", where, "--yes"]);
+  // The replacement starts with this build's assets. Leave the old draft intact until the
+  // upload list and release notes have been prepared successfully.
   existing = undefined;
 }
 if (existing && existing.isPrerelease !== !!channel) stop(`the draft of ${tag} is ${existing.isPrerelease ? "" : "not "}marked a pre-release, which doesn't fit version ${version}. Delete the draft and run this again.`);
@@ -128,6 +130,10 @@ const body = `${above.trim() ? `${above.trim()}\n\n` : ""}${MARK}\n${notes(versi
 const bodyFile = join(scratch, "notes.md");
 writeFileSync(bodyFile, body);
 
+if (replacing) {
+  console.log(`${dryRun ? "Would delete" : "Deleting"} the draft of ${tag} made from ${replacing.targetCommitish.slice(0, 7)} (${replacing.assets.length} files), to make it again from ${head.slice(0, 7)}.`);
+  if (!dryRun) gh(["release", "delete", tag, "--repo", where, "--yes"]);
+}
 if (dryRun) {
   console.log(`\nA dry run: nothing was sent. The release would say:\n\n${body}`);
 } else {
