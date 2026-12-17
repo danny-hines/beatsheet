@@ -80,6 +80,9 @@ writeFileSync(join(out, "favicon.svg"), icon);
 cpSync(join(here, "src", "share.jpg"), join(out, "share.jpg"));
 writeFileSync(join(out, "site.css"), read("apps", "site", "src", "site.css") + read("apps", "studio", "src", "demo", "demo.css"));
 cpSync(join(here, "src", "site.js"), join(out, "site.js"));
+// Only include the curated web copies linked from the page. Building never needs a local project.
+const films = new Set([...page.matchAll(/(?:href|poster|data-preview)="(showcase\/[a-z0-9-]+\/[a-z0-9-]+\.(?:jpg|mp4))"/g)].map((m) => m[1]));
+for (const file of films) cpSync(join(here, "src", file), join(out, file));
 for (const r of recipes) cpSync(join(repo, "apps", "studio", "src", "assets", "recipes", `${r.id}.mp4`), join(out, "media", "recipes", `${r.id}.mp4`));
 
 const release = releases.stable ?? releases.beta;

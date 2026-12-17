@@ -24,6 +24,7 @@
   <header class="top">
     <a class="brand" href="#top">{{MARK}}<span>beatsheet</span></a>
     <nav aria-label="On this page">
+      <a href="#showcase">Showcase</a>
       <a href="#how">How it works</a>
       <a href="#makes">What it makes</a>
       <a href="#costs">What it costs</a>
@@ -43,6 +44,32 @@
       <div id="sample" class="cut-demo" role="region" tabindex="-1" aria-label="Try a sample edit in two formats">
         <noscript>Enable JavaScript to try a sample edit in two formats.</noscript>
       </div>
+    </section>
+
+    <section id="showcase" class="band" aria-label="Made with beatsheet">
+      <article class="film" id="cold-front" data-matched-cuts>
+        <div class="film-copy">
+          <p class="label">Made with beatsheet</p>
+          <h2>Cold Front</h2>
+          <p class="film-meta">Spec ad <span>·</span> 15 seconds <span>·</span> 7 shots</p>
+          <p class="film-story">What does cold sound like? A pull tab, a single ice cube and a rush of fizz set the beat for this fictional brand of yuzu sparkling water.</p>
+          <details>
+            <summary>How it was made</summary>
+            <p>The editor kept the sound from the first pour under a later take. Four shots were reframed for square, including the opening drop and the final can. Switch formats during playback to see the difference.</p>
+            <p>Cut in beatsheet with GPT Image storyboards, MAGI-2 video via fal and additional sound effects from ElevenLabs.</p>
+          </details>
+        </div>
+        <div class="film-cuts">
+          <a class="film-cut" href="showcase/cold-front/square.mp4" aria-label="Play Cold Front in square format">
+            <video muted loop playsinline preload="none" poster="showcase/cold-front/square.jpg" data-preview="showcase/cold-front/square-preview.mp4" width="1080" height="1080" aria-hidden="true"></video>
+            <span>Square <b>1:1</b></span>
+          </a>
+          <a class="film-cut" href="showcase/cold-front/vertical.mp4" aria-label="Play Cold Front in vertical format">
+            <video muted loop playsinline preload="none" poster="showcase/cold-front/vertical.jpg" data-preview="showcase/cold-front/vertical-preview.mp4" width="1080" height="1920" aria-hidden="true"></video>
+            <span>Vertical <b>9:16</b></span>
+          </a>
+        </div>
+      </article>
     </section>
 
     <section id="how" class="band">
@@ -148,6 +175,16 @@
     <p>beatsheet's own code is under the <a href="{{REPO}}/blob/main/LICENSE">MIT license</a>. It includes Remotion, which is free for individuals, non-profits and organizations of up to three people; larger companies need <a href="https://www.remotion.pro/license">Remotion's company license</a> to use it. The ffmpeg inside the installed app is a GPL build, with its sources published beside each release.</p>
     <p><a href="{{REPO}}">GitHub</a> · <a href="{{REPO}}/releases">Releases</a> · <a href="{{REPO}}/issues/new?template=beta-feedback.yml">Give feedback</a></p>
   </footer>
+
+  <dialog class="screening" aria-labelledby="film-title">
+    <header>
+      <h3 id="film-title"></h3>
+      <button type="button" aria-label="Close film" autofocus>×</button>
+    </header>
+    <!-- The player gets a URL only on request. Load the chosen frame even if paused. -->
+    <video controls playsinline preload="auto"></video>
+    <div role="group" aria-label="Film format"></div>
+  </dialog>
 
   <script type="module">{{DEMO}}</script>
   <script src="site.js" defer></script>
