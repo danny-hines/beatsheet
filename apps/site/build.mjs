@@ -8,12 +8,12 @@
 //   - the icon (apps/desktop/scripts/icon.mjs), as the favicon and the mark in the header;
 //   - the recipes' titles and preview clips (apps/studio/src/recipes.ts and assets/recipes), as the gallery;
 //   - where releases are published ("updates" in apps/desktop/package.json), for the links.
-// The download buttons point at the latest published release's own files. Until one is published they say so, and
-// point at the repository. Build again after publishing a release.
+// Stable installers come first, with public betas clearly labeled. Build again after publishing a release.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { download, siteReleases } from "./releases.mjs";
 import { sampleMedia, sampleTimelines } from "../studio/src/demo/sample.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -50,46 +50,7 @@ const gallery = recipes
   )
   .join("\n      ");
 
-// ---- The latest release
-
-async function latestRelease() {
-  if (process.env.SITE_OFFLINE) return null;
-  try {
-    const res = await fetch(`https://api.github.com/repos/${updates.owner}/${updates.repo}/releases/latest`, {
-      headers: { accept: "application/vnd.github+json", "user-agent": "site-build" },
-      signal: AbortSignal.timeout(8000),
-    });
-    // 404 is the answer while nothing has been published (drafts don't count).
-    if (!res.ok) return null;
-    const release = await res.json();
-    const file = (pattern) => release.assets?.find((a) => pattern.test(a.name))?.browser_download_url;
-    return { version: String(release.tag_name).replace(/^v/, ""), page: release.html_url, mac: file(/\.dmg$/), windows: file(/-setup\.exe$/) };
-  } catch {
-    return null;
-  }
-}
-
-const release = await latestRelease();
-const MAC_NEEDS = "Apple Silicon, macOS 14 or later";
-function download(place) {
-  if (!release?.mac && !release?.windows) {
-    return `<div class="get">
-        <a class="btn primary" href="${repoUrl}">Get it on GitHub</a>
-        <a class="btn" href="${repoUrl}#run-it">Run it from source</a>
-      </div>
-      <p class="get-note">The first installable version is on its way. Until then it runs from the repository on a Mac or a PC.</p>`;
-  }
-  const buttons = [
-    release.mac && `<a class="btn primary" href="${esc(release.mac)}">Download for Mac</a>`,
-    release.windows && `<a class="btn${release.mac ? "" : " primary"}" href="${esc(release.windows)}">Download for Windows</a>`,
-    place === "hero" && `<a class="btn quiet" href="${repoUrl}">GitHub</a>`,
-  ].filter(Boolean);
-  const notes = [`<a href="${esc(release.page)}">Version ${esc(release.version)}</a>`, release.mac && MAC_NEEDS, release.windows ? "Windows 11" : "Windows is in testing"].filter(Boolean);
-  return `<div class="get">
-        ${buttons.join("\n        ")}
-      </div>
-      <p class="get-note">${notes.join(" · ")}</p>`;
-}
+const releases = await siteReleases(updates);
 
 // Resolve the studio sample here. Visitors get the same player, with no runtime dependencies.
 const media = sampleMedia((id) => {
@@ -105,8 +66,8 @@ const page = readFileSync(join(here, "src", "index.html"), "utf8")
   .replaceAll("{{MARK}}", mark)
   .replaceAll("{{REPO}}", repoUrl)
   .replace("{{PREVIEW}}", esc(preview))
-  .replace("{{GET_HERO}}", download("hero"))
-  .replace("{{GET_FOOT}}", download("foot"))
+  .replace("{{GET_HERO}}", download(releases, repoUrl, "hero"))
+  .replace("{{GET_FOOT}}", download(releases, repoUrl, "foot"))
   .replace("{{GALLERY}}", gallery)
   .replace("{{DEMO}}", () => demo);
 const left = /\{\{[A-Z_]+\}\}/.exec(page);
@@ -121,4 +82,5 @@ writeFileSync(join(out, "site.css"), read("apps", "site", "src", "site.css") + r
 cpSync(join(here, "src", "site.js"), join(out, "site.js"));
 for (const r of recipes) cpSync(join(repo, "apps", "studio", "src", "assets", "recipes", `${r.id}.mp4`), join(out, "media", "recipes", `${r.id}.mp4`));
 
-console.log(`Made apps/site/dist: ${recipes.length} recipe previews; ${release ? `download buttons for ${release.version}${release.mac ? " (Mac)" : ""}${release.windows ? " (Windows)" : ""}` : "no published release yet, so the buttons point at the repository"}.`);
+const release = releases.stable ?? releases.beta;
+console.log(`Made apps/site/dist: ${recipes.length} recipe previews; ${release ? `download buttons for ${release.version}${release.mac ? " (Mac)" : ""}${release.windows ? " (Windows)" : ""}` : releases.empty ? "no public releases yet, linking to source" : "linking to GitHub Releases and source"}.`);

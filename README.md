@@ -1,5 +1,7 @@
 # beatsheet
 
+[Try an edit in your browser](https://beatsheet-six.vercel.app/#sample) · [Desktop releases](https://github.com/danny-hines/beatsheet/releases) · [Give feedback](https://github.com/danny-hines/beatsheet/issues/new?template=beta-feedback.yml)
+
 A video editor where an AI agent does the editing and you direct it. Drop in a folder of footage and the agent takes the first turn: it watches and logs every clip, sharpens the brief, and comes back with a few directions to pick from. Pick one and it builds a playable cut. From then on you take turns. You watch, leave notes on anything, and send them; it makes the changes and hands the cut back.
 
 The agent is one you already have, on your own sign-in: **Muse Code**, **Codex** (your ChatGPT plan), **Claude Code** (your Claude plan) or **Antigravity** (your Google account: free, Google AI Pro or Ultra). beatsheet runs it inside the app and gives it the tools to edit, look at frames and render.
@@ -43,7 +45,7 @@ npm run release
 
 `npm run release` puts the build in a draft release tagged `v<version>`: the DMG (what people download), the zip, its blockmap and `latest-mac.yml` (what installed apps update from), and the ffmpeg sources from `apps/desktop/vendor/sources/`. The same two commands on the PC, at the same commit, add the Windows installer to that draft. It refuses a build that isn't the one it's describing: another version or commit, uncommitted changes, or a Mac app that isn't signed and notarized. `npm run release -- --dry-run` says what it would do and sends nothing. If the code has moved on since the draft was made, `npm run release -- --replace` deletes the draft and makes it again from this computer's build, and the other computer then builds that commit and adds its own. A draft is seen by nobody; publishing it, on GitHub or with the command the script prints, is what lets installed apps find it, and they take the newest.
 
-There are two channels. A version like `0.3.0` is a released one, which every installed app takes. A version like `0.3.0-beta.1` is a beta: its release is marked a pre-release, so it isn't what GitHub or the site offers to download, and only apps with **Get Beta Versions** ticked (beside Check for Updates…) take it. Someone who installs a beta keeps getting betas until they untick it; unticking waits for the next released version.
+There are two channels. A version like `0.3.0` is a stable release, which every installed app takes. A version like `0.3.0-beta.1` is marked as a pre-release on GitHub. Rebuild the site after publishing. It offers stable installers first and links separately to a newer public beta. Before the first stable release, the download buttons explicitly say **Download beta**. Installed apps receive beta updates only with **Get Beta Versions** ticked beside Check for Updates… Installing a beta turns this on by default. Untick it to wait for the next stable release.
 
 ## How it works
 

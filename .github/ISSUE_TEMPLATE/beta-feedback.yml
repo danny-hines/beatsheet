@@ -1,0 +1,33 @@
+name: Beta feedback
+description: Tell us where you got stuck or what would make your next edit easier.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Leave out private footage, review links, keys, tokens and personal file paths.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where were you?
+      options:
+        - Trying the sample
+        - Installing or opening the app
+        - Connecting an agent
+        - Importing footage or getting a first cut
+        - Revising a cut
+        - Exporting or sharing a review
+        - Somewhere else
+    validations:
+      required: true
+  - type: textarea
+    id: experience
+    attributes:
+      label: What were you trying to do, and what happened?
+      description: A few steps and what you expected are helpful. Include the exact error if you can share it safely.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Which version, platform and agent did you use?
+      placeholder: e.g. web sample in Safari on iPhone, or 0.2.0-beta.1 on macOS with Codex
