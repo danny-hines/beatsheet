@@ -1,0 +1,9 @@
+.cut-templates .template-picker, .cut-templates .template-slot { display: flex; align-items: center; gap: 12px; }
+.cut-templates .template-picker { padding: 3px 0; }
+.cut-templates .template-picker :is(input, select) { flex: 1; min-width: 0; }
+.cut-templates .template-slot { padding: 9px 4px; cursor: pointer; border-top: 1px solid var(--line); }
+.cut-templates .template-slot:has(:checked) { background: var(--accent-bg); }
+.cut-templates .template-slot img { width: 60px; height: 38px; border-radius: var(--r-1); object-fit: cover; }
+.cut-templates .template-slot span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cut-templates .template-slot strong, .cut-templates .template-slot span span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.cut-templates .template-slot :is(select, textarea) { width: 45%; min-width: 0; }

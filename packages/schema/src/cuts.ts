@@ -49,7 +49,7 @@ export const cutOf = (file: ProjectFile, cutId?: string): Cut => file.cuts.find(
 /** One cut seen with the shared material. An unknown id falls back to the first cut. */
 export function cutView(file: ProjectFile, cutId?: string): Project {
   const { id, name, origin, ...body } = cutOf(file, cutId);
-  const { schema: _schema, cuts: _cuts, turn: _turn, ...shared } = file;
+  const { schema: _schema, cuts: _cuts, templates: _templates, turn: _turn, ...shared } = file;
   return { ...shared, cut: defined({ id, name, origin }) as Project["cut"], ...body };
 }
 
@@ -70,15 +70,16 @@ export function withCut(file: ProjectFile, view: Project): ProjectFile {
     assets,
     cast,
     cuts: i < 0 ? [...file.cuts, next] : file.cuts.map((c, j) => (j === i ? next : c)),
+    templates: file.templates,
     turn: file.turn,
   }) as ProjectFile;
 }
 
-/** A cut id from its name that no other cut in the file uses: "Bouncy take" → "bouncy-take". */
-export function cutIdFor(file: ProjectFile, name: string): string {
+/** An id from the name that no other cut (or template) in the file uses: "Bouncy take" → "bouncy-take". */
+export function cutIdFor(file: ProjectFile, name: string, collection: "cuts" | "templates" = "cuts"): string {
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "cut";
   let id = base;
-  for (let n = 2; file.cuts.some((c) => c.id === id); n++) id = `${base}-${n}`;
+  for (let n = 2; file[collection]?.some((c) => c.id === id); n++) id = `${base}-${n}`;
   return id;
 }
 

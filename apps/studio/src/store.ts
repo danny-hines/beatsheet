@@ -10,6 +10,7 @@ import {
   freshCut,
   parseFile,
   resolveTimeline,
+  useTemplate as applyTemplate,
   withCut,
   type CutSpec,
   type Format,
@@ -385,6 +386,18 @@ function historyAfterReviews(next: ProjectFile) {
   return { past: past.map(append), future: future.map(append) };
 }
 
+/** Open any new cut as a single undoable edit. A selection or in/out range belongs to the previous cut. */
+function openCreatedCut(doc: ProjectFile, projectId: string, { file, cut }: ReturnType<typeof branchCut>) {
+  player?.pause();
+  setState({
+    ...showDoc(file, { cutId: cut.id, selection: undefined, also: [], marks: {}, playhead: 0, playing: false, zoom: 0, back: undefined }),
+    past: [...state.past.slice(-99), doc], future: [], save: "dirty",
+  });
+  showCut(projectId, cut.id);
+  scheduleSave();
+  return cut.id;
+}
+
 // ---- Actions.
 /** Engine jobs the studio started that change the project; see actions.quietly. */
 let quiet = 0;
@@ -700,10 +713,7 @@ export const actions = {
     const { doc, cutId, projectId } = state;
     if (!doc || !cutId || !projectId) return;
     const r = branchCut(doc, opts.from ?? cutId, { name, spec: opts.spec, origin: { by: "you", note: opts.note } });
-    setState({ ...showDoc(r.file, { cutId: r.cut.id, selection: undefined, playhead: 0, playing: false, zoom: 0 }), past: [...state.past.slice(-99), doc], future: [], save: "dirty" });
-    showCut(projectId, r.cut.id);
-    scheduleSave();
-    return r.cut.id;
+    return openCreatedCut(doc, projectId, r);
   },
   /**
    * A new cut from scratch beside the one on screen, which then shows: no shots and no music, a blank slate for the
@@ -713,10 +723,12 @@ export const actions = {
     const { doc, cutId, projectId } = state;
     if (!doc || !cutId || !projectId) return;
     const r = freshCut(doc, cutId, { name, formats: opts.formats, spec: opts.spec, origin: { by: "you", note: opts.note } });
-    setState({ ...showDoc(r.file, { cutId: r.cut.id, selection: undefined, playhead: 0, playing: false, zoom: 0 }), past: [...state.past.slice(-99), doc], future: [], save: "dirty" });
-    showCut(projectId, r.cut.id);
-    scheduleSave();
-    return r.cut.id;
+    return openCreatedCut(doc, projectId, r);
+  },
+  cutFromTemplate(templateId: string, name: string, replacements: Record<string, string>) {
+    const { doc, projectId } = state;
+    if (!doc || !projectId) return;
+    return openCreatedCut(doc, projectId, applyTemplate(doc, templateId, name, replacements));
   },
   /** Renames any cut, not just the one on screen. */
   renameCut(cutId: string, name: string) {

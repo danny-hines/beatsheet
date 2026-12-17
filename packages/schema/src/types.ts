@@ -979,6 +979,10 @@ const cutBody = {
 export const Cut = z.object({ id: z.string(), name: z.string(), origin: Origin.optional(), ...cutBody });
 export type Cut = z.infer<typeof Cut>;
 
+/** A cut snapshot without review notes. Slots are the shot ids whose media or text can be replaced. */
+export const CutTemplate = z.object({ id: z.string(), name: z.string(), source: Cut, slots: z.array(z.string()).min(1) });
+export type CutTemplate = z.infer<typeof CutTemplate>;
+
 const Stretch = z.object({ asset: z.string(), from: z.number(), to: z.number() });
 
 /**
@@ -1487,7 +1491,7 @@ const shared = {
 };
 
 /** The file on disk. */
-export const ProjectFile = z.object({ schema: z.literal(SCHEMA_VERSION), ...shared, cuts: z.array(Cut).min(1), turn: Turn.optional() });
+export const ProjectFile = z.object({ schema: z.literal(SCHEMA_VERSION), ...shared, cuts: z.array(Cut).min(1), templates: z.array(CutTemplate).optional(), turn: Turn.optional() });
 export type ProjectFile = z.infer<typeof ProjectFile>;
 export type ProjectFileInput = z.input<typeof ProjectFile>;
 

@@ -5,6 +5,7 @@ import { AGENT_NAMES, keys } from "../lib";
 import { actions, agentFor, useStore } from "../store";
 import { answer } from "./Turn";
 import { Icon } from "./Icon";
+import { CutTemplates } from "./CutTemplates";
 
 /** The cut on screen and the project's other cuts: switch between them, rename or delete one, or make a new one. */
 export function CutMenu() {
@@ -12,6 +13,7 @@ export function CutMenu() {
   const cutId = useStore((s) => s.cutId);
   const [open, setOpen] = useState(false);
   const [making, setMaking] = useState(false);
+  const [templates, setTemplates] = useState<"save" | "use">();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onNew = () => setMaking(true);
@@ -62,8 +64,15 @@ export function CutMenu() {
           >
             + New cut…<span className="dim small">{keys("⇧⌘N")}</span>
           </button>
+          <button className="cut-new" onClick={() => { setOpen(false); setTemplates("save"); }}>Save as template…</button>
+          {!!doc.templates?.length && (
+            <button className="cut-new" onClick={() => { setOpen(false); setTemplates("use"); }}>
+              Use template…<span className="dim small">{doc.templates.length} saved</span>
+            </button>
+          )}
         </div>
       )}
+      {templates && <CutTemplates key={current.id} mode={templates} close={() => setTemplates(undefined)} />}
       {making && <NewCutDialog from={current.id} onClose={() => setMaking(false)} />}
     </div>
   );
