@@ -20,6 +20,7 @@ import {
   buildBatch,
   CATALOG,
   castOf,
+  CleanStrength,
   commercialWords,
   compTakes,
   cutOf,
@@ -2163,12 +2164,12 @@ server.registerTool(
   "clean_sound",
   {
     description:
-      "Clean the voices in a clip's sound (tape hiss, wind, hum): clips of it play the cleaned sound from then on, and the file itself stays as it was. Auto picks what suits this computer: DeepFilterNet here (free, on the processor, many times faster than the clip plays) once it's installed in Settings → Restoring, else ElevenLabs' Voice Isolator with the person's key (12¢ a minute). Both take out everything that isn't a voice, the film's music too, so transcribe the clip first: then only the stretches where people talk are cleaned, and music and sounds between the lines stay. light (the default) keeps a little of the room; full takes out everything but the voices (the Voice Isolator is always full). Cleaning again with the same cleaner only mixes again (quick); off: true goes back to the clip's own sound.",
+      "Clean or restore dialogue in a clip while preserving the original file. Auto picks local DeepFilterNet (free) or ElevenLabs Voice Isolator (12¢ a minute) for hiss, wind and hum. For distant, muffled or distorted dialogue, explicitly select NVIDIA RE-USE (free, installed locally in Settings → Restoring). Check overlapping dialogue because RE-USE can suppress a second speaker. Transcribe first to preserve sounds between lines, or use keepMusic to separate and remix the backing track with Demucs. Light (default) mixes in some original sound. Full uses the processed voice alone (always full for Voice Isolator). Cleaning again with the same cleaner reuses its output. Set off to true to play the original sound again.",
     inputSchema: {
       project: projectArg,
       asset: z.string(),
-      with: z.enum(["deepfilter", "isolator"]).optional().describe("A cleaner; default Auto"),
-      strength: z.enum(["light", "full"]).optional(),
+      with: z.enum(["deepfilter", "reuse", "isolator"]).optional().describe("Choose reuse for local NVIDIA RE-USE speech restoration. Auto only considers deepfilter and isolator."),
+      strength: CleanStrength.optional().describe("Use light (75% processed) or full (100%). With reuse, a number from 0 to 1 sets the processed fraction, e.g. 0.6 for 60%."),
       everywhere: z.boolean().optional().describe("Clean all of it, not just where people talk (it has no music, or it's all talk)"),
       keepMusic: z.boolean().optional().describe("Separate vocals from music & ambience with Demucs (htdemucs) first, clean ONLY the vocals, and remix the original music untouched"),
       again: z.boolean().optional().describe("Clean the voices again rather than reuse the ones cleaned before"),
@@ -2182,8 +2183,13 @@ server.registerTool(
       return text(`${asset} plays its own sound again (the cleaned voices are kept, so cleaning it again is quick).`);
     }
     const r = await cleanSound(id, asset, { with: by, strength, everywhere, keepMusic, again, spendable: turnBudget() - spentThisTurn(id) });
+    const restored = r.choice.id === "reuse";
+    const mix = r.asset.cleaned!.strength;
+    const amount = typeof mix === "number" ? `${Math.round(mix * 100)}% strength` : mix;
+    const scope = r.keepMusic ? "Kept the original backing track with Demucs." : r.spans ? `Processed ${r.spans} speech segment${r.spans === 1 ? "" : "s"} and kept the rest unchanged.` : "Processed the whole recording.";
+    const playback = r.asset.pitch ? "The cut still uses the pitch shift until it is removed." : "Its clips play the processed sound now.";
     return text(
-      `${asset}'s voices are cleaned (${r.asset.cleaned!.strength}) by ${r.choice.label}${r.choice.where ? ` ${r.choice.where}` : ""}${r.keepMusic ? " (vocals separated via Demucs, music & ambience kept untouched)" : ""}${r.reused ? " (the voices cleaned before, mixed again)" : ""}${r.costUsd ? `, about $${r.costUsd.toFixed(2)}` : ""}: ${r.keepMusic ? "music preserved cleanly under speech" : r.spans ? `only where people talk (${r.spans} stretch${r.spans === 1 ? "" : "es"}), the rest as it was` : "all of it (transcribe it first to clean only where people talk)"}. Its clips play the cleaned sound now.`,
+      `${restored ? "Restored" : "Cleaned"} dialogue in ${asset} (${amount}) with ${r.choice.label}${r.choice.where ? ` ${r.choice.where}` : ""}${r.reused ? " (cached voices)" : ""}${r.costUsd ? `, about $${r.costUsd.toFixed(2)}` : ""}. ${scope} ${playback}${restored ? " Compare overlapping dialogue with the original, as RE-USE can suppress a second voice." : ""}`,
     );
   },
 );

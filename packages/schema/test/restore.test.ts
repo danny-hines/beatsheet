@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkReferences, chooseFixer, cleanCurve, megapixels, parseFile, restoredSize, restoreWords, SCHEMA_VERSION, speechSpans, STAGE_IDS, versionAt, type FixerState, type ProjectFile } from "../src/index.ts";
+import { Asset, checkReferences, chooseFixer, cleanCurve, megapixels, parseFile, restoredSize, restoreWords, SCHEMA_VERSION, speechSpans, STAGE_IDS, versionAt, type FixerState, type ProjectFile } from "../src/index.ts";
 
 const ready = (speed?: number, where?: string): FixerState => ({ state: "ready", ...(speed !== undefined ? { speed } : {}), ...(where ? { where } : {}) });
 
@@ -16,9 +16,22 @@ describe("choosing a fixer", () => {
 
   it("sends the sound out when this computer is slow at it, and keeps it here when there's no key", () => {
     expect(chooseFixer("clean", { deepfilter: ready(0.6), isolator: ready() }, { seconds: 60 }).auto?.id).toBe("isolator");
-    const noKey = chooseFixer("clean", { deepfilter: ready(0.6), isolator: { state: "key", detail: "Needs an ElevenLabs key" } }, { seconds: 60 });
+    const noKey = chooseFixer("clean", { deepfilter: ready(0.6), reuse: { state: "install", detail: "Install RE-USE" }, isolator: { state: "key", detail: "Needs an ElevenLabs key" } }, { seconds: 60 });
     expect(noKey.auto?.id).toBe("deepfilter");
-    expect(noKey.setup).toEqual([{ id: "isolator", label: "Voice Isolator", ok: false, kind: "key", why: "Needs an ElevenLabs key" }]);
+    expect(noKey.setup).toEqual([
+      { id: "reuse", label: "NVIDIA RE-USE", ok: false, kind: "install", why: "Install RE-USE" },
+      { id: "isolator", label: "Voice Isolator", ok: false, kind: "key", why: "Needs an ElevenLabs key" },
+    ]);
+  });
+
+  it("offers local RE-USE with a duration estimate but never restores speech automatically", () => {
+    const reuse = ready(0.1, "on the processor");
+    const only = chooseFixer("clean", { reuse }, { seconds: 60 });
+    expect(only.auto).toBeUndefined();
+    expect(only.ready).toEqual([{ id: "reuse", label: "NVIDIA RE-USE", ok: true, where: "on the processor", seconds: 6 }]);
+    const choices = chooseFixer("clean", { reuse, deepfilter: ready(0.6), isolator: ready() }, { seconds: 60 }, ["reuse"]);
+    expect(choices.auto?.id).toBe("isolator");
+    expect(choices.ready.map((c) => c.id)).toEqual(["isolator", "deepfilter", "reuse"]);
   });
 
   it("upscales on a quick graphics card, and prices fal by the picture it makes", () => {
@@ -38,6 +51,16 @@ describe("choosing a fixer", () => {
 });
 
 describe("cleaning only where people talk", () => {
+  it("keeps named strengths for old files and limits numeric strength to RE-USE", () => {
+    const valid = (by: string, strength: unknown) => Asset.safeParse({ id: "voice", kind: "audio", path: "voice.wav", cleaned: { by, strength, at: "2026-12-17" } }).success;
+    for (const strength of ["light", "full", 0, 0.6, 1]) expect(valid("reuse", strength)).toBe(true);
+    for (const strength of [-0.1, 1.1, NaN, Infinity, "0.6", null]) expect(valid("reuse", strength)).toBe(false);
+    for (const by of ["deepfilter", "isolator"]) {
+      expect(valid(by, "full")).toBe(true);
+      expect(valid(by, 0.6)).toBe(false);
+    }
+  });
+
   it("runs words that are close together into one stretch, with a breath either side", () => {
     const words = [
       { s: 1, e: 1.4 },

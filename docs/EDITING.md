@@ -23,6 +23,16 @@ beatsheet's cuts are timed by anchors (a word, a beat, a bar, a moment in a clip
 
 The operations are in `packages/schema/src/edit.ts`, tested in `packages/schema/test/edit.test.ts`.
 
+## Restoring dialogue
+
+For thin, distant or muffled voices, install **NVIDIA RE-USE** in **Settings → Restoring**. The download is about 84–97 MB. Beatsheet tests a short, noisy speech recording on Apple silicon with Metal or on Windows with Vulkan. It can use the CPU if the graphics check fails. Intel Macs use the CPU. CPU processing can take considerably longer than the recording.
+
+1. Select the source clip in **Inspect → Sound**. Choose **NVIDIA RE-USE** and start with **Light** (75% restored voice, 25% original sound). **Full** uses only the restored voice. The slider lets you choose any blend.
+2. If you transcribe first, Beatsheet keeps the original sound between lines. To keep background music under the dialogue too, install Demucs and select **Keep music & ambience**.
+3. Click **Restore speech**. Compare **As recorded** with **Cleaned** on a section where people interrupt each other. RE-USE can suppress a second speaker, so Auto never selects it. **Clean it differently…** lets you adjust the blend and apply it again using the cached voice. **Use its own sound** returns to the recording.
+
+The change applies to the source asset across cuts. The original file stays intact. Beatsheet runs [NVIDIA NemotronLabs RE-USE](https://huggingface.co/nvidia/NVIDIA-NemotronLabs-RE-USE) locally using [audio.cpp](https://github.com/0xShug0/audio.cpp) and its [full-precision model](https://huggingface.co/audio-cpp/RE-USE-GGUF). An agent can request the same result with `clean_sound` using `with: "reuse"` and `strength: 0.75`.
+
 ## Talking footage, several cameras, finishing, exports
 
 - **Script** (`script.ts`): a word said across a cut belongs to the shot that plays its middle. Deleting words takes out from halfway through the pause before them to halfway through the pause after. New transcripts are fitted to the sound (`fitWordsToSound`): whisper.cpp stretches a word over the pause after it and starts the next one late.

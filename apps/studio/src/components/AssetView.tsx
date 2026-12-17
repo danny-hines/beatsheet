@@ -47,7 +47,19 @@ export function AssetView({ a }: { a: Asset }) {
   const [large, setLarge] = useState(false);
   // Heard as recorded, or through its cleaned sound.
   const [hear, setHear] = useState<"own" | "clean">("clean");
-  useCleanSound(video, a.cleaned ? `/media/${projectId}/asset/${a.id}/sound` : undefined, hear === "clean");
+  const cleanedSound = a.cleaned ? `/media/${projectId}/asset/${a.id}/sound?preview=clean&v=${encodeURIComponent(a.cleaned.at)}` : undefined;
+  useCleanSound(video, cleanedSound, hear === "clean");
+  // Audio files have their own player. Keep its position and playback state when comparing takes.
+  const audio = useRef<HTMLAudioElement>(null);
+  const audioSrc = (hear === "clean" && cleanedSound) || `/media/${projectId}/asset/${a.id}/original`;
+  useEffect(() => {
+    const player = audio.current;
+    if (!player) return;
+    const { currentTime, paused } = player;
+    player.src = audioSrc;
+    player.currentTime = currentTime;
+    if (!paused) void player.play().catch(() => undefined);
+  }, [audioSrc]);
   const aspect = a.width && a.height ? a.width / a.height : 16 / 9;
   const rel = (e: React.PointerEvent) => {
     const r = media.current!.getBoundingClientRect();
@@ -247,7 +259,7 @@ export function AssetView({ a }: { a: Asset }) {
         </div>
       )}
       {(a.kind === "audio" || a.kind === "voice" || a.kind === "music") && (
-        <audio key={a.id} className="asset-audio" controls preload="metadata" src={`/media/${projectId}/asset/${a.id}/original`} />
+        <audio key={a.id} ref={audio} className="asset-audio" controls preload="metadata" />
       )}
       {guide && mode !== "make" && (
         <div className="asset-guide-banner small">
@@ -348,7 +360,7 @@ export function AssetView({ a }: { a: Asset }) {
       )}
 
       {a.kind !== "image" && !a.cutout && !a.version && <Said a={a} seek={seek} />}
-      {a.kind !== "image" && !a.cutout && !a.version && <CleanSound a={a} hear={hear} setHear={setHear} />}
+      {a.kind !== "image" && !a.cutout && !a.version && <CleanSound key={`clean-${a.id}`} a={a} hear={hear} setHear={setHear} />}
       {a.kind !== "image" && !a.cutout && !a.version && <StemsAndPitch a={a} />}
       {isVideo && !a.cutout && !a.version && <RestoreClip a={a} t={t} />}
       {isVideo && !a.cutout && !a.version && <RelightClip a={a} t={t} />}

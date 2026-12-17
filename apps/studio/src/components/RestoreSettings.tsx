@@ -1,6 +1,6 @@
 /**
  * Settings → Restoring, a job at a time (cleaning voices, upscaling, smoother motion): the program that does it on
- * this computer (DeepFilterNet, Real-ESRGAN, RIFE), installed, checked and timed here, then the services that do it
+ * this computer (DeepFilterNet, NVIDIA RE-USE, Real-ESRGAN, RIFE), installed, checked and timed here, then the services that do it
  * with a key. The one here comes first when this machine is quick at it.
  */
 import type { DemucsStatus, RubberbandStatus, ToolId, ToolStatus, VisionPrepStatus } from "@beatsheet/engine";
@@ -22,6 +22,7 @@ const mb = (bytes?: number) => (bytes === undefined ? "" : bytes >= 1e9 ? `${(by
 
 const ABOUT_TOOL: Record<ToolId, string> = {
   deepfilter: "Cleans hiss, wind and hum out of voices, on the processor of any computer.",
+  reuse: "Restores thin, muffled or distant speech. Runs locally, even without a graphics card. Choose RE-USE in Inspect → Sound when one person speaks at a time. It can suppress overlapping voices.",
   realesrgan: "Upscales old video a frame at a time, sharper than enlarging it, on the graphics card (any make).",
   rife: "Makes the frames in between, for smoother motion, on the graphics card. Downloads about 430 MB and keeps about 20.",
 };
@@ -56,10 +57,10 @@ export function useRestoreSummary(): string {
   return ready.length ? ready.map((t) => t.label).join(", ") : "Nothing installed";
 }
 
-const JOBS: { does: FixerJob; title: string; tool: ToolId }[] = [
-  { does: "clean", title: "Cleaning voices", tool: "deepfilter" },
-  { does: "upscale", title: "Upscaling", tool: "realesrgan" },
-  { does: "frames", title: "Smoother motion", tool: "rife" },
+const JOBS: { does: FixerJob; title: string; tools: ToolId[] }[] = [
+  { does: "clean", title: "Cleaning voices", tools: ["deepfilter", "reuse"] },
+  { does: "upscale", title: "Upscaling", tools: ["realesrgan"] },
+  { does: "frames", title: "Smoother motion", tools: ["rife"] },
 ];
 
 export function RestoreSection() {
@@ -70,7 +71,9 @@ export function RestoreSection() {
       {JOBS.map((job) => (
         <section key={job.does}>
           <h4>{job.title}</h4>
-          <ToolCard s={info.tools[job.tool]} onChange={() => void refresh()} />
+          {job.tools.map((id) => (
+            <ToolCard key={id} s={info.tools[id]} onChange={() => void refresh()} />
+          ))}
           <Services does={job.does} info={info} />
         </section>
       ))}
@@ -143,12 +146,12 @@ function ToolCard({ s, onChange }: { s: ToolStatus; onChange: () => void }) {
           ))}
       </div>
       <div className="dim small">{ABOUT_TOOL[s.id]}</div>
-      {s.state === "unsupported" && <div className="dim small">{s.detail}. A service with your key can do it instead.</div>}
-      {s.state === "missing" && <div className="dim small">After installing, it times itself on a few seconds of test footage, so Auto knows how quick {OS.here} is at it.</div>}
+      {s.state === "unsupported" && <div className="dim small">{s.detail}{s.id !== "reuse" && ". A service with your key can do it instead."}</div>}
+      {s.state === "missing" && <div className="dim small">After installing, it times itself on a short sample to estimate how long your clips will take.</div>}
       {ready && (
         <div className="small">
           <span className="good"><Icon name="check" size={12} /></span> {s.detail} <span className="dim">· {mb(s.ready?.bytes)} on disk</span>
-          {s.ready?.cpu && <span className="dim"> · no graphics card it could use, so it's slow here</span>}
+          {s.ready?.cpu && s.id !== "reuse" && <span className="dim"> · no graphics card it could use, so it's slow here</span>}
         </div>
       )}
       {installing && (

@@ -19,6 +19,8 @@ export type Fixer = {
   runs: "here" | "service";
   /** What it needs: an install ("deepfilter") or a service's key ("elevenlabs"). */
   needs: string;
+  /** Show this choice when ready, but only run it when explicitly selected. */
+  manual?: boolean;
   /** US dollars a minute of sound, for a sound cleaner. */
   perMinute?: number;
   /** US dollars a megapixel of picture made (width × height × frames), for an upscaler. */
@@ -34,6 +36,16 @@ export const FIXERS: Fixer[] = [
     does: "clean",
     runs: "here",
     needs: "deepfilter",
+  },
+  {
+    id: "reuse",
+    label: "NVIDIA RE-USE",
+    by: "run on this computer",
+    note: "Restores distant or muffled dialogue, reduces room echo and repairs distortion. It can suppress other voices when people talk over each other.",
+    does: "clean",
+    runs: "here",
+    needs: "reuse",
+    manual: true,
   },
   {
     id: "isolator",
@@ -155,8 +167,10 @@ export function chooseFixer(
     const slow = f.runs === "here" && c.seconds !== undefined && c.seconds > ask.seconds * (does === "clean" ? SLOW_SOUND : SLOW_PICTURE);
     return ranking.length + (f.runs === "here" ? (slow ? 2000 : 0) : 1000 + (c.usd ?? 0));
   };
-  const ready = all.filter((c) => c.ok).sort((a, b) => rankOf(a) - rankOf(b));
-  return { auto: ready[0], ready, setup: all.filter((c) => !c.ok) };
+  // RE-USE can suppress a second speaker. Even when it's the only cleaner, it needs an explicit choice.
+  const manual = new Set(catalog.filter((f) => f.manual).map((f) => f.id));
+  const ranked = all.filter((c) => c.ok && !manual.has(c.id)).sort((a, b) => rankOf(a) - rankOf(b));
+  return { auto: ranked[0], ready: [...ranked, ...all.filter((c) => c.ok && manual.has(c.id))], setup: all.filter((c) => !c.ok) };
 }
 
 /** Light cleaning keeps this much of what was taken out (about 12 dB down), so a room still sounds like a room. */

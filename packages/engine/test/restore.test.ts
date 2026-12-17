@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -20,14 +20,20 @@ vi.mock("../src/settings.ts", async (importOriginal) => {
     readSettings: () => ({ services: { elevenlabs: { addedAt: "2026-10-30" }, fal: { addedAt: "2026-10-30" } }, checks: {}, ...(settings.limit ? { make: { limit: settings.limit } } : {}) }),
   };
 });
+const reuse = vi.hoisted(() => ({ ready: false, run: vi.fn<typeof import("../src/reuse.ts").runReuse>() }));
+vi.mock("../src/reuse.ts", async (importOriginal) => ({ ...(await importOriginal<typeof import("../src/reuse.ts")>()), runReuse: reuse.run }));
 // DeepFilterNet "installed": it gives back the sound at a quarter of its loudness, as though it were all hiss.
 vi.mock("../src/fixtools.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/fixtools.ts")>();
   const ready = { binary: "deep-filter", where: "the processor", speed: 0.07, at: "", bytes: 0 };
+  const toolReady = (id: string) => (id === "deepfilter" ? ready : id === "reuse" && reuse.ready ? { ...ready, binary: "reuse", backend: "cpu" } : undefined);
   return {
     ...real,
-    toolReady: (id: string) => (id === "deepfilter" ? ready : undefined),
-    toolStatus: (id: string) => (id === "deepfilter" ? { id, label: "DeepFilterNet", state: "ready", detail: "", ready } : { id, label: id, state: "missing", detail: "About 45 MB to download" }),
+    toolReady,
+    toolStatus: (id: string) => {
+      const found = toolReady(id);
+      return found ? { id, label: id, state: "ready", detail: "", ready: found } : { id, label: id, state: "missing", detail: "About 45 MB to download" };
+    },
     runDeepFilter: async (_r: unknown, wav: string, outDir: string) => {
       mkdirSync(outDir, { recursive: true });
       const out = join(outDir, "clean.wav");
@@ -135,6 +141,12 @@ describe("restoring a stretch of a clip", () => {
 });
 
 describe("cleaning the voices", () => {
+  const loud = (file: string, from: number) => Number(/mean_volume:\s*(-?[\d.]+)/.exec(spawnSync("ffmpeg", ["-hide_banner", "-ss", String(from), "-t", "0.5", "-i", file, "-af", "volumedetect", "-f", "null", "-"]).stderr.toString())?.[1]);
+  const transcript = () => {
+    mkdirSync(join(dir, "transcripts"), { recursive: true });
+    writeFileSync(join(dir, "transcripts", "tape.json"), JSON.stringify({ by: "whisper", at: "2026-10-30", words: [{ w: "Hello", s: 1, e: 1.5 }] }));
+  };
+
   it("mixes the cleaned voices in where they're asked for, keeping a little of the room when it's light", () => {
     const tmp = mkdtempSync(join(tmpdir(), "beatsheet-mix-"));
     const samples = (v: number) => {
@@ -153,8 +165,7 @@ describe("cleaning the voices", () => {
   });
 
   it("cleans only where people talk once it's transcribed, and goes back to its own sound", async () => {
-    mkdirSync(join(dir, "transcripts"), { recursive: true });
-    writeFileSync(join(dir, "transcripts", "tape.json"), JSON.stringify({ by: "whisper", at: "2026-10-30", words: [{ w: "Hello", s: 1, e: 1.5 }] }));
+    transcript();
     const r = await clean.cleanSound("tape", "tape", { strength: "full" });
     expect(r).toMatchObject({ choice: { id: "deepfilter" }, spans: 1, reused: false });
     const { project } = store.loadProject("tape");
@@ -163,14 +174,67 @@ describe("cleaning the voices", () => {
     const file = clean.soundFile(project, dir, a);
     expect(file).toMatch(/tape\.clean-[a-z0-9]+\.m4a$/);
     // Quieter where it was cleaned (a quarter, as the stand-in cleaner gives it), as it was elsewhere.
-    const loud = (from: number) => Number(/mean_volume:\s*(-?[\d.]+)/.exec(spawnSync("ffmpeg", ["-hide_banner", "-ss", String(from), "-t", "0.5", "-i", file, "-af", "volumedetect", "-f", "null", "-"]).stderr.toString())?.[1]);
-    expect(loud(1) - loud(4)).toBeLessThan(-10);
+    expect(loud(file, 1) - loud(file, 4)).toBeLessThan(-10);
     // Again, lighter: the cleaned voices are mixed again rather than cleaned again.
     expect((await clean.cleanSound("tape", "tape", { strength: "light" })).reused).toBe(true);
     clean.uncleanSound("tape", "tape");
     const back = store.loadProject("tape").project.assets.find((x) => x.id === "tape")!;
     expect(back.cleaned).toBeUndefined();
     expect(existsSync(file)).toBe(false);
+  });
+
+  it("rejects invalid strengths before choosing a cleaner or incurring expense", async () => {
+    for (const strength of [-0.1, 1.1, NaN, Infinity]) {
+      await expect(clean.cleanSound("tape", "tape", { with: "reuse", strength })).rejects.toThrow("from 0 to 1");
+    }
+    for (const by of [undefined, "deepfilter", "isolator"]) {
+      await expect(clean.cleanSound("tape", "tape", { with: by, strength: 0.4, spendable: 0 })).rejects.toThrow("Numeric strength requires NVIDIA RE-USE");
+    }
+  });
+
+  it("restores speech locally on request, protects the cache on failure and separates full mixes from vocal stems", async () => {
+    transcript();
+    await expect(clean.cleanSound("tape", "tape", { with: "reuse" })).rejects.toThrow(/NVIDIA RE-USE.*Settings/);
+    reuse.ready = true;
+    reuse.run.mockImplementation(async (ready, wav, out, progress) => {
+      expect(ready).toMatchObject({ binary: "reuse", backend: "cpu" });
+      progress?.(0.5);
+      execFileSync("ffmpeg", ["-v", "error", "-y", "-i", wav, "-af", "volume=0.1", out]);
+      return { backend: "cpu" as const, speed: 0.5 };
+    });
+    const progress: number[] = [];
+    const result = await clean.cleanSound("tape", "tape", { with: "reuse", onProgress: (f) => progress.push(f) });
+    expect(result).toMatchObject({ choice: { id: "reuse" }, spans: 1, reused: false, asset: { cleaned: { by: "reuse", strength: "light", only: "speech" } } });
+    expect(result.costUsd).toBeUndefined();
+    expect(progress).toEqual([0.1, 0.475, 0.88, 1]);
+    const media = join(dir, "media"), cached = join(media, "tape.voices-reuse.wav");
+    const saved = readFileSync(cached);
+    reuse.run.mockImplementationOnce(async (_ready, _wav, out) => {
+      writeFileSync(out, "incomplete");
+      throw new Error("Restoration failed");
+    });
+    await expect(clean.cleanSound("tape", "tape", { with: "reuse", again: true })).rejects.toThrow("Restoration failed");
+    expect(readFileSync(cached).equals(saved)).toBe(true);
+    expect(readdirSync(media).some((name) => name.startsWith(".reuse-"))).toBe(false);
+    expect(store.loadProject("tape").project.assets[0]!.cleaned).toEqual(result.asset.cleaned);
+    const full = await clean.cleanSound("tape", "tape", { with: "reuse", everywhere: true, strength: "full" });
+    expect(full.reused).toBe(true);
+    expect(full.asset.cleaned?.strength).toBe("full");
+    expect(full.spans).toBeUndefined();
+    // A 40% blend of the mock's 0.1 gain with the original should be 0.64 in the speech region.
+    const blend = await clean.cleanSound("tape", "tape", { with: "reuse", strength: 0.4 });
+    expect(blend.reused).toBe(true);
+    const { project } = store.loadProject("tape");
+    expect(project.assets[0]!.cleaned?.strength).toBe(0.4);
+    const file = clean.soundFile(project, dir, blend.asset);
+    expect(loud(file, 1) - loud(file, 4)).toBeCloseTo(20 * Math.log10(0.64), 0);
+    const music = await clean.cleanSound("tape", "tape", { with: "reuse", keepMusic: true, demucsRunner: async (wav) => ({ vocals: wav, no_vocals: wav }) });
+    expect(music).toMatchObject({ reused: false, keepMusic: true, asset: { cleaned: { by: "reuse", keepMusic: true } } });
+    expect(existsSync(join(media, "tape.voices-reuse-vocals.wav"))).toBe(true);
+    expect(reuse.run).toHaveBeenCalledTimes(3);
+    clean.uncleanSound("tape", "tape");
+    expect(store.loadProject("tape").project.assets[0]!.cleaned).toBeUndefined();
+    expect(existsSync(cached)).toBe(true);
   });
 });
 

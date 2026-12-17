@@ -7,13 +7,13 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSyn
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_CATALOG, SFX_CATEGORIES, slugify, VideoRef, type Brief, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
+import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_CATALOG, SFX_CATEGORIES, slugify, VideoRef, type Brief, type CleanStrength, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
 import { createHash } from "node:crypto";
 import { makeFrames, makeFullPicture, makePeaks, needsConverting } from "./media.ts";
 import { cancelInstall, checkComfy, COMFY_DEFAULT, comfyUrl, connectComfy, disconnectComfy, installModels, installStatus, OWN_WORKFLOWS, recheckComfy } from "./comfy.ts";
 import { cancelToolInstall, installTool, removeTool, toolStatus, type ToolId } from "./fixtools.ts";
 
-const TOOLS: ToolId[] = ["deepfilter", "realesrgan", "rife"];
+const TOOLS: ToolId[] = ["deepfilter", "reuse", "realesrgan", "rife"];
 import { agentStudio, AGENT_IDS, AGENT_LABELS, type AgentId } from "./agent/index.ts";
 import { listAgents } from "./agents.ts";
 import { PLANS, canEnableMuseVideo, planStates } from "./plans.ts";
@@ -970,7 +970,7 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
     return json(res, 200, await fixChoices("clean", { seconds: a?.duration ?? 0 }));
   }
   if (section === "projects" && id && action === "clean" && req.method === "POST") {
-    const body = JSON.parse((await readBody(req)) || "{}") as { asset?: string; with?: string; strength?: "light" | "full"; everywhere?: boolean; keepMusic?: boolean; again?: boolean };
+    const body = JSON.parse((await readBody(req)) || "{}") as { asset?: string; with?: string; strength?: CleanStrength; everywhere?: boolean; keepMusic?: boolean; again?: boolean };
     if (!body.asset) return json(res, 400, { error: "Clean which clip?" });
     const { cleanSound } = await import("./clean.ts");
     const job = startJob("clean", id, async (j) => {
@@ -2023,7 +2023,9 @@ async function media(req: IncomingMessage, res: ServerResponse, parts: string[])
     if (missing && existsSync(original)) await ensureCached(project, dir, a).catch(() => {});
     if (kind === "sound") {
       const { soundFile } = await import("./clean.ts");
-      return sendFile(req, res, soundFile(project, dir, a));
+      // The inspector auditions the restoration itself, even on clips with a separate pitch edit.
+      const previewClean = new URL(req.url ?? "", "http://local").searchParams.get("preview") === "clean";
+      return sendFile(req, res, soundFile(project, dir, previewClean ? { ...a, pitch: undefined } : a));
     }
     // The waveform of what the clip's shots play (its cleaned sound, once cleaned), made the first time it's asked for.
     if (kind === "peaks") {

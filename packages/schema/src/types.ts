@@ -287,6 +287,10 @@ export const SubjectTrack = z.object({
 });
 export type SubjectTrack = z.infer<typeof SubjectTrack>;
 
+/** The fraction of restored dialogue for RE-USE, or a named preset for any cleaner. */
+export const CleanStrength = z.union([z.enum(["light", "full"]), z.number().min(0).max(1)]);
+export type CleanStrength = z.infer<typeof CleanStrength>;
+
 export const Asset = z.object({
   id: z.string(),
   kind: z.enum(["video", "image", "audio", "music", "voice", "sfx", "other"]),
@@ -340,15 +344,16 @@ export const Asset = z.object({
     .describe("Old video beatsheet plays from a copy of (media/<id>.mp4 in the project): deinterlaced, square pixels, H.264. The original stays where it is"),
   cleaned: z
     .object({
-      by: z.string().describe("What cleaned it: deepfilter, isolator"),
-      strength: z.enum(["light", "full"]).describe("light leaves a little of the room around the voices; full takes out everything but them"),
+      by: z.string().describe("The cleaner used (deepfilter, reuse or isolator)"),
+      strength: CleanStrength.describe("Light mixes in 25% original sound. Full uses the processed voice alone. RE-USE also accepts any processed fraction from 0 to 1."),
       only: z.literal("speech").optional().describe("Cleaned only where people talk (by its transcript), so music and sounds between the lines stay as they were"),
       keepMusic: z.boolean().optional().describe("Separated voices from music with Demucs first, cleaned only the voices, and remixed the original music & ambience back in"),
       at: z.string(),
       costUsd: z.number().optional(),
     })
+    .refine((c) => typeof c.strength !== "number" || c.by === "reuse", { path: ["strength"], message: "Only NVIDIA RE-USE supports numeric strength" })
     .optional()
-    .describe("Its voices cleaned of hiss, wind and hum, kept beside the project (media/<id>.clean-*.m4a): clips play that sound instead of the file's own. The original stays as it was"),
+    .describe("Cleaned or restored dialogue kept beside the project (media/<id>.clean-*.m4a). Clips play that sound and the original stays as it was."),
   stems: z
     .object({
       by: z.string().describe("What separated it: demucs"),

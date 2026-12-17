@@ -3,7 +3,7 @@
  * stretch of it restored as a version that clip shots show in its place. Both say first what they'd use here, how
  * long it'd take and what it'd cost, as transcribing does.
  */
-import { formatTime, restoreWords, type Asset, type FixerChoice, type RestoreSteps } from "@beatsheet/schema";
+import { FIXERS, LIGHT_KEEP, formatTime, restoreWords, type Asset, type CleanStrength, type FixerChoice, type RestoreSteps } from "@beatsheet/schema";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { runJob } from "../lib";
 import { actions, useStore } from "../store";
@@ -52,14 +52,98 @@ export function useCleanSound(video: RefObject<HTMLVideoElement | null>, src: st
   }, [video, src, on]);
 }
 
-const CLEANERS: Record<string, string> = { deepfilter: "DeepFilterNet", isolator: "Voice Isolator" };
+const CLEANERS = Object.fromEntries(FIXERS.filter((f) => f.does === "clean").map((f) => [f.id, f.label]));
+const LIGHT_PERCENT = Math.round(100 * (1 - LIGHT_KEEP));
+const restoredPercent = (s: CleanStrength) => typeof s === "number" ? Math.round(s * 100) : s === "light" ? LIGHT_PERCENT : 100;
+const strengthPreset = (s: CleanStrength) => s === "full" || s === 1 ? "full" : "light";
+
+/** RE-USE can suppress other speakers, so even when it's the only option, wait for an explicit choice. */
+export function CleanerPicker({ choices, pick, setPick, strength, setStrength }: {
+  choices?: Choices;
+  pick: string;
+  setPick: (id: string) => void;
+  strength: CleanStrength;
+  setStrength: (s: CleanStrength) => void;
+}) {
+  const id = pick || choices?.auto?.id;
+  const percent = restoredPercent(strength);
+  const canRestore = choices?.ready.some((x) => x.id === "reuse");
+  const canInstall = choices?.setup.some((x) => x.id === "reuse" && x.kind === "install");
+  return (
+    <>
+      <div className="make-row">
+        <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Cleaner" title="What cleans it">
+          <option value="" disabled={!choices?.auto}>
+            {choices?.auto ? `Auto (${choices.auto.label} · ${about(choices.auto)})` : "Choose a cleaner…"}
+          </option>
+          {choices?.ready.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.label} · {about(x)}
+            </option>
+          ))}
+          {!!choices?.setup.length && (
+            <optgroup label="Can't use now">
+              {choices.setup.map((x) => (
+                <option key={x.id} disabled value={x.id}>
+                  {x.label} · {x.why}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+        {id === "isolator" ? (
+          <span className="dim small" title="It makes the voices anew, so they can't be mixed back with the room">
+            Only the voices
+          </span>
+        ) : id === "deepfilter" && (
+          <select value={strengthPreset(strength)} onChange={(e) => setStrength(e.target.value as "light" | "full")} aria-label="How much" title="Light blends in some of the original sound. Full uses only the processed voice.">
+            <option value="light">Light · blend</option>
+            <option value="full">Full · voice only</option>
+          </select>
+        )}
+      </div>
+      {id === "reuse" ? (
+        <>
+          <div className="make-row small">
+            Strength
+            <input
+              type="range" min={0} max={100} step={1} value={percent}
+              aria-label="Restoration strength" aria-valuetext={`${percent}% restored`}
+              title="0% keeps the original sound. 100% uses only the restored voice."
+              onChange={(e) => setStrength(e.target.valueAsNumber / 100)}
+            />
+            <span className="mono">{percent}%</span>
+            <div className="segmented">
+              <button className={percent === LIGHT_PERCENT ? "on" : ""} aria-pressed={percent === LIGHT_PERCENT} onClick={() => setStrength("light")} title={`${LIGHT_PERCENT}% restored`}>Light</button>
+              <button className={percent === 100 ? "on" : ""} aria-pressed={percent === 100} onClick={() => setStrength("full")} title="100% restored">Full</button>
+            </div>
+          </div>
+          <p className="small">RE-USE restores thin, muffled or distant speech. When people talk over each other, it can suppress one of the voices.</p>
+        </>
+      ) : (choices?.auto || canRestore || canInstall) && (
+        <p className="dim small">
+          {choices?.auto && "Reduce hiss, wind and hum. "}
+          {(canRestore || canInstall) && (
+            <>
+              For thin, muffled or distant speech,{" "}
+              <button className="link small" onClick={() => canRestore ? setPick("reuse") : actions.setSettingsOpen(true, "restore")}>
+                {canRestore ? "choose RE-USE" : "set up RE-USE"}
+              </button>.
+            </>
+          )}
+        </p>
+      )}
+    </>
+  );
+}
 
 /** Its voices cleaned: what would do it, then doing it; once done, how, and hearing it either way. */
 export function CleanSound({ a, hear, setHear }: { a: Asset; hear: "own" | "clean"; setHear: (h: "own" | "clean") => void }) {
   const projectId = useStore((s) => s.projectId)!;
+  const settingsOpen = useStore((s) => s.settingsOpen);
   const [choices, setChoices] = useState<Choices>();
   const [pick, setPick] = useState("");
-  const [strength, setStrength] = useState<"light" | "full">(a.cleaned?.strength ?? "light");
+  const [strength, setStrength] = useState<CleanStrength>("light");
   const [everywhere, setEverywhere] = useState(false);
   const [keepMusic, setKeepMusic] = useState(!!a.cleaned?.keepMusic);
   const [busy, setBusy] = useState<number | null>(null);
@@ -68,18 +152,28 @@ export function CleanSound({ a, hear, setHear }: { a: Asset; hear: "own" | "clea
   const c = a.cleaned;
   const asking = !c || again;
   useEffect(() => {
-    if (!asking) return;
+    if (!asking || settingsOpen) return;
+    let active = true;
     void fetch(`/api/projects/${projectId}/clean?asset=${encodeURIComponent(a.id)}`)
       .then((r) => r.json() as Promise<Choices>)
-      .then(setChoices);
-  }, [projectId, a.id, asking]);
+      .then((options) => {
+        if (!active) return;
+        setChoices(options);
+        setPick((id) => options.ready.some((x) => x.id === id) ? id : "");
+      });
+    return () => { active = false; };
+  }, [projectId, a.id, asking, settingsOpen]);
   const chosen = pick ? choices?.ready.find((x) => x.id === pick) : choices?.auto;
   const go = async () => {
     setError("");
     setBusy(0);
     try {
       await actions.flushSave();
-      await runJob(`/api/projects/${projectId}/clean`, { asset: a.id, ...(pick ? { with: pick } : {}), strength, everywhere, keepMusic }, setBusy);
+      await runJob(`/api/projects/${projectId}/clean`, {
+        asset: a.id, ...(pick ? { with: pick } : {}),
+        strength: pick === "reuse" ? strength : strengthPreset(strength),
+        everywhere, keepMusic,
+      }, setBusy);
       await actions.reload();
       setAgain(false);
       setHear("clean");
@@ -101,7 +195,7 @@ export function CleanSound({ a, hear, setHear }: { a: Asset; hear: "own" | "clea
         Sound{" "}
         {c && (
           <span className="dim small">
-            voices cleaned ({c.strength}) · {CLEANERS[c.by] ?? c.by}
+            {c.by === "reuse" ? `speech restored (${restoredPercent(c.strength)}%)` : `voices cleaned (${c.strength})`} · {CLEANERS[c.by] ?? c.by}
             {c.keepMusic ? " · music kept (Demucs)" : c.only ? " · where people talk" : ""}
           </span>
         )}
@@ -119,9 +213,18 @@ export function CleanSound({ a, hear, setHear }: { a: Asset; hear: "own" | "clea
               </button>
             </div>
           </div>
-          <p className="dim small">Its clips play the cleaned sound. The file itself is as it was.</p>
+          <p className="dim small">
+            {c.by === "reuse" && "Compare any overlapping voices with the recording. "}
+            {a.pitch ? "The cut uses the pitch shift until you remove it." : "Its clips play the cleaned sound."} The original file is unchanged.
+          </p>
           <div className="make-row">
-            <button className="link small" onClick={() => setAgain(true)}>
+            <button className="link small" onClick={() => {
+              setPick(c.by);
+              setStrength(c.strength);
+              setKeepMusic(!!c.keepMusic);
+              setEverywhere(!!a.transcript && !c.only && !c.keepMusic);
+              setAgain(true);
+            }}>
               Clean it differently…
             </button>
             <button className="link small" onClick={() => void undo()}>
@@ -132,36 +235,8 @@ export function CleanSound({ a, hear, setHear }: { a: Asset; hear: "own" | "clea
       )}
       {asking && (
         <>
-          {!c && <p className="dim small">Takes tape hiss, wind and hum out of the voices.{a.transcript ? "" : " Transcribe it first to clean only where people talk, so its music and sounds stay."}</p>}
-          <div className="make-row">
-            <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Cleaner" title="What cleans it">
-              <option value="">{choices?.auto ? `Auto (${choices.auto.label} · ${about(choices.auto)})` : "Auto"}</option>
-              {choices?.ready.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.label} · {about(x)}
-                </option>
-              ))}
-              {!!choices?.setup.length && (
-                <optgroup label="Can't use now">
-                  {choices.setup.map((x) => (
-                    <option key={x.id} disabled>
-                      {x.label}: {x.why}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-            {chosen?.id === "isolator" ? (
-              <span className="dim small" title="It makes the voices anew, so they can't be mixed back with the room">
-                Only the voices
-              </span>
-            ) : (
-              <select value={strength} onChange={(e) => setStrength(e.target.value as "light" | "full")} aria-label="How much" title="How much to take out">
-                <option value="light">Light: keeps a little of the room</option>
-                <option value="full">Full: only the voices</option>
-              </select>
-            )}
-          </div>
+          <CleanerPicker choices={choices} pick={pick} setPick={setPick} strength={strength} setStrength={setStrength} />
+          {!a.transcript && !keepMusic && <p className="dim small">Transcribe first to clean only where people talk and keep the sound between lines.</p>}
           {a.transcript && !keepMusic && (
             <label className="check small" title="Clean all of it, music and all, not just where people talk">
               <input type="checkbox" checked={everywhere} onChange={(e) => setEverywhere(e.target.checked)} /> All of it, not just where people talk
@@ -177,7 +252,7 @@ export function CleanSound({ a, hear, setHear }: { a: Asset; hear: "own" | "clea
           ) : (
             <div className="make-row">
               <button className="primary" disabled={!chosen} onClick={() => void go()}>
-                Clean the voices{chosen ? ` · ${about(chosen)}` : ""}
+                {chosen?.id === "reuse" ? "Restore speech" : "Clean the voices"}{chosen ? ` · ${about(chosen)}` : ""}
               </button>
               {again && (
                 <button className="link small" onClick={() => setAgain(false)}>
@@ -186,7 +261,7 @@ export function CleanSound({ a, hear, setHear }: { a: Asset; hear: "own" | "clea
               )}
             </div>
           )}
-          {!!choices && !choices.ready.length && <p className="dim small">Nothing can clean it here yet: install DeepFilterNet in Settings → Restoring, or add an ElevenLabs key.</p>}
+          {!!choices && !choices.ready.length && <p className="dim small">For noise cleanup, install DeepFilterNet in Settings → Restoring or add an ElevenLabs key.</p>}
           {error && <p className="warn small">{error}</p>}
         </>
       )}

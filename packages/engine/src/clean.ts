@@ -1,21 +1,23 @@
 /**
- * Cleaning the voices in a clip's sound: tape hiss, wind and hum taken out, by DeepFilterNet on this computer or
- * ElevenLabs' Voice Isolator with the person's key, whichever suits the machine (fixerStates feeds the schema's
- * chooseFixer). Both take out everything that isn't a voice, the film's own music too, so by default only the
- * stretches where people talk are cleaned (from the clip's transcript) and the rest stays as it was. The cleaned
+ * Auto cleans voices with DeepFilterNet on this computer or ElevenLabs' Voice Isolator with the person's key.
+ * Selecting NVIDIA RE-USE explicitly restores distant or muffled dialogue locally. These cleaners can remove
+ * the film's music too, so a transcript limits cleaning to the stretches where people talk by default. The cleaned
  * voices are kept at full strength (media/<id>.voices-<by>.wav); what clips play is mixed from them and the original
  * as asked (media/<id>.clean-*.m4a). The original file is never touched.
  */
 import { execFile } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { chooseFixer, cleanCurve, FIXERS, LIGHT_KEEP, speechSpans, type Asset, type FixAsk, type FixerChoice, type FixerJob, type FixerState } from "@beatsheet/schema";
+import { chooseFixer, cleanCurve, CleanStrength, FIXERS, LIGHT_KEEP, speechSpans, type Asset, type FixAsk, type FixerChoice, type FixerJob, type FixerState } from "@beatsheet/schema";
 import { demucsStatus, separateStems, type DemucsRunner } from "./demucs.ts";
 import { runDeepFilter, toolReady, toolStatus, type ToolId } from "./fixtools.ts";
 import { assertSpendable } from "./make.ts";
 import { assetPath, cleanPath, originalPath, pitchPath, voicesPath } from "./paths.ts";
+import { replaceFile } from "./platform.ts";
+import { runReuse } from "./reuse.ts";
 import { getSecret, readSettings } from "./settings.ts";
 import { recordSpend } from "./spend.ts";
 import { loadProject, updateFile } from "./store.ts";
@@ -43,6 +45,7 @@ export async function fixerStates(): Promise<Record<string, FixerState>> {
         : { state: "install", detail: demucs.state === "installing" ? `Installing: ${demucs.detail}` : `Install Demucs in Settings → Restoring (${demucs.detail})` };
   return {
     deepfilter: local("deepfilter"),
+    reuse: local("reuse"),
     isolator: saved.elevenlabs ? { state: "ready" } : { state: "key", detail: "Needs an ElevenLabs key (Settings → Media services)" },
     realesrgan: local("realesrgan"),
     seedvr: saved.fal ? { state: "ready" } : { state: "key", detail: "Needs a fal key (Settings → Media services)" },
@@ -61,6 +64,7 @@ export async function pickFixer(does: FixerJob, ask: FixAsk, wanted?: string): P
   const { auto, ready, setup } = await fixChoices(does, ask);
   const choice = wanted ? ready.find((c) => c.id === wanted) : auto;
   if (choice) return choice;
+  if (!wanted && ready[0]) throw new Error(`Auto has no available cleaner. Select ${ready[0].label} explicitly (with: "${ready[0].id}"). It can suppress overlapping voices.`);
   const known = FIXERS.filter((f) => f.does === does);
   if (wanted && !known.some((f) => f.id === wanted)) throw new Error(`No "${wanted}"; there's ${known.map((f) => f.id).join(", ")}`);
   const why = setup.filter((c) => !wanted || c.id === wanted).map((c) => `${c.label}: ${c.why}`);
@@ -192,24 +196,17 @@ export function mixRaw(origRaw: string, voicesRaw: string, outRaw: string, curve
   }
 }
 
-const scratch = () => {
-  const d = join(tmpdir(), `beatsheet-clean-${process.pid}-${Date.now().toString(36)}`);
-  mkdirSync(d, { recursive: true });
-  return d;
-};
-
 /**
- * Cleans the voices in a clip (or sound file) with the cleaner asked for, else Auto's pick here, and has its clips
- * play the cleaned sound. Only where people talk, when it has a transcript (unless `everywhere`); light (the default,
- * with DeepFilterNet) leaves a little of the room. Cleaning it again with the same cleaner only mixes again, unless
- * `again`.
+ * Clean a clip's dialogue with the selected cleaner or Auto's pick. With a transcript the original plays between
+ * lines unless `everywhere` is set. Light (default for DeepFilterNet and RE-USE) keeps some room sound.
+ * The same cleaner can remix its existing output unless `again` is set.
  */
 export async function cleanSound(
   projectId: string,
   assetId: string,
   opts: {
     with?: string;
-    strength?: "light" | "full";
+    strength?: CleanStrength;
     everywhere?: boolean;
     keepMusic?: boolean;
     musicGain?: number;
@@ -219,6 +216,8 @@ export async function cleanSound(
     demucsRunner?: DemucsRunner;
   } = {},
 ): Promise<{ asset: Asset; choice: FixerChoice; spans?: number; reused: boolean; keepMusic?: boolean; costUsd?: number }> {
+  if (opts.strength !== undefined && !CleanStrength.safeParse(opts.strength).success) throw new Error("Use light, full, or a RE-USE strength from 0 to 1.");
+  if (typeof opts.strength === "number" && opts.with !== "reuse") throw new Error('Numeric strength requires NVIDIA RE-USE (with: "reuse").');
   const { project, dir } = loadProject(projectId);
   const a = project.assets.find((x) => x.id === assetId);
   if (!a) throw new Error(`No asset "${assetId}"`);
@@ -228,12 +227,12 @@ export async function cleanSound(
   const onProgress = opts.onProgress ?? (() => {});
   const src = originalPath(project, dir, a);
   if (!existsSync(src)) throw new Error(`Its file isn't there: ${src}`);
-  const work = scratch();
+  const work = mkdtempSync(join(tmpdir(), "beatsheet-clean-"));
   try {
     let musicStem: string | undefined;
     let cleanInput = src;
     if (opts.keepMusic) {
-      const sep = await separateStems(projectId, assetId, { mode: "two-stem", runner: opts.demucsRunner });
+      const sep = await separateStems(projectId, assetId, { mode: "two-stem", runner: opts.demucsRunner, onProgress: (f) => onProgress(0.08 * f) });
       if (!sep.stems.vocals || !sep.stems.no_vocals) throw new Error("Demucs didn't produce vocals and no_vocals stems");
       cleanInput = sep.stems.vocals;
       musicStem = sep.stems.no_vocals;
@@ -258,7 +257,18 @@ export async function cleanSound(
         } finally {
           clearInterval(tick);
         }
-      } else {
+      } else if (choice.id === "reuse") {
+        const ready = toolReady("reuse");
+        if (!ready) throw new Error("NVIDIA RE-USE isn't installed on this computer (Settings → Restoring)");
+        // Stage on the project's volume. A failed or interrupted run must never replace a good cached WAV.
+        const staged = join(dir, "media", `.reuse-${randomUUID()}.wav`);
+        try {
+          await runReuse(ready, orig, staged, (f) => onProgress(0.1 + 0.75 * f));
+          replaceFile(staged, voices);
+        } finally {
+          rmSync(staged, { force: true });
+        }
+      } else if (choice.id === "isolator") {
         costUsd = choice.usd ?? 0;
         assertSpendable(costUsd, { spendable: opts.spendable });
         const back = join(work, "isolated.wav");
@@ -279,7 +289,7 @@ export async function cleanSound(
         const lag = await lagOf(orig, back, at);
         const shift = lag > 1 ? ["-af", `atrim=start_sample=${lag},asetpts=PTS-STARTPTS`] : lag < -1 ? ["-af", `adelay=${-lag}S`] : [];
         await exec("ffmpeg", ["-v", "error", "-y", "-i", back, ...shift, "-ac", "1", "-ar", String(RATE), "-c:a", "pcm_s16le", voices]);
-      }
+      } else throw new Error(`Unknown cleaner "${choice.id}"`);
     }
     onProgress(0.88);
     // Only where people talk, when there's a transcript to say where that is (not needed when Demucs separated vocals).
@@ -291,7 +301,8 @@ export async function cleanSound(
     // The Voice Isolator makes the voices anew rather than filtering them, so they're never quite in phase with the
     // original: the two mixed sound hollow. It's used on its own where people talk.
     const strength = choice.id === "isolator" ? "full" : (opts.strength ?? "light");
-    mixRaw(origRaw, voicesRaw, mixed, cleanCurve(spans, statSync(origRaw).size / 2 / RATE), strength === "light" ? LIGHT_KEEP : 0);
+    const keep = typeof strength === "number" ? 1 - strength : strength === "light" ? LIGHT_KEEP : 0;
+    mixRaw(origRaw, voicesRaw, mixed, cleanCurve(spans, statSync(origRaw).size / 2 / RATE), keep);
     const cleaned: NonNullable<Asset["cleaned"]> = {
       by: choice.id,
       strength,

@@ -2,8 +2,8 @@
  * The programs that clean sound and restore picture on this computer, each a small download of its own, installed in
  * beatsheet's folder from Settings → Restoring and then checked and timed here, so Auto can weigh them against the
  * services on what this machine actually does, not on a guess. DeepFilterNet cleans voices on the processor of any
- * computer. Real-ESRGAN (upscaling) and RIFE (frames in between) run on the graphics card through Vulkan, any make of
- * card, and fall back to the processor (slowly) where there's none.
+ * computer. NVIDIA RE-USE restores speech on Metal, Vulkan or the CPU. Real-ESRGAN (upscaling) and RIFE (frames in
+ * between) use Vulkan and fall back to the processor where there's no graphics card.
  */
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,21 +11,24 @@ import { basename, dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { RESOURCES } from "./paths.ts";
-import { HERE, IS_WINDOWS, run as runLaunch, unzipCommand } from "./platform.ts";
+import { HERE, IS_WINDOWS, run as runLaunch, systemExe, unzipCommand } from "./platform.ts";
 import { download, du, stream, type Download } from "./pyenv.ts";
+import { hasReuseModel, REUSE_LICENSE, REUSE_MODEL, runReuse, type ReuseBackend } from "./reuse.ts";
 import { SETTINGS_DIR } from "./settings.ts";
 
 const exec = promisify(execFile);
 
 export const FIX_DIR = join(SETTINGS_DIR, "fix");
-export type ToolId = "deepfilter" | "realesrgan" | "rife";
+export type ToolId = "deepfilter" | "reuse" | "realesrgan" | "rife";
 
 type File = Download & { name: string };
 const gh = (repo: string, tag: string, name: string, bytes: number, sha256: string): File => ({ name, url: `https://github.com/${repo}/releases/download/${tag}/${name}`, bytes, sha256 });
+const audioCpp = (suffix: string, bytes: number, sha256: string): File =>
+  gh("0xShug0/audio.cpp", "v0.9.8-mr3-acemusic", `audio-v0.9.8-mr3-acemusic-bin-${suffix}`, bytes, sha256);
 
 /**
- * Pinned builds for each system, by platform-arch. The projects publish no checksums; these are of the files as
- * downloaded on 2026-10-30. Windows on ARM runs the x64 builds.
+ * Pinned builds for each system, by platform-arch. audio.cpp's release digests were checked against the archives.
+ * The other checksums are of the files as downloaded on 2026-10-30. Windows on ARM runs the x64 builds.
  */
 const BUILDS: Record<ToolId, Record<string, File>> = {
   deepfilter: {
@@ -34,6 +37,11 @@ const BUILDS: Record<ToolId, Record<string, File>> = {
     "darwin-x64": gh("Rikorose/DeepFilterNet", "v0.5.6", "deep-filter-0.5.6-x86_64-apple-darwin", 29_933_512, "d3be84003acb7c23e738ad7f70a158ec779a8d233a82e7fa3e717d112eb5b50f"),
     "linux-x64": gh("Rikorose/DeepFilterNet", "v0.5.6", "deep-filter-0.5.6-x86_64-unknown-linux-musl", 36_417_296, "70775e251eee44c0f2451a1e833326cf8bcbbe304d3e7cd12851e6fce72ef7da"),
     "linux-arm64": gh("Rikorose/DeepFilterNet", "v0.5.6", "deep-filter-0.5.6-aarch64-unknown-linux-gnu", 39_238_496, "14e02a1c0028f3ca0bdf83b62b3336e56ba0556894ef295a95e8573f06557166"),
+  },
+  reuse: {
+    "darwin-arm64": audioCpp("macos-arm64-metal.tar.gz", 45_631_133, "b0c976526a46b52b37547b6f21ea81f7af2b467ab7f3a560b7dbc792521c61e7"),
+    "darwin-x64": audioCpp("macos-x64-cpu.tar.gz", 48_370_926, "ec7ec78f9b941cd42c19d06e1936dcf029f497a5229b22b7b2edc3f9eed75ef9"),
+    "win32-x64": audioCpp("windows-x64-vulkan-portable.zip", 58_397_746, "654ca7de4f4b1ba484f3ec2a097971f419c1174ae7cbe361c56f0dc9b3b4d17f"),
   },
   realesrgan: {
     "win32-x64": gh("xinntao/Real-ESRGAN", "v0.2.5.0", "realesrgan-ncnn-vulkan-20220424-windows.zip", 45_474_481, "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d"),
@@ -49,13 +57,13 @@ const BUILDS: Record<ToolId, Record<string, File>> = {
   },
 };
 
-const PROGRAM: Record<ToolId, string> = { deepfilter: "deep-filter", realesrgan: "realesrgan-ncnn-vulkan", rife: "rife-ncnn-vulkan" };
-const LABEL: Record<ToolId, string> = { deepfilter: "DeepFilterNet", realesrgan: "Real-ESRGAN", rife: "RIFE" };
+const PROGRAM: Record<ToolId, string> = { deepfilter: "deep-filter", reuse: "audiocpp_cli", realesrgan: "realesrgan-ncnn-vulkan", rife: "rife-ncnn-vulkan" };
+const LABEL: Record<ToolId, string> = { deepfilter: "DeepFilterNet", reuse: "NVIDIA RE-USE", realesrgan: "Real-ESRGAN", rife: "RIFE" };
 /** RIFE's download carries a dozen models; only this one is kept. */
 const RIFE_MODEL = "rife-v4.6";
 
 /** What's installed: the program, what it runs on, and how quick it was here (seconds a second of sound, or a megapixel of picture taken in). */
-export type ToolReady = { binary: string; where: string; speed: number; cpu?: boolean; at: string; bytes: number };
+export type ToolReady = { binary: string; where: string; speed: number; cpu?: boolean; backend?: ReuseBackend; at: string; bytes: number };
 
 export type ToolStatus = {
   id: ToolId;
@@ -82,6 +90,7 @@ export function buildFor(id: ToolId, platform: string = process.platform, arch: 
 export function toolReady(id: ToolId): ToolReady | undefined {
   try {
     const r = JSON.parse(readFileSync(readyFile(id), "utf8")) as ToolReady;
+    if (id === "reuse" && (!r.backend || !hasReuseModel(r.binary))) return undefined;
     return existsSync(r.binary) ? r : undefined;
   } catch {
     return undefined;
@@ -95,22 +104,25 @@ const mb = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` :
 
 /** "about 15 times faster than it plays" for sound; "about 2 minutes a minute of 480p" for picture. */
 export function toolSpeedWords(id: ToolId, speed: number): string {
+  if (id === "reuse") return `about ${Math.max(1, Math.round(speed * 60))} seconds per minute of audio`;
   if (id === "deepfilter") return speed < 1 ? `about ${Math.max(2, Math.round(1 / speed))} times faster than it plays` : `about ${Math.round(speed * 10) / 10} times as long as it plays`;
   // A minute of 640×480 at 30 frames a second is 553 megapixels taken in.
   const perMinute = speed * 553;
   return perMinute < 90 ? `about ${Math.max(1, Math.round(perMinute))} seconds a minute of 480p` : `about ${Math.round(perMinute / 60)} minutes a minute of 480p`;
 }
 
+const downloadBytes = (id: ToolId, build: File) => build.bytes + (id === "reuse" ? REUSE_MODEL.bytes + REUSE_LICENSE.bytes : 0);
+
 export function toolStatus(id: ToolId): ToolStatus {
-  const base = { id, label: LABEL[id] };
   const b = buildFor(id);
+  const base = { id, label: LABEL[id], bytes: b && downloadBytes(id, b) };
   if (!b) return { ...base, state: "unsupported", detail: `${LABEL[id]} has no build for ${process.platform} ${process.arch}` };
   const job = installs.get(id);
-  if (job && !job.done) return { ...base, state: "installing", detail: job.stage, stage: job.stage, progress: job.progress, log: job.log.slice(-6), bytes: b.bytes };
+  if (job && !job.done) return { ...base, state: "installing", detail: job.stage, stage: job.stage, progress: job.progress, log: job.log.slice(-6) };
   const ready = toolReady(id);
-  if (ready) return { ...base, state: "ready", detail: `On ${ready.where}, ${toolSpeedWords(id, ready.speed)}`, ready, bytes: b.bytes };
-  if (job?.error) return { ...base, state: "error", detail: job.error, log: job.log.slice(-6), bytes: b.bytes };
-  return { ...base, state: "missing", detail: `About ${mb(b.bytes)} to download`, bytes: b.bytes };
+  if (ready) return { ...base, state: "ready", detail: `On ${ready.where}, ${toolSpeedWords(id, ready.speed)}`, ready };
+  if (job?.error) return { ...base, state: "error", detail: job.error, log: job.log.slice(-6) };
+  return { ...base, state: "missing", detail: `About ${mb(base.bytes!)} to download` };
 }
 
 /** Installs a tool in the background; toolStatus() follows along. */
@@ -130,15 +142,29 @@ export function installTool(id: ToolId): ToolStatus {
       const dir = dirOf(id);
       mkdirSync(dir, { recursive: true });
       const free = statfsSync(dir);
-      if (free.bavail * free.bsize < b.bytes * 2.5) throw new Error(`Needs about ${mb(b.bytes * 2.5)} free; ${HERE} has ${mb(free.bavail * free.bsize)}`);
+      const bytes = downloadBytes(id, b);
+      if (free.bavail * free.bsize < bytes * 2.5) throw new Error(`Needs about ${mb(bytes * 2.5)} free; ${HERE} has ${mb(free.bavail * free.bsize)}`);
       rmSync(readyFile(id), { force: true });
       job.stage = `Downloading ${LABEL[id]} (${mb(b.bytes)})`;
       const file = join(dir, b.name);
-      await download(b, file, job.abort.signal, (f) => (job.progress = f * 0.8));
+      const signal = job.abort.signal;
+      await download(b, file, signal, (f) => (job.progress = f * 0.8 * b.bytes / bytes));
+      signal.throwIfAborted();
       const binary = await unpack(id, file, log);
+      if (id === "reuse") {
+        job.stage = "Downloading NVIDIA RE-USE weights";
+        for (const asset of [REUSE_MODEL, REUSE_LICENSE]) {
+          signal.throwIfAborted();
+          await download(asset, join(dirname(binary), asset.name), signal, (f) => {
+            if (asset === REUSE_MODEL) job.progress = 0.8 * (b.bytes + f * asset.bytes) / bytes;
+          });
+        }
+      }
+      signal.throwIfAborted();
       job.stage = `Checking it ${HERE === "this PC" ? "on this PC" : "on this Mac"}`;
-      const checked = await selfCheck(id, binary, log);
+      const checked = await selfCheck(id, binary, log, signal);
       const ready: ToolReady = { binary, ...checked, at: new Date().toISOString(), bytes: await du(dir) };
+      signal.throwIfAborted();
       writeFileSync(readyFile(id), JSON.stringify(ready, null, 2));
       log(`Ready on ${ready.where}: ${toolSpeedWords(id, ready.speed)}.`);
       job.progress = 1;
@@ -167,6 +193,16 @@ export function removeTool(id: ToolId) {
 async function unpack(id: ToolId, file: string, log: (l: string) => void): Promise<string> {
   const dir = dirOf(id);
   const exe = `${PROGRAM[id]}${IS_WINDOWS ? ".exe" : ""}`;
+  if (id === "reuse") {
+    // Both archives have the CLI at the root. Keep the runtime DLLs on Windows and omit the server and dev tools.
+    const out = join(dir, "bin");
+    mkdirSync(out, { recursive: true });
+    const tar = IS_WINDOWS ? systemExe("tar.exe") : "/usr/bin/tar";
+    const files = IS_WINDOWS ? [exe, "*.dll", "LICENSE"] : [`./${exe}`, "./LICENSE"];
+    await exec(tar, ["-xf", file, "-C", out, ...files], { windowsHide: true, timeout: 60_000 });
+    rmSync(file, { force: true });
+    return join(out, exe);
+  }
   if (!file.endsWith(".zip")) {
     // DeepFilterNet is one program, its model inside.
     const binary = join(dir, exe);
@@ -219,16 +255,30 @@ const vulkanDevice = (err: string) => /^\[0 ([^\]]+)\]/m.exec(err)?.[1]?.trim();
  * Runs the tool on something small it should handle and times it. Vulkan tools are tried on the graphics card first,
  * then the processor.
  */
-async function selfCheck(id: ToolId, binary: string, log: (l: string) => void): Promise<{ where: string; speed: number; cpu?: boolean }> {
+async function selfCheck(id: ToolId, binary: string, log: (l: string) => void, signal: AbortSignal): Promise<Pick<ToolReady, "where" | "speed" | "cpu" | "backend">> {
   const dir = scratch(`${id}-check`);
   try {
-    if (id === "deepfilter") {
-      // The check clip with tape-like hiss under it, padded to half a minute so loading the model isn't most of the time.
+    if (id === "deepfilter" || id === "reuse") {
+      // One full RE-USE window, or half a minute for DeepFilterNet so startup isn't most of its time.
       const noisy = join(dir, "noisy.wav");
       const voice = join(RESOURCES, "packages", "engine", "native", "whisper-check.mp3");
-      await exec("ffmpeg", ["-v", "error", "-y", "-i", voice, "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.08:sample_rate=48000", "-filter_complex", "[0]aresample=48000,apad=whole_dur=30[v];[v][1]amix=inputs=2:duration=first:normalize=0", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", noisy]);
+      const sample = id === "reuse" ? "atrim=end=2,apad=whole_dur=3" : "apad=whole_dur=30";
+      await exec("ffmpeg", ["-v", "error", "-y", "-i", voice, "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.08:sample_rate=48000:seed=42", "-filter_complex", `[0]aresample=48000,${sample}[v];[v][1]amix=inputs=2:duration=first:normalize=0`, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", noisy], { signal });
+      if (id === "reuse") {
+        const before = await loudness(noisy, 2.2);
+        const out = join(dir, "restored.wav");
+        const { backend, speed } = await runReuse({ binary }, noisy, out, undefined, {
+          signal, log,
+          async verify() {
+            const after = await loudness(out, 2.2);
+            if (!(before - after > 10 && (await loudness(out)) > -45)) throw new Error("The speech check failed to keep the voice and remove the hiss");
+          },
+        });
+        const where = backend === "metal" ? "Apple silicon (Metal)" : backend === "vulkan" ? "the graphics card (Vulkan)" : "the processor";
+        return { backend, where, speed };
+      }
       const t = Date.now();
-      const out = await runDeepFilter({ binary }, noisy, join(dir, "out"));
+      const out = await runDeepFilter({ binary }, noisy, join(dir, "out"), signal);
       const seconds = (Date.now() - t) / 1000;
       // Where there's only hiss (after the voice), it should be much quieter.
       const [before, after] = [await loudness(noisy, 15), await loudness(out, 15)];
