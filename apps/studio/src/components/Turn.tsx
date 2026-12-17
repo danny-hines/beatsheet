@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { AGENT_NAMES, hideBroken, imageUrl, pickFootage, pickPath, posterUrl, projectFileUrl, proxyUrl, runJob, sessionActivity } from "../lib";
 import { actions, agentFor, getState, setState, useStore } from "../store";
 import { BlockoutPlayer } from "./Blockout";
+import { TimingReview } from "./TimingReview";
 import { EnlargeIcon, Viewer, type ViewerItem } from "./Viewer";
 
 /**
@@ -101,7 +102,7 @@ export function TurnCard() {
   // A turn belongs to its cut, like the conversation: elsewhere it's one line pointing there.
   if (t.elsewhere) {
     const waiting = t.who === "you" ? (t.ask ? `is waiting on you: ${t.line}` : undefined) : t.interrupted ? `: ${t.name} stopped partway` : undefined;
-    if (!waiting) return null;
+    if (!waiting) return t.who === "you" && t.undoable && t.changes?.length ? <div className="turn-elsewhere"><TimingReview /></div> : null;
     return (
       <div className="turn-elsewhere small">
         <span className={`dot ${t.who === "you" ? "on" : "idle"}`} />
@@ -111,20 +112,22 @@ export function TurnCard() {
         <button className="link small" onClick={() => actions.visitCut(t.elsewhere!.id)}>
           Go to it
         </button>
+        {t.who === "you" && t.undoable && <TimingReview />}
       </div>
     );
   }
   if (t.who === "agent" && t.interrupted) return <Interrupted name={t.name} />;
-  if (t.who !== "you" || (!t.ask && !t.changes?.length)) return null;
+  if (t.who !== "you" || (!t.ask && !t.changes?.length && !t.undoable)) return null;
   const skip = async () => {
     const { projectId } = getState();
     await fetch("/api/turn/skip", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ project: projectId }) });
   };
   return (
     <div className={`turn-card ${t.ask ? "" : "quiet"}`}>
-      {t.changes?.length ? (
+      {t.changes?.length || t.undoable ? (
         <div className="turn-changes">
-          <span className="dim small">{t.name === "The agent" ? "Last turn" : `${t.name}'s last turn`}:</span> <span className="small">{t.changes.join(" · ")}</span>
+          <span className="dim small">{t.name === "The agent" ? "Last turn" : `${t.name}'s last turn`}</span> <span className="small">{t.changes?.join(" · ")}</span>
+          {t.undoable && <TimingReview />}
           {t.undoable && (
             <button className="link small" onClick={() => void undoTurn(t.name)} title="Put the project back to how it was before that turn">
               Undo that turn

@@ -1,0 +1,24 @@
+.timing-review { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.timing-formats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); gap: 8px; }
+.timing-formats button {
+  display: grid; grid-template-columns: 1fr auto; align-content: start; align-items: center; gap: 5px;
+  height: auto; padding: 10px; text-align: left; white-space: normal;
+}
+.timing-formats button[aria-pressed="true"] { background: var(--agent-bg); border-color: var(--agent); }
+.timing-formats button span:last-child { grid-column: 1 / -1; }
+.timing-lock { color: var(--accent); }
+.timing-review table { width: 100%; text-align: left; border-collapse: collapse; }
+.timing-review th { color: var(--dim); font-weight: 500; }
+.timing-review td, .timing-review th { padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.timing-review td:first-child { width: 34%; }
+.timing-review td button { white-space: normal; text-align: left; height: auto; overflow-wrap: anywhere; }
+.timing-review tr:has(button):hover { background: var(--raised); }
+.timing-review summary { cursor: pointer; padding-block: 4px; }
+.timing-review td:last-child { text-align: right; }
+.timing-review td[colspan] { text-align: left; }
+.timing-frames { padding: 8px; background: var(--well); }
+.timing-frames > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.timing-frame { display: grid; place-items: center; margin-top: 6px; height: min(200px, 26vh); background: #000; }
+.timing-frames label, .timing-repair { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+.timing-frames input { flex: 1; accent-color: var(--accent); }
+.timing-repair { flex-wrap: wrap; }

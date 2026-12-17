@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
 import { branchCut, parseFile, SCHEMA_V1, STAGE_IDS, type ProjectFile } from "@beatsheet/schema";
-import { answerMessage, describeChanges } from "../src/turns.ts";
+import { ROOTS } from "../src/paths.ts";
+import { ConflictError, createProject, loadFile, updateFile, updateProject } from "../src/store.ts";
+import { agentsTurn, answerMessage, describeChanges, turnTiming, undoAgentTurn, yourTurn } from "../src/turns.ts";
 
 const base = (): ProjectFile => {
   const r = parseFile({
@@ -38,6 +43,67 @@ describe("what a turn changed", () => {
 
   it("says nothing when nothing changed", () => {
     expect(describeChanges(base(), base())).toEqual([]);
+  });
+});
+
+describe("timing since the last handoff", () => {
+  beforeEach(() => {
+    const previous = ROOTS.projects;
+    const root = mkdtempSync(join(tmpdir(), "beatsheet-turns-"));
+    ROOTS.projects = root;
+    return () => {
+      ROOTS.projects = previous;
+      rmSync(root, { recursive: true, force: true });
+    };
+  });
+
+  it("compares only finished turns, matches cuts by id and includes edits made since handoff", () => {
+    const doc = base();
+    const main = doc.cuts[0]!;
+    main.spine = "voice";
+    main.voice = {
+      leadIn: 0, defaultGap: 0, tail: 0,
+      lines: [{ id: "one", text: "A", duration: 2, words: [] }, { id: "two", text: "B", duration: 2, words: [] }],
+    };
+    main.shots = [
+      { id: "s1", track: "pic", content: { kind: "clip", asset: "a" }, fidelity: "rough" },
+      { id: "s2", track: "pic", content: { kind: "clip", asset: "b" }, fidelity: "rough", start: { kind: "line", line: "two" } },
+    ];
+    const { file } = branchCut(doc, "main", { name: "Second", origin: { by: "agent" } });
+    createProject("trip", file);
+    expect(turnTiming("trip")).toBeUndefined();
+    agentsTurn("trip", "second");
+    updateProject("trip", (p) => void (p.voice!.lines[0]!.duration = 3), "second");
+    expect(turnTiming("trip")).toBeUndefined();
+    yourTurn("trip");
+    const finished = loadFile("trip");
+    expect(finished.doc.turn?.changes).toEqual(["Second: 9:16 · 1 shot moved"]);
+    expect(turnTiming("trip", undefined, finished.version)?.formats[0]?.shots[1]).toMatchObject({
+      id: "s2", kind: "moved", before: { start: 2 }, after: { start: 3 },
+    });
+    expect(turnTiming("trip", "main")?.formats[0]?.changed).toBe(false);
+    expect(turnTiming("trip", "unknown")).toBeUndefined();
+    updateFile("trip", (d) => {
+      d.cuts[1]!.voice!.lines[0]!.duration = 4;
+      d.cuts.push(branchCut(d, "main", { name: "Third", origin: { by: "agent" } }).cut);
+    });
+    expect(() => turnTiming("trip", "second", finished.version)).toThrow(ConflictError);
+    expect(turnTiming("trip", "third")).toBeUndefined();
+    expect(turnTiming("trip", "second")?.formats[0]?.afterDuration).toBe(6);
+    expect(undoAgentTurn("trip").restored).toBe(true);
+    expect(turnTiming("trip")).toBeUndefined();
+  });
+
+  it("ignores missing, corrupt or unsafe snapshot names without choosing an older snapshot", () => {
+    const { dir } = createProject("trip", base());
+    agentsTurn("trip");
+    yourTurn("trip");
+    writeFileSync(join(dir, ".turns", "1.json"), "{");
+    for (const name of ["0.json", "1.json", "../project.json"]) {
+      updateFile("trip", (d) => void (d.turn!.before = name));
+      expect(turnTiming("trip")).toBeUndefined();
+      expect(undoAgentTurn("trip").restored).toBe(false);
+    }
   });
 });
 

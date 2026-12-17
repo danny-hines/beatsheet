@@ -24,7 +24,7 @@ import { readSettings, updateSettings } from "./settings.ts";
 import { connectedHost, connectHosting, disconnectHosting, listHosting } from "./hosting.ts";
 import { movieStamp, PublishOptions, publishReview, renderAndPublish, reviewsOf, revokeReview, syncReviews, type ReviewMovie } from "./publishing.ts";
 import { pickReviewFile, reviewFromSelection } from "./review-file.ts";
-import { answerMessage, currentTurn, keepProposals, skipAsk, takeNotes, undoAgentTurn, type Answer } from "./turns.ts";
+import { answerMessage, currentTurn, keepProposals, skipAsk, takeNotes, turnTiming, undoAgentTurn, type Answer } from "./turns.ts";
 import { streamEvents } from "./events.ts";
 import { cancelSamInstall, installSam, removeSam, samStatus } from "./sam.ts";
 import { setSamToken } from "./sam-cuda.ts";
@@ -753,6 +753,12 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
       await trashProject(id);
       return json(res, 200, { ok: true });
     }
+  }
+  if (section === "projects" && id && action === "turn-timing" && req.method === "GET") {
+    const q = new URL(req.url ?? "", "http://local").searchParams;
+    const review = turnTiming(id, q.get("cut") ?? undefined, q.get("version") ?? undefined);
+    if (!review) return json(res, 404, { error: "There’s no earlier snapshot of this cut for the last turn." });
+    return json(res, 200, review);
   }
   if (section === "projects" && id && action === "trash" && req.method === "GET") {
     const onlineReviews = reviewsOf(id).filter((r) => r.pending || Date.parse(r.expiresAt) > Date.now()).length;

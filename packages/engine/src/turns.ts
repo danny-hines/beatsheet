@@ -6,9 +6,9 @@
  * When the studio hands the agent its turn it keeps a snapshot of the project, so the whole turn can be undone in one
  * step, and when the turn comes back it records what changed.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { keepCast, parseFile, type HandOff, type ProjectFile, type Turn } from "@beatsheet/schema";
+import { compareTiming, cutView, describeTiming, keepCast, parseFile, type FormatTimingDiff, type HandOff, type Project, type ProjectFile, type Turn } from "@beatsheet/schema";
 import type { PickStarted } from "./make.ts";
 import { ConflictError, loadFile, saveFile, updateFile, updateProject } from "./store.ts";
 
@@ -31,11 +31,31 @@ function snapshot(id: string): string {
   return name;
 }
 
-function readSnapshot(id: string, name: string): ProjectFile | undefined {
-  const file = join(loadFile(id).dir, SNAPSHOTS, name);
-  if (!existsSync(file)) return undefined;
-  const parsed = parseFile(JSON.parse(readFileSync(file, "utf8")));
-  return parsed.ok ? parsed.file : undefined;
+function readSnapshot(dir: string, name: string): ProjectFile | undefined {
+  if (!/^\d+\.json$/.test(name)) return undefined;
+  const file = join(dir, SNAPSHOTS, name);
+  try {
+    if (!lstatSync(file).isFile()) return undefined;
+    const parsed = parseFile(JSON.parse(readFileSync(file, "utf8")));
+    return parsed.ok ? parsed.file : undefined;
+  } catch (err) {
+    if (err instanceof SyntaxError || (err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
+/** Compare the current edit (including later manual edits) with the snapshot for Undo that turn. */
+export function turnTiming(id: string, cut?: string, version?: string): { before: Project; formats: FormatTimingDiff[] } | undefined {
+  const { doc, dir, version: current } = loadFile(id);
+  if (version !== undefined && version !== current) throw new ConflictError(current);
+  const turn = doc.turn;
+  if (turn?.who !== "you" || !turn.before) return undefined;
+  const cutId = cut ?? turn.cut ?? doc.cuts[0]?.id;
+  if (!doc.cuts.some((c) => c.id === cutId)) return undefined;
+  const was = readSnapshot(dir, turn.before);
+  if (!was?.cuts.some((c) => c.id === cutId)) return undefined;
+  const before = cutView(was, cutId);
+  return { before, formats: compareTiming(before, cutView(doc, cutId)) };
 }
 
 /**
@@ -51,9 +71,10 @@ export function agentsTurn(id: string, cut?: string, session?: Turn["session"]) 
 
 /** The person's turn, with what the agent asked for and what its turn changed. */
 export function yourTurn(id: string, ask?: HandOff, cut?: string) {
-  const prev = currentTurn(id);
+  const { doc, dir } = loadFile(id);
+  const prev = doc.turn;
   const before = prev?.who === "agent" ? prev.before : undefined;
-  const was = before ? readSnapshot(id, before) : undefined;
+  const was = before ? readSnapshot(dir, before) : undefined;
   // Automatic handback has no explicit cut. Keep the session tied to the cut it was working on.
   const turnCut = cut ?? prev?.cut;
   updateFile(id, (d) => {
@@ -84,10 +105,10 @@ export function skipAsk(id: string) {
  * person changed since then goes too, which is why the studio asks first.
  */
 export function undoAgentTurn(id: string): { restored: boolean; reason?: string } {
-  const { doc, version } = loadFile(id);
+  const { doc, version, dir } = loadFile(id);
   const turn = doc.turn;
   if (!turn?.before || turn.who !== "you") return { restored: false, reason: "There's no finished agent turn to undo." };
-  const was = readSnapshot(id, turn.before);
+  const was = readSnapshot(dir, turn.before);
   if (!was) return { restored: false, reason: "The snapshot from before that turn is gone." };
   try {
     saveFile(id, { ...was, turn: { who: "you", since: new Date().toISOString(), changes: ["Undid the agent's last turn"] } }, version);
@@ -125,6 +146,11 @@ export function describeChanges(before: ProjectFile, after: ProjectFile): string
     if (o && JSON.stringify(o.music) !== JSON.stringify(c.music) && c.music?.cues.length) {
       const song = after.assets.find((a) => a.id === c.music!.cues[0]!.asset);
       bits.push(`music: ${song?.label ?? c.music.cues[0]!.asset}`);
+    }
+    // An upstream voice or music edit can move every shot without changing a single shot definition.
+    if (o && (o.shots.length || o.music?.cues.length || o.sfx?.length || o.voice?.lines.length || c.voice?.lines.length || c.music?.cues.length || c.sfx?.length)) {
+      const timing = compareTiming(cutView(before, c.id), cutView(after, c.id));
+      if (timing.some((f) => f.changed)) bits.push(...timing.map((f) => `${f.label} · ${describeTiming(f)}`));
     }
     const answered = c.notes.filter((n) => (n.status === "done" || n.status === "open") && n.reply && o?.notes.find((x) => x.id === n.id)?.status === "working").length;
     if (answered) bits.push(`${answered} note${answered === 1 ? "" : "s"} answered`);

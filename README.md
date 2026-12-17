@@ -68,6 +68,8 @@ You can pause, watch it back, and keep it or go again. Recordings are saved as M
 - *Agent's turn:* it's working. Watch it in the agent panel, or stop it. If beatsheet was closed partway through (or the agent stopped), the panel says so: **Carry on** picks up in the same conversation, or **Take the turn back**.
 - *Your turn:* it handed something back. It might ask you to **choose** a direction (with key frames to look at), **review** a cut, or **provide** something it needs (a song, more footage). Answer, reply in your own words, leave notes, or **Skip** the question. The card also says what changed during its turn, with **Undo that turn** to put it all back.
 
+**Review timing.** In the Agent tab, compare the cut before the last turn with the saved cut now, including your later edits. Each format shows which shots, music cues and effects moved, changed length or changed source time. Click an item to jump to it, or **Compare** to scrub the two frames together. The snapshot keeps the earlier edit but previews use the media and scene code available today. Timing that needs a coded scene’s events must be checked in the main preview. If a music section was renamed, choose a replacement to repair its anchors in one undoable edit when the change is safe across formats and respects locks.
+
 **Notes on anything.** Press N, or use the ✎ and right-click menus:
 
 - a shot, line, section or music cue on the timeline;
