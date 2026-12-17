@@ -49,6 +49,8 @@ export type Settings = {
      * one place. Unset: Auto picks the best model and cheapest or free route across all connected services.
      */
     provider?: { image?: string; video?: string };
+    /** Enable the CLI's experimental video plugin only in Muse Code processes started for making media. */
+    museCodeVideo?: boolean;
     turnBudgetUsd?: number;
     /** A hard limit on what making may spend in all, from `since` on, whoever asks: the person, the agent or a script. */
     limit?: { usd: number; since: string };

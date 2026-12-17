@@ -18,6 +18,7 @@ import {
   type Quality,
   type Project,
   type Shot,
+  type VideoRef,
 } from "@beatsheet/schema";
 import { quickAsk } from "./agent/fast.ts";
 import { connectedStates, preferredProvider, type AudioRefAsk } from "./make.ts";
@@ -44,6 +45,7 @@ export type MakeDraft = {
   speech?: boolean;
   speechDub?: boolean;
   audioRefs?: AudioRefAsk[];
+  videoRefs?: VideoRef[];
   seconds?: number;
   aspect?: string;
   count: number;

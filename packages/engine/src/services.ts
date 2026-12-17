@@ -55,7 +55,7 @@ export const SERVICES: Service[] = [
   {
     id: "fal",
     label: "fal",
-    does: "Hundreds of models in one place: video (Kling, Wan, MiniMax), images, music (Lyria, Stable Audio), voiceover and sound effects.",
+    does: "Muse Image 2.0, Muse Video 2.0 and hundreds of other models for video (Kling, Wan, MiniMax), images, music (Lyria, Stable Audio), voiceover and sound effects.",
     unlocks: ["video", "images", "music", "voice", "sfx", "segment"],
     keyUrl: "https://fal.ai/dashboard/keys",
     async verify(key) {
@@ -91,16 +91,16 @@ export const SERVICES: Service[] = [
   {
     id: "meta",
     label: "Meta",
-    does: "Meta's Model API: cheap images (Muse Image, about 1¢ each), transcription (Muse Voice Transcribe), and SAM 3.1 for photos and video.",
+    does: "Muse Image 2.0 (1¢ per image), Muse Video 2.0 with sound (8¢ per second of input and output video), Muse Voice Transcribe and SAM 3.1.",
     // SAM 3.1 joins `unlocks` once cut_out can use it here.
-    unlocks: ["images", "transcribe"],
+    unlocks: ["images", "video", "transcribe"],
     keyUrl: "https://dev.meta.ai/platform/settings/api-keys",
     verify: (key) => tryKey("https://api.meta.ai/v1/models", { Authorization: `Bearer ${key}` }, () => "Key works"),
   },
   {
     id: "openrouter",
     label: "OpenRouter",
-    does: "Many makers' image and video models on one key at list prices: Nano Banana, GPT Image, Muse Image, FLUX 3, Seedream, Wan 3.0, Seedance 2.5, Gemini Omni, MiniMax H3, and HeyGen Avatar 6 lip sync.",
+    does: "One key for Muse Image 2.0, Muse Video 2.0, Nano Banana, GPT Image, FLUX 3, Seedream, Wan 3.0, Seedance 2.5, Gemini Omni, MiniMax H3 and HeyGen Avatar 6 lip sync.",
     unlocks: ["images", "video"],
     keyUrl: "https://openrouter.ai/settings/keys",
     verify: (key) =>

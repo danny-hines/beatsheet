@@ -23,7 +23,7 @@ const typeOf = (file: string) => TYPES[extname(file).toLowerCase()] ?? "image/jp
 
 /**
  * A size in the aspect asked for, about 1.3 megapixels, in steps of 16: GPT Image makes any such size between 1:3 and
- * 3:1, and Muse Image reads only its shape.
+ * 3:1, and Muse Image 1 reads only its shape.
  */
 export function sizeFor(aspect = "1:1"): string {
   const [w, h] = aspect.split(":").map(Number) as [number, number];
@@ -31,6 +31,24 @@ export function sizeFor(aspect = "1:1"): string {
   const px = 1536 * 864;
   const step = (n: number) => Math.round(n / 16) * 16;
   return `${step(Math.sqrt(px * ratio))}x${step(Math.sqrt(px / ratio))}`;
+}
+
+// Muse Image 2 returns exact pixels at a flat price. Scale both sides of the catalog ratio together,
+// keeping 16px alignment under Meta's 4,608,000 pixel limit (2048 square, 2560×1440 at 16:9).
+export function museImageSize(aspect = "1:1"): string {
+  const [w, h] = aspect.split(":").map(Number) as [number, number];
+  const scale = 16 * Math.floor(2048 / (16 * Math.sqrt(w * h)));
+  return `${w * scale}x${h * scale}`;
+}
+
+/** Translate the numbered roles from castPrompt and setLookRefs for Muse 2. Preserve lettering and raw prompts. */
+export function metaImagePrompt(prompt: string): string {
+  const start = prompt.lastIndexOf("Reference pictures, in order: Image ");
+  if (start < 0) return prompt;
+  const roles = prompt.slice(start)
+    .replace(/(Reference pictures, in order: |; )Image (\d+)(?= (?:is|shows)\b)/g, "$1@Image$2")
+    .replace(/(new look|details) from Image 1\b/g, "$1 from @Image1");
+  return prompt.slice(0, start) + roles;
 }
 
 // OpenAI bills GPT Image by the token, per million: text in, pictures in, the picture out.
@@ -59,7 +77,8 @@ export async function directImage(route: string, model: string, key: string, ask
   if (!base) throw new FalError(`beatsheet can't run ${route} jobs`, true);
   if (route === "gemini") return geminiImage(base, model, key, ask);
   const name = NAMES[route]!;
-  const size = sizeFor(ask.aspect);
+  const muse2 = model === "muse-image-2.0";
+  const size = muse2 ? museImageSize(ask.aspect) : sizeFor(ask.aspect);
   // GPT Image takes options Muse Image refuses (it answers 400 to fields it doesn't know).
   const extra = route === "openai" ? { quality: "medium", output_compression: 92 } : { response_format: "b64_json" };
   const refs = ask.refs ?? [];
@@ -75,7 +94,8 @@ export async function directImage(route: string, model: string, key: string, ask
   } else {
     // Meta's take them as data URLs in JSON.
     const images = refs.map((file) => ({ image_url: `data:${typeOf(file)};base64,${readFileSync(file).toString("base64")}` }));
-    init = { headers: { "content-type": "application/json" }, body: JSON.stringify({ model, prompt: ask.prompt, images, n: 1, size, output_format: "jpeg", ...extra }) };
+    const prompt = muse2 ? metaImagePrompt(ask.prompt) : ask.prompt;
+    init = { headers: { "content-type": "application/json" }, body: JSON.stringify({ model, prompt, images, n: 1, size, output_format: "jpeg", ...extra }) };
   }
 
   let res: Response;

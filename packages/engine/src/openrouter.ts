@@ -20,8 +20,8 @@
  */
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
-import { allVideoUrls, audioLine, cameraLine, FalError, videoRefLines, whole, type FalAsk, type FalRequest } from "./fal.ts";
-import type { DirectOut } from "./direct.ts";
+import { allVideoUrls, audioLine, cameraLine, FalError, metaVideoInput, videoRefLines, whole, type FalAsk, type FalRequest } from "./fal.ts";
+import { metaImagePrompt, type DirectOut } from "./direct.ts";
 
 const API = process.env.BEATSHEET_OPENROUTER ?? "https://openrouter.ai/api/v1";
 
@@ -109,7 +109,7 @@ const imageRef = (url: string) => ({ type: "image_url", image_url: { url } });
 export function openrouterImageInput(shape: string, model: string, ask: FalAsk): Record<string, unknown> {
   const base: Record<string, unknown> = {
     model,
-    prompt: ask.prompt,
+    prompt: model === "meta/muse-image-2" && ask.refs?.length ? metaImagePrompt(ask.prompt) : ask.prompt,
     response_format: "b64_json",
     ...(ask.aspect ? { aspect_ratio: ask.aspect } : {}),
     ...(ask.refs?.length ? { input_references: ask.refs.map(imageRef) } : {}),
@@ -122,7 +122,7 @@ export function openrouterImageInput(shape: string, model: string, ask: FalAsk):
       // 1K tier without output_format (Nano Banana 2.1).
       return { ...base, resolution: "1K" };
     case "openrouter-image-jpeg":
-      // Flat JPEG output without resolution tier (Muse Image).
+      // Both Muse Image versions take aspect_ratio and output_format without a resolution tier.
       return { ...base, output_format: "jpeg" };
     case "openrouter-image-1k-jpeg":
       // 1K JPEG with optional seed (FLUX 3 Image Klein, Seedream 5.5).
@@ -165,6 +165,23 @@ export async function openrouterImage(shape: string, model: string, key: string,
  * video models references are sent only when there is no start frame (matching Runway, Tein and Higgsfield).
  */
 export function openrouterVideoInput(shape: string, model: string, ask: FalAsk): Record<string, unknown> {
+  if (shape === "openrouter-muse-video-2") {
+    // Muse uses numbered references for keyframes. For task=extend the sole video_url
+    // is the previous clip and duration specifies the new segment only.
+    if (ask.start || ask.end) throw new FalError("Guide Muse Video keyframes with @Image1 and @Image2 in References mode.", true);
+    const { prompt, refs, videos, previous, audio, seconds, aspect } = metaVideoInput(ask);
+    if (previous && videos?.length) throw new FalError("Muse Video on OpenRouter takes one clip for an extension. Remove the extra video references.", true);
+    const inputs = [
+      ...(refs ?? []).map(imageRef),
+      ...(previous ? [previous] : videos ?? []).map((url) => ({ type: "video_url", video_url: { url } })),
+      ...(audio ?? []).map((url) => ({ type: "audio_url", audio_url: { url } })),
+    ];
+    return {
+      model, prompt, duration: whole(seconds), resolution: "720p", aspect_ratio: aspect ?? "16:9",
+      ...(previous ? { task: "extend" } : {}),
+      ...(inputs.length ? { input_references: inputs } : {}),
+    };
+  }
   const final = ask.quality === "final";
   const refs = ask.start ? undefined : ask.refs;
   const hasExplicitRoles = /Reference pictures, in order:\s*Image \d+ is\b/.test(ask.prompt);
@@ -309,7 +326,8 @@ export type OpenRouterStatus =
  * back to the authenticated `/videos/{id}/content` stream) and exact `usage.cost`.
  */
 export async function openrouterStatus(key: string, req: FalRequest): Promise<OpenRouterStatus> {
-  const r = await call(key, `/videos/${req.id}`);
+  // Each poll needs a fresh status, including the current signed link on completion.
+  const r = await call(key, `/videos/${req.id}`, { cache: "no-store" });
   if (r.status === "pending") return { state: "queued" };
   if (r.status === "in_progress" || r.status === "processing") return { state: "running" };
   const usd = costOf(r.usage);

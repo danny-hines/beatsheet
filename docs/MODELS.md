@@ -2,7 +2,65 @@
 
 What we know about the image and video models beatsheet could use, and what we think about each kind of shot, so the catalog (`packages/schema/src/catalog.ts`), Auto's ranking and the make skill can follow. Read on 2 November 2026; prices and leaderboards move monthly, so check a model's own page before you change its entry. The craft of prompting each model is in the make skill's [models.md](../.agents/skills/make/models.md).
 
-What beatsheet offers today is the catalog. This page is the field around it and our opinions, marked with how sure we are. Our own side-by-side tests (at the end) haven't been run yet; when they are, their results outrank everything below. The first evidence from a real project is in [From real work](#from-real-work).
+What beatsheet offers today is the catalog. This page is the field around it and our opinions, marked with how sure we are. The Muse test below covers one shot. The broader comparison proposed at the end is still open. The first evidence from a real project is in [From real work](#from-real-work).
+
+## December 16, 2026 · Muse Image 2.0 and Muse Video 2.0
+
+Connect a [Meta](https://dev.meta.ai/platform/settings/api-keys), [fal](https://fal.ai/dashboard/keys) or [OpenRouter](https://openrouter.ai/settings/keys) API key in **Settings → Media services**. Each works independently of Muse Code. Pick the model and provider in Make, or pass its beatsheet ID with `via: "meta"`, `via: "fal"` or `via: "openrouter"`. Preview one take with `plan_generation` and check the billed duration, including any extra frames for trimming. These are [Meta’s list prices](https://dev.meta.ai/docs/pricing-rate-limits). We also ran a live comparison using the same two boards on both models.
+
+| Model | Use it for | Price |
+|---|---|---|
+| [Muse Image 2.0](https://dev.meta.ai/docs/muse-image) · `muse-image-2` | Generate, edit or combine up to ten pictures. Assign roles in order with `@Image1`, `@Image2` and so on. Meta and fal accept exact dimensions, for example 2560×1440 for a 16:9 board. OpenRouter takes an aspect ratio. The older `muse-image` still selects version 1.0 on Meta. | $0.01 per image |
+| [Muse Video 2.0](https://dev.meta.ai/docs/muse-video) · `muse-video-2` | Text, images, video edits, camera or motion references, and continuations. Both roughs and finals are 4–30 whole seconds at 720p, 24 fps, with sound. Choose 16:9, 9:16, 4:3, 3:4, 1:1 or 21:9. | $0.08 per second of **both input and output video**. A 6 s output with 4 s of video input costs $0.80. |
+
+**Choosing a provider.** The three API providers list the same unit prices. Existing preferences in Settings → Making guide Auto. Choose a specific provider to use its key.
+
+- [fal](https://fal.ai/learn/devs/muse-image-2-and-muse-video-2) has separate endpoints for image generation and editing, plus five video modes. A single `start` uses [image-to-video](https://fal.ai/models/meta/muse-video-2/image-to-video/api). Use References mode to combine a board with pictures, clips or sound. Audio references can run up to 30 seconds each.
+- [OpenRouter](https://openrouter.ai/meta) accepts pictures inline for both models. With [Muse Video 2](https://openrouter.ai/meta/muse-video-2), local video and audio references need [temporary public HTTPS links](https://openrouter.ai/docs/guides/overview/multimodal/video-generation). Beatsheet can upload those files through a connected fal or Higgsfield account. Tein can also host video. Text and picture inputs need only the OpenRouter key.
+
+**Keyframes.** In References mode, use up to 20 pictures for people, objects, places, style and [keyframes](https://dev.meta.ai/docs/skills/muse-video-2-guide.md). Longer takes may fit fewer pictures. Try “Open on @Image1. Follow the train around the bend, passing @Image2 at five seconds and ending on @Image3.” These are visual targets. Only fal has a separate start-frame input. All providers use a reference to guide the ending.
+
+**Editing and continuing.** In Studio, open **References → Reference clips** and choose footage from the Library. Trim the range and choose whether to include its sound. In the API, use `videoRefs: [{ kind: "clip", asset: "train" }]`. Describe what changes in `@Video1`. A camera clip or video blockout takes the first of five video slots. For a continuation, use `extend: { asset: "take" }`. By default beatsheet sends the last four seconds. Call the source “the previous video” and describe the next action. [fal](https://fal.ai/models/meta/muse-video-2/continue-video/api) and [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/video-generation#editing-and-extending-videos) accept a single source clip with optional pictures and audio. Meta and Muse Code have a separate slot for the source, so additional clips still start at `@Video1`. Only the new footage comes back.
+
+**Input limits.** Every video input must be at least 4 s, with at most 30 s across all clips including the continuation. beatsheet converts them to 24 fps and a [supported size](https://dev.meta.ai/docs/api-reference/videos/schemas), matching the output shape for a continuation. Up to five audio references (128 MiB total) can guide dialogue, voices, ambience or music. Use `@Audio1` for the first. A continuation cannot copy an exact soundtrack. Keep the original track in the edit when precise sound matters.
+
+**Availability.** [Meta’s geographic policy](https://dev.meta.ai/legal/geographic-use-policy) excludes Illinois and Texas for Muse Video 2, including integrated products.
+
+**People.** Face references are supported. [Meta requires consent](https://dev.meta.ai/legal/acceptable-use-policy) for an identifiable person’s voice or likeness and verifiable consent for anyone under 18. [Video safety checks](https://dev.meta.ai/docs/muse-video) cover the prompt, references and result. They block A-list celebrities, national politicians, iconic major-studio characters, sexual or humiliating depictions of real people, and realistic deception such as fake endorsements. Identity and voice can drift even with references.
+
+**Muse Code subscriptions.** Select `via: "muse-code"` for either model when the corresponding built-in tool is available in Muse Code 1.5.0 or later. [Meta’s cookbook](https://github.com/meta-models/meta-model-cookbook/tree/main/09_muse_image_video/05_muse_code_image_tool) shows how the CLI takes reference files. Image framing is a prompt hint. Use Meta or fal for exact dimensions. [Subscription video](https://dev.meta.ai/docs/muse-code/video-generation) uses shared plan allowance and requires a team without zero data retention. [Meta’s terms, §3.2–3.3](https://dev.meta.ai/legal/terms-of-service) limit subscription credentials to the coding harness. If the built-in video tool is off, eligible accounts can opt in under **Settings → Making → Use Muse Code’s experimental video tool in Beatsheet**. This only affects Muse Code runs that Beatsheet launches for media. A plan request stays on the plan if the tool fails.
+
+### Live API check · fal and OpenRouter
+
+We used the same still prompt for a red paper sailboat on a pool. Each provider animated its own board. Both clips played for four seconds at 1280×720 and 24 fps with stereo audio. Beatsheet recorded $0.01 per image and $0.32 per clip, or $0.66 total.
+
+| Provider | Muse Image 2.0 output | Muse Video 2.0 input | Time to video |
+|---|---|---|---|
+| fal | 2560×1440 JPEG | Dedicated first frame | 2 min |
+| OpenRouter | 2048×1152 JPEG | One inline reference with “Open on @Image1.” | 28 min |
+
+These times include queueing and download for one request each. Both boats moved to the right and produced a wake. The water texture changed slightly even with fal’s dedicated first frame. Check the opening against the board before cutting on a match.
+
+### Field test · The Last Ferry
+
+We made one four-second take per route from the same two boards of a fictional courier. She walks along a wet pier, lowers a red suitcase and turns toward a ferry. Each route received the same ordered pictures and action prompt in References mode. Beatsheet added the provider’s reference instructions. All three clips retained the courier, yellow coat, suitcase, fixed view and landing pose. We compared timing and composition. The difference in resolution limits any comparison of sharpness.
+
+| Test | Result | Estimated cost |
+|---|---|---|
+| Muse Image 2.0 via Meta | One original and one edit at 2560×1440. The edit changed the position and pose while keeping the harbor, lighting and wardrobe. | $0.02 |
+| Muse Image 2.0 via Muse Code | A close-up from the first board kept the red case, coat and wet pier. The requested 16:9 composition returned at 1536×1024 (3:2). | Shared plan allowance |
+| Muse Video 2.0 via Meta | 96 frames at 720p. The suitcase reached its final horizontal position around 1.75 s. The second half left room for the turn and a hold. | $0.32 |
+| Muse Video 2.0 via Muse Code | 96 frames at 720p with sound. The case reached its final horizontal position around 1.67 s. Tested with the experimental video tool enabled in Muse Code 1.5.0. | Shared plan allowance |
+| Seedance 2.5 draft via fal | 97 frames at 480p. The suitcase reached its final horizontal position around 2.33 s. More time went to the walk. | $0.882 |
+| Muse Video edit via Meta | Strong gouache texture. The case settled three frames later than in the source. The audio changed despite a request to preserve it. | $0.64 |
+| Seedance 2.5 edit via fal | Same source and gouache prompt. The case settled one frame earlier than in the source. The audio was close, and the edit added rings of water on the pier around the courier’s steps. | $1.055 |
+| Muse Video continuation via Meta | Four more seconds. The courier lifted her hand and the ferry lamp brightened. The case stayed in place. The frames on either side of the join scored 0.986 SSIM at 640×360. | $0.64 |
+
+We tracked the median horizontal position of the red case pixels at 24 fps. Arrival means the first frame after which that position remained within 2.5% of frame width of its final value. This measures horizontal position only. The wheels may touch down later. For both edits we supplied the first Meta video with its sound. Zero-lag waveform correlation with the source was 0.03 for Muse and 0.89 for Seedance after decoding to mono at 24 kHz. Keep the original track when exact sound matters.
+
+For similar shots, try Muse first for close board matching or a longer hold. Give explicit timing if the walk should fill the shot. Try Seedance for motion transfer. A single setup gives too little evidence to change the global model ranking. Estimated API spend for the test was $3.56. OpenRouter rejected a fictional board as a possible real person, so the Seedance test used fal.
+
+OpenRouter rejected the synthetic face on this pair of boards. fal accepted the same images. These results concern one fictional character and say nothing about permission to use a real person’s likeness.
 
 ## December 13, 2026 · New fal options
 

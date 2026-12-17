@@ -5,7 +5,7 @@
  * camera blockout beside it.
  */
 import { useEffect, useState } from "react";
-import type { MakeAsk, MakeDraft, MakeJob } from "@beatsheet/engine";
+import type { MakeAsk, MakeDraft, MakeEstimate, MakeJob } from "@beatsheet/engine";
 import {
   aspectOf,
   blockoutDuration,
@@ -25,6 +25,7 @@ import {
   type Project,
   type Quality,
   type Shot,
+  type VideoRef,
 } from "@beatsheet/schema";
 import { useDismissedJobs } from "../dismissedJobs";
 import { ASSET_DRAG, FIDELITY_LABEL, hideBroken, posterUrl, projectFileUrl, proxyUrl, putInShot, round2, timeAgo } from "../lib";
@@ -69,6 +70,9 @@ export function draftFromAssetOrJob(a?: Asset, job?: MakeJob, shotId?: string): 
     speech?: unknown;
     clip?: unknown;
     audioRefs?: AudioRef[];
+    videoRefs?: VideoRef[];
+    aspect?: string;
+    shotSeconds?: number;
   };
   const prompt = job?.request.prompt ?? params.prompt ?? a?.provenance?.prompt ?? "";
   const model = job?.model ?? params.model;
@@ -80,10 +84,15 @@ export function draftFromAssetOrJob(a?: Asset, job?: MakeJob, shotId?: string): 
   const speech = job?.request.speech ?? params.speech;
   const clip = job?.request.clip ?? params.clip;
   const audioRefs = job?.request.audioRefs ?? params.audioRefs;
+  const videoRefs = job?.request.videoRefs ?? params.videoRefs;
   const start = job?.request.start ?? params.start;
   const end = job?.request.end ?? params.end;
-  const audioAssetIds = new Set((audioRefs ?? []).flatMap((x) => ("asset" in x ? [x.asset] : [])));
-  const refs = job?.request.refs ?? a?.provenance?.refs?.filter((id) => !audioAssetIds.has(id));
+  // Provenance lists all source assets together. Keep trimmed clips in their own ordered slots.
+  const mediaIds = new Set([...(audioRefs ?? []), ...(videoRefs ?? [])].flatMap((x) => ("asset" in x ? [x.asset] : [])));
+  const refs = job?.request.refs ?? a?.provenance?.refs?.filter((id) => !mediaIds.has(id));
+  const aspect = job?.request.aspect ?? params.aspect;
+  // Reuse the requested length before the provider's extra handles are added again.
+  const seconds = job?.request.shotSeconds ?? params.shotSeconds ?? job?.request.seconds ?? (a?.duration ? Math.round(a.duration) : undefined);
 
   let inputMode: MakeDraft["inputMode"] = op === "image" ? (refs?.length ? "refs" : "text") : "board";
   let useBlockout = false;
@@ -104,7 +113,7 @@ export function draftFromAssetOrJob(a?: Asset, job?: MakeJob, shotId?: string): 
       inputMode = "speech";
     } else if (start) {
       inputMode = "board";
-    } else if (refs?.length || audioRefs?.length) {
+    } else if (refs?.length || audioRefs?.length || videoRefs?.length) {
       inputMode = "refs";
     } else {
       inputMode = "text";
@@ -122,14 +131,14 @@ export function draftFromAssetOrJob(a?: Asset, job?: MakeJob, shotId?: string): 
       shot,
       ...(start ? { start } : {}),
       ...(end ? { end } : {}),
-      ...(refs?.length ? { refs } : {}),
-      ...(audioRefs?.length ? { audioRefs } : {}),
+      ...(refs?.length || videoRefs?.length ? { refs: refs ?? [] } : {}),
+      ...(op === "video" ? { audioRefs: audioRefs ?? [], videoRefs: videoRefs ?? [] } : {}),
       ...(useBlockout ? { useBlockout } : {}),
       ...(blockoutMode ? { blockoutMode } : {}),
       ...(drive ? { drive } : {}),
       ...(speech ? { speech: true, speechDub: !!clip } : {}),
-      ...(job?.request.seconds ? { seconds: job.request.seconds } : a?.duration ? { seconds: Math.round(a.duration) } : {}),
-      ...(job?.request.aspect ? { aspect: job.request.aspect } : {}),
+      ...(seconds ? { seconds } : {}),
+      ...(aspect ? { aspect } : {}),
       count: 1,
     },
     ...(legacyCut ? { legacyCut } : {}),
@@ -153,7 +162,23 @@ export function passShots(p: Project, op: MakeOp, quality: Quality): Shot[] {
   });
 }
 
-type Estimate = { rows: { model: string; label: string; usd: number; made: number; unfit: { shot?: string; reason: string }[] }[]; auto: { usd: number; made: number }; problems: { shot?: string; reason: string }[] };
+type PassQuote = MakeEstimate["auto"];
+
+/** Auto can use a different subscription per shot. Keep those choices even when a plan goes offline. */
+export function pinPassPlans(asks: MakeAsk[], onPlan: PassQuote["onPlan"]): MakeAsk[] {
+  return asks.map((ask) => {
+    if (!onPlan || !ask.shot || !Object.hasOwn(onPlan, ask.shot)) return ask;
+    return { ...ask, ...onPlan[ask.shot] };
+  });
+}
+
+export function passCost({ usd, made, onPlan }: PassQuote): string {
+  const plans = Object.values(onPlan ?? {});
+  if (!plans.length) return usd ? money(usd) : "on your graphics card";
+  const allowance = plans.every((p) => p.via === "muse-code") ? "Muse Code" : "your plan";
+  if (usd) return `${money(usd)} + ${allowance}`;
+  return plans.length === made ? `on ${allowance}` : `on ${allowance} + your graphics card`;
+}
 
 /**
  * A pass over the cut: takes for every shot that needs one, each from its own description, at the shot's length and
@@ -182,7 +207,7 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
     return { op, cut: cutId, shot: s.id, count, ...(model ? { model } : {}), ...(video ? { quality, start: "board" } : {}) };
   });
   const key = JSON.stringify(asks.map((a) => ({ ...a, model: undefined })));
-  const [est, setEst] = useState<Estimate>();
+  const [est, setEst] = useState<MakeEstimate>();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -191,7 +216,7 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
     if (!plain.length) return;
     let live = true;
     void fetch(`/api/projects/${projectId}/make/estimate`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ asks: plain }) })
-      .then((r) => r.json() as Promise<Estimate>)
+      .then((r) => r.json() as Promise<MakeEstimate>)
       .then((e) => live && setEst(e))
       .catch(() => {});
     return () => void (live = false);
@@ -200,12 +225,12 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
   const all = shots.length;
   // Only a model that can make every shot in the pass; Auto picks per shot.
   const ok = !!est && (model ? row?.made === all : est.auto.made === all);
-  const usd = model ? row?.usd : est?.auto.usd;
+  const quote = model ? row : est?.auto;
   const make = async () => {
     setError("");
     setSending(true);
     try {
-      const res = await fetch(`/api/projects/${projectId}/make`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ asks }) });
+      const res = await fetch(`/api/projects/${projectId}/make`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ asks: pinPassPlans(asks, quote?.onPlan) }) });
       const j = (await res.json()) as { jobs?: MakeJob[]; error?: string };
       if (!res.ok || !j.jobs) throw new Error(j.error ?? `${res.status}`);
       onStarted(j.jobs);
@@ -217,7 +242,7 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
     }
   };
   const what = video ? `${quality} ${count === 1 ? "clip" : "clips"}` : count === 1 ? "still" : "stills";
-  const short = (r: Estimate["rows"][number]) => `${r.label} · ${r.made === all ? money(r.usd) : `can make ${r.made} of ${all}`}`;
+  const short = (r: PassQuote) => r.made === all ? passCost(r) : `can make ${r.made} of ${all}`;
   return (
     <section className="make-pass">
       <div className="make-row">
@@ -287,13 +312,13 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
               ))}
             </select>
             <select value={model ?? ""} onChange={(e) => setModel(e.target.value)} aria-label="Model" title="Which model makes them">
-              <option value="">{est ? `Auto · ${est.auto.made === all ? money(est.auto.usd) : `can make ${est.auto.made} of ${all}`}` : "Auto"}</option>
+              <option value="">{est ? `Auto · ${short(est.auto)}` : "Auto"}</option>
               {est?.rows
                 .filter((r) => r.made > 0)
                 .sort((a, b) => b.made - a.made || a.usd - b.usd)
                 .map((r) => (
                   <option key={r.model} value={r.model} disabled={r.made !== all}>
-                    {short(r)}
+                    {r.label} · {short(r)}
                   </option>
                 ))}
             </select>
@@ -306,7 +331,7 @@ function Pass({ start, onStarted, onClose }: { start: { op: MakeOp; quality: Qua
       <div className="make-row">
         <button className="primary" disabled={!all || !ok || sending} onClick={() => void make()}>
           {allDrafts ? `Finalize ${all} draft${all === 1 ? "" : "s"} at 1080p` : `Make ${count} ${what} for each of ${all} shot${all === 1 ? "" : "s"}`}
-          {usd !== undefined && ok ? ` · ${usd === 0 ? (CATALOG.find((m) => m.id === model)?.routes.every((r) => r.via === "comfy") ? "on your graphics card" : "on your plan") : money(usd)}` : ""}
+          {quote && ok ? ` · ${passCost(quote)}` : ""}
         </button>
         {error && <span className="warn small">{error}</span>}
       </div>

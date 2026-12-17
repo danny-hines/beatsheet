@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
 import { aspectOf, CATALOG, type AudioRefRole, type MakeRequest, type Quality } from "@beatsheet/schema";
-import { sizeFor } from "./direct.ts";
+import { metaImagePrompt, museImageSize, sizeFor } from "./direct.ts";
 
 const QUEUE = process.env.BEATSHEET_FAL_QUEUE ?? "https://queue.fal.run";
 const REST = process.env.BEATSHEET_FAL_REST ?? "https://rest.fal.ai";
@@ -237,6 +237,32 @@ export const audioLine = (refs: FalAsk["audioRefs"], name: (n: number, total: nu
   return ` ${parts.join(" ")}`;
 };
 
+export type MetaAsk = {
+  prompt: string;
+  aspect?: string;
+  seconds: number;
+  refs?: string[];
+  videos?: string[];
+  previous?: string;
+  audio?: string[];
+};
+
+/** Keep Muse's numbered references and prompt identical across routes, in previews and at submission. */
+export function metaVideoInput(ask: FalAsk): MetaAsk {
+  const { camera, videoRefs, audioRefs } = ask;
+  const previous = camera?.kind === "extend" ? camera.url : undefined;
+  const videos = videoRefs?.map((v) => v.url) ?? [];
+  if (camera && !previous) videos.unshift(camera.url);
+  const notes = [
+    camera && !previous ? cameraLine(camera, "@Video1") : "",
+    videoRefLines(videoRefs, camera && !previous ? 2 : 1, (n) => `@Video${n}`),
+    audioLine(audioRefs, (n) => `@Audio${n}`),
+  ].join("").trim();
+  // Put automatic directions first. Meta reads certain audio-copy instructions only at the very end.
+  const prompt = [notes, metaImagePrompt(ask.prompt)].filter(Boolean).join("\n");
+  return { prompt, aspect: ask.aspect, seconds: ask.seconds ?? 5, refs: ask.refs, videos, previous, audio: audioRefs?.map((a) => a.url) };
+}
+
 /** HappyWan, MAGI-2 and FLUX 3.1 count images, videos and audio separately, starting at 1. */
 function numberedPrompt(ask: FalAsk): string {
   // A camera sheet already has its own direction. castPrompt numbers any cast pictures from Image 2.
@@ -266,6 +292,37 @@ export const wanFrames = (seconds: number) => Math.min(161, Math.max(17, Math.ce
 /** Turns a request into a family of models' own inputs (from each model's page on fal). */
 export function falInput(shape: string, ask: FalAsk): Record<string, unknown> {
   switch (shape) {
+    case "muse-image-2": {
+      // fal.ai/models/meta/muse-image-2 and /edit both accept Meta's exact canvas dimensions.
+      const [width, height] = museImageSize(ask.aspect).split("x").map(Number);
+      return {
+        prompt: ask.refs?.length ? metaImagePrompt(ask.prompt) : ask.prompt,
+        image_size: { width, height },
+        num_images: 1,
+        output_format: "jpeg",
+        ...(ask.refs?.length ? { image_urls: ask.refs } : {}),
+      };
+    }
+    case "muse-video-2": {
+      // fal.ai/models/meta/muse-video-2 has five endpoints. Only image-to-video has a start
+      // frame. Continue uses a single source clip, while video-to-video takes an ordered list.
+      const { prompt, seconds, aspect, refs, videos, previous, audio } = metaVideoInput(ask);
+      if (ask.end) throw new FalError("Muse Video on fal takes an end image as a reference only.", true);
+      if (ask.start && (refs?.length || audio?.length || videos?.length || previous))
+        throw new FalError("Muse Video on fal takes a start frame by itself. Use reference images to combine it with other guides.", true);
+      if (previous && videos?.length) throw new FalError("Muse Video on fal can continue one clip without additional video references.", true);
+      return {
+        prompt,
+        duration: whole(seconds),
+        resolution: "720p",
+        ...(aspect ? { aspect_ratio: aspect } : {}),
+        ...(ask.start ? { image_url: ask.start } : {}),
+        ...(refs?.length ? { reference_image_urls: refs } : {}),
+        ...(audio?.length ? { reference_audio_urls: audio } : {}),
+        ...(previous ? { video_url: previous } : {}),
+        ...(videos?.length ? { video_urls: videos } : {}),
+      };
+    }
     case "nano-banana":
       return {
         prompt: ask.prompt,

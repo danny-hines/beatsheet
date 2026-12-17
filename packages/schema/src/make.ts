@@ -43,10 +43,21 @@ export type MakeOp = (typeof MAKE_OPS)[number];
 export type RequestShape = "text" | "start" | "refs" | "drive" | "talk" | "dub" | "camera" | "edit" | "extend" | "finalize";
 
 /** Limits on reference audio clips a video model (or one of its routes) accepts on reference-to-video. */
-export type AudioTake = { max: number; minSeconds: number; maxSeconds: number; maxTotalSeconds: number };
+export type AudioTake = { max: number; minSeconds: number } & (
+  | { maxSeconds: number; maxTotalSeconds: number; maxTotalMiB?: never }
+  // A byte budget is checked on the actual encoded files in the engine.
+  | { maxTotalMiB: number; maxSeconds?: never; maxTotalSeconds?: never }
+);
 
 /** What it takes here, when that's less than the model takes elsewhere: no end frame, fewer references, tighter or no audio references. */
-export type RouteTakes = { end?: boolean; refs?: number; audio?: AudioTake | false };
+export type RouteTakes = {
+  start?: boolean;
+  end?: boolean;
+  refs?: number;
+  audio?: AudioTake | false;
+  /** Whether a continuation accepts other video references alongside its source clip. */
+  extendWithVideoRefs?: boolean;
+};
 
 /** How a model prefers character face + outfit ingredients to be packaged at dispatch time. */
 export type CastPackStrategy = "split-360" | "split-single" | "combined";
@@ -175,6 +186,8 @@ export type CatalogModel = {
     maxVideos?: number;
     /** Total across all reference videos, including a camera clip or a native edit/extension source. */
     maxVideoSeconds?: number;
+    /** Extension uses a separate previous clip alongside normal references and an explicit output aspect. */
+    previousVideo?: boolean;
     /** Shared budget across pictures, videos and audio clips. */
     maxTotalRefs?: number;
     audio?: AudioTake;
@@ -586,17 +599,25 @@ function aspectFor(model: CatalogModel, wanted: string | undefined): { aspect?: 
   return { why: { kind: "fit", reason: `Makes ${list(model.aspects)}, not ${wanted}` } };
 }
 
+/** Muse accepts whole 24 fps frames. Stay within the selected range even at the 30-second input limit. */
+export const museVideoFrames = (seconds: number) => Math.floor((seconds + 1e-6) * 24);
+
+// All Muse routes use the same 24 fps preparation and bill for the frames actually sent.
+const isMuseVideo = (route: Partial<Pick<ModelRoute, "via" | "shape">>) =>
+  route.via === "meta" || route.via === "muse-code" || route.shape === "muse-video-2" || route.shape === "openrouter-muse-video-2";
+
 /**
  * Total duration of the reference videos the adapter sends. Each route's existing video rate and minimum
  * apply to the combined estimate. The engine resolves full-asset references to source ranges before fitting.
  */
-export function referenceVideoSeconds(route: Pick<ModelRoute, "voiceVideoFallback">, req: Pick<MakeRequest, "camera" | "videoRefs" | "audioRefs" | "draft">): number | undefined {
+export function referenceVideoSeconds(route: Partial<Pick<ModelRoute, "via" | "shape" | "voiceVideoFallback">>, req: Pick<MakeRequest, "camera" | "videoRefs" | "audioRefs" | "draft">): number | undefined {
   if (req.draft) return req.draft.cameraSeconds;
+  const sent = (seconds: number) => isMuseVideo(route) ? museVideoFrames(seconds) / 24 : seconds;
   const cam = req.camera;
-  let duration = cam && !isCameraSheet(cam) && cam.to > cam.from ? cam.to - cam.from : 0;
+  let duration = cam && !isCameraSheet(cam) && cam.to > cam.from ? sent(cam.to - cam.from) : 0;
   if (Array.isArray(req.videoRefs)) {
     for (const ref of req.videoRefs) {
-      if (ref?.to !== undefined && ref.to > (ref.from ?? 0)) duration += ref.to - (ref.from ?? 0);
+      if (ref?.to !== undefined && ref.to > (ref.from ?? 0)) duration += sent(ref.to - (ref.from ?? 0));
     }
   }
   // Tein receives each voice as a separate whole-second reference clip (wrapAudioAsBlackVideo).
@@ -618,7 +639,10 @@ function costOn(route: ModelRoute, op: MakeOp, shape: RequestShape, seconds: num
   const basePerSecond = (quality === "final" ? rate.finalPerSecond : undefined) ?? rate.perSecond;
   const perSecond = basePerSecond !== undefined && shape === "finalize" && route.draft?.discount ? basePerSecond * (1 - route.draft.discount) : basePerSecond;
   const withClip = cameraSeconds !== undefined && route.price.camera && !route.price.camera.takeOnly;
-  const billed = seconds === undefined ? undefined : withClip ? billedWithClip(seconds, cameraSeconds!, route.price.camera!.least) : seconds;
+  let billed = seconds;
+  if (seconds !== undefined && withClip) {
+    billed = isMuseVideo(route) ? seconds + cameraSeconds : billedWithClip(seconds, cameraSeconds, route.price.camera!.least);
+  }
   const each = op === "image" ? route.price.perImage : perSecond !== undefined && billed !== undefined ? Math.max(route.price.minimum ?? 0, perSecond * billed) : undefined;
   return each === undefined ? undefined : Math.round(each * count * 1000) / 1000;
 }
@@ -642,13 +666,13 @@ function checkAudioRefs(refs: AudioRef[], takes: AudioTake, tolerance = 0.05): E
   for (const a of refs) {
     const dur = Math.max(0, a.to - a.from);
     if (!Number.isFinite(dur) || dur <= 0) return { kind: "fit", reason: "Reference audio stretch has zero length" };
-    if (dur > takes.maxSeconds + tolerance) {
+    if (takes.maxSeconds !== undefined && dur > takes.maxSeconds + tolerance) {
       return { kind: "fit", reason: `Each audio reference can be up to ${seconds1(takes.maxSeconds)}; this has ${seconds1(dur)}`, fix: "split" };
     }
     // Clips shorter than minSeconds are padded with silence by the engine, so count their padded duration against the total.
     total += Math.max(takes.minSeconds, dur);
   }
-  if (total > takes.maxTotalSeconds + tolerance) {
+  if (takes.maxTotalSeconds !== undefined && total > takes.maxTotalSeconds + tolerance) {
     return { kind: "fit", reason: `Audio references total up to ${seconds1(takes.maxTotalSeconds)}; these total ${seconds1(total)}`, fix: "split" };
   }
   return undefined;
@@ -722,6 +746,9 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   if (req.speech && !req.clip && !model.takes.start) return no({ kind: "fit", reason: "Changes the mouths in a clip: say which clip (the take the shot shows)" });
   if (req.speech && !req.clip && !req.start) return no({ kind: "fit", reason: "Needs a picture of who speaks: start from the shot's board" });
   if (req.clip && req.start) return no({ kind: "fit", reason: "Changes the mouths in a clip, so it doesn't start from a picture as well" });
+  if (model.id === "muse-video-2" && (req.end || (req.start && model.routes.find((r) => r.via === req.via)?.takes?.start === false))) {
+    return no({ kind: "fit", reason: "Only fal takes a single start picture for Muse Video. To guide opening and closing frames, put pictures in refs and name them in the prompt, starting with @Image1." });
+  }
   const strictLimits = model.takes.maxVideoSeconds !== undefined || model.takes.maxTotalRefs !== undefined;
   const tolerance = strictLimits ? 1e-6 : 0.05;
   const audioRefs = req.audioRefs?.length ? req.audioRefs : undefined;
@@ -739,7 +766,8 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   const shape = shapeOf(req, model);
   const sourceBased = shape === "extend" || shape === "edit";
   if (sourceBased && followed === undefined) return no({ kind: "fit", reason: "A native edit or extension needs a source video" });
-  if (shape === "extend" && (refs || audioRefs)) {
+  const previous = shape === "extend" && model.takes.previousVideo;
+  if (shape === "extend" && !previous && (refs || audioRefs)) {
     return no({ kind: "fit", reason: "Native extension takes videos only. Remove picture and audio references or use reference generation.", fix: "drop-refs" });
   }
   const allRefs = refs + videoCount + (audioRefs?.length ?? 0);
@@ -752,8 +780,9 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     const takes = model.takes.camera;
     if (!takes) return no({ kind: "fit", reason: req.camera ? "Doesn't keep the camera of a clip it's given" : "Doesn't take reference videos" });
     const maxVids = model.takes.maxVideos ?? 1;
-    if (videoCount > maxVids) {
-      return no({ kind: "fit", reason: `Takes up to ${maxVids} reference video${maxVids === 1 ? "" : "s"}; this has ${videoCount}` });
+    const referenceCount = videoCount - (previous ? 1 : 0);
+    if (referenceCount > maxVids) {
+      return no({ kind: "fit", reason: `Takes up to ${maxVids} reference video${maxVids === 1 ? "" : "s"}; this has ${referenceCount}` });
     }
     // The engine resolves full-asset references into stretches before fitting. Enforce both per-clip and shared
     // limits for models that have them, counting a camera video once and a storyboard sheet as a picture.
@@ -819,7 +848,7 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
   }
   let aspect: string | undefined;
   // Locked frames and source edits determine their own aspect.
-  if (!req.start && !req.end && !sourceBased) {
+  if (!req.start && !req.end && (!sourceBased || previous)) {
     const a = aspectFor(model, req.aspect);
     if ("why" in a) return no(a.why);
     aspect = a.aspect;
@@ -860,12 +889,17 @@ export function fitModel(model: CatalogModel, req: MakeRequest, services: Record
     }
     return false;
   };
-  const takesHere = (r: ModelRoute) => (!req.end || r.takes?.end !== false) && totalImages <= (r.takes?.refs ?? maxRefs) && takesAudioHere(r);
+  const extraVideos = shape === "extend" && !!req.videoRefs?.length;
+  const takesHere = (r: ModelRoute) => (!req.end || r.takes?.end !== false) && totalImages <= (r.takes?.refs ?? maxRefs) &&
+    (!extraVideos || r.takes?.extendWithVideoRefs !== false) && takesAudioHere(r);
   const offered = there.filter(takesHere);
   if (!offered.length) {
     const elsewhere = [...new Set(model.routes.filter((r) => r.endpoints[shape] && !refuses(r) && takesHere(r)).map((r) => state(r).label))];
     const places = list([...new Set(there.map((r) => state(r).label))]);
     const alt = elsewhere.length ? `; it does on ${list(elsewhere)}` : "";
+    if (extraVideos && there.every((r) => r.takes?.extendWithVideoRefs === false)) {
+      return no({ kind: "fit", reason: `Continuation on ${places} takes one source clip. Remove additional video references.`, fix: "drop-refs" });
+    }
     if (audioRefs && there.every((r) => !takesAudioHere(r))) {
       if (there.every((r) => audioOn(r) === false)) return no({ kind: "fit", reason: `Doesn't take reference audio on ${places}${alt}` });
       const firstLimit = there.map(audioOn).find((t): t is AudioTake => !!t);
@@ -2704,9 +2738,9 @@ const EXTEND_GUIDE: Record<ExtendMode, string> = {
  * Builds Shotcaller's Continuity Paragraph for extending an existing video asset cleanly from its final frame and
  * trailing momentum, guarding against frozen opening holds and invented bystanders.
  */
-export function extendPromptFor(mode: ExtendMode = "carry-on", detail?: string): string {
+export function extendPromptFor(mode: ExtendMode = "carry-on", detail?: string, source: "clip" | "video" = "clip"): string {
   const parts = [
-    `Seamless continuation picking up unbroken from the exact final frame and trailing motion of the previous clip. No reset, no re-establish, no jump cut, no new scene.`,
+    `Seamless continuation picking up unbroken from the exact final frame and trailing motion of the previous ${source}. No reset, no re-establish, no jump cut, no new scene.`,
     EXTEND_GUIDE[mode],
     detail?.trim(),
     "Keep identical lighting, weather/wind movement, wardrobe, props and room layout; nobody else enters the frame unless explicitly described.",

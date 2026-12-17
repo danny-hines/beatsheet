@@ -127,8 +127,9 @@ import {
   type ComfyPrompt,
 } from "./comfy.ts";
 import { wrapAudioAsBlackVideo } from "./audio.ts";
-import { DIRECT, directImage } from "./direct.ts";
-import { PLAN_ROUTES, planImage, planStates } from "./plans.ts";
+import { DIRECT, directImage, metaImagePrompt } from "./direct.ts";
+import { downloadMeta, MetaGenerationFailed, metaRemote, MetaSubmissionUnknown, metaVideoFilter, metaVideoInput, pollMeta, submitMeta } from "./meta.ts";
+import { PLAN_ROUTES, museCodeImagePrompt, planImage, planStates, planVideo } from "./plans.ts";
 import { falCancel, FalError, falInput, falOutput, falResult, falStatus, falSubmit, falUpload, SHEET_LINE, takesSeed, type CameraKind, type FalAudioRef, type FalRequest, type FalVideoRef } from "./fal.ts";
 import { teinCancel, teinInput, teinStatus, teinSubmit, teinUpload } from "./tein.ts";
 import { runwayCancel, runwayInput, runwayStatus, runwaySubmit, runwayUpload } from "./runway.ts";
@@ -243,6 +244,8 @@ export type MakeJob = {
   status: "queued" | "running" | "done" | "failed" | "canceled";
   /** The service's request, once it's been sent. */
   remote?: FalRequest;
+  /** Final words after provider-specific reference labels. Keep request.sent reusable on a retry. */
+  providerPrompt?: string;
   /**
    * The idempotency key a request to Tein goes with, saved before it's sent: sent again after a crash or a lost
    * answer, Tein gives the first request's job, not a second one to pay for.
@@ -270,6 +273,8 @@ export type MakeJob = {
 const counts = (j: MakeJob) => j.charged || (j.status !== "failed" && j.status !== "canceled");
 
 const POLL_MS = Number(process.env.BEATSHEET_MAKE_POLL_MS ?? 3000);
+// Meta recommends polling every 10–20 seconds. Other providers can keep moving in between.
+const META_POLL_MS = Number(process.env.BEATSHEET_MAKE_POLL_MS ?? 10_000);
 /** A lock nobody has touched for this long belongs to a process that stopped. */
 const STALE_MS = 60_000;
 /** Network trouble is tried again; this many times in a row and the job gives up. */
@@ -380,7 +385,22 @@ export function providerRows(op: MakeOp): ProviderRow[] {
   const saved = readSettings().services;
   return providersOf(CATALOG, op)
     .map(({ id, models }): ProviderRow => {
-      const s = states[id] ?? { label: id, state: "missing" as const };
+      let s: ServiceState = states[id] ?? { label: id, state: "missing" };
+      // Some versions of a plan have only one of the media tools. Don't offer a
+      // video preference just because the same subscription can make stills.
+      const blocked = s.endpoints;
+      if (s.state === "ready" && blocked && PLAN_ROUTES.includes(id)) {
+        let reason = "";
+        const available = CATALOG.filter((m) => m.ops.includes(op) && m.routes.some((r) =>
+          r.via === id && Object.values(r.endpoints).some((endpoint) => {
+            const why = blocked[endpoint];
+            if (why) reason ||= why.reason;
+            return !why;
+          }),
+        ));
+        if (available.length) models = available.map((m) => m.label);
+        else s = { ...s, state: "failing", detail: reason };
+      }
       const detail = s.state === "failing" ? s.detail : saved[id]?.detail;
       return { id, label: s.label, kind: PLAN_ROUTES.includes(id) ? "plan" : "key", state: s.state, ...(detail ? { detail } : {}), models, keyUrl: SERVICES.find((x) => x.id === id)?.keyUrl, preferred: id === pref };
     })
@@ -397,8 +417,8 @@ export function chooseProvider(op: MakeOp, id: string | null) {
   });
 }
 
-/** Routes that run on the person's own machines rather than a service with a key. */
-const LOCAL_ROUTES = OWN_HARDWARE;
+/** Local hardware and subscription tools never request a service key. */
+const KEYLESS_ROUTES = [...OWN_HARDWARE, ...PLAN_ROUTES];
 
 /** Multimodal reference audio as the tools and studio ask for it (shorthands or explicit stretches). */
 export type AudioRefAsk =
@@ -1193,7 +1213,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   let start = ask.start === "board" ? boardOf(project, shot) : ask.start;
   if (ask.start === "board" && !start) throw new Error(`Shot "${ask.shot}" has no board yet: make stills for it first`);
   const lockEndOnly = ask.model === "happywan" && !!ask.end && !start;
-  const nativeExtend = ask.model === "happywan" && !!ask.extend;
+  const nativeExtend = !!ask.extend && CATALOG.find((m) => m.id === ask.model)?.routes.some((r) => r.endpoints.extend);
   const inheritMotion = !lockEndOnly && !nativeExtend;
   // A take asked to keep a camera doesn't also copy the movement the shot's takes copied before.
   const drive = ask.op === "video" ? driveFor(project, inheritMotion && ask.drive === undefined && shot?.content.kind === "generated" && !ask.camera ? shot.content.drive : ask.drive, needs?.seconds) : undefined;
@@ -1211,7 +1231,9 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     const endCap = extAsset.duration ?? Infinity;
     const to = Math.min(endCap, ask.extend.to ?? endCap);
     if (!Number.isFinite(to)) throw new Error(`Say where to stop in "${extId}" (its length isn't known)`);
-    const from = Math.max(0, ask.extend.from ?? Math.max(0, to - Math.min(3, to)));
+    // Send a short tail by default. Muse requires at least four seconds including for a continuation.
+    const tail = Math.max(3, CATALOG.find((m) => m.id === ask.model)?.takes.camera?.min ?? 0);
+    const from = Math.max(0, ask.extend.from ?? (to - tail));
     if (!(to - from >= 0.1)) throw new Error(`Nothing to extend in "${extId}" between ${from}s and ${to}s`);
     extend = { asset: extAsset.id, from: r3(from), to: r3(to), ...(ask.extend.mode ? { mode: ask.extend.mode } : {}) };
   }
@@ -1241,8 +1263,10 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   });
   let refs = rawRefs?.length ? [...new Set(rawRefs)] : undefined;
   let packedRefs: PackedRef[] | undefined;
-  // One that keeps a clip's camera or uses reference audio/video runs on reference-to-video, so a start frame goes first among its refs.
-  if ((camera || audioRefs?.length || videoRefs?.length) && start) refs = [...new Set([start, ...(refs ?? [])])];
+  // For Muse, preserve explicit frame requests until the route check. Only fal has a
+  // dedicated first-frame input, and combining it with other guides requires References mode.
+  const museVideo = ask.model === "muse-video-2";
+  if ((camera || audioRefs?.length || videoRefs?.length) && start && !museVideo) refs = [...new Set([start, ...(refs ?? [])])];
 
   // For a bare 360° face sheet or bare portrait (headwear !== "face"), scrub body clothing AND variant wardrobe notes
   // (`variant.about`, which lives in Step 3 Wardrobe) from the @mention expansion so wardrobe items like fake beards or
@@ -1340,7 +1364,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
       }
     }
   }
-  if (extend) sent = extendPromptFor(extend.mode, sent);
+  if (extend) sent = extendPromptFor(extend.mode, sent, museVideo ? "video" : "clip");
   // A variant's sheet starts from the base one, which models copy view for view; the difference has to be in all of them.
   // Bare face sheets / bare portraits only carry face changes (`variant.faceAbout`), never wardrobe text (`variant.about`);
   // outfit sheets carry only wardrobe changes (`variant.about`).
@@ -1404,7 +1428,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
   const usesRefToVideo = !!(camera || audioRefs?.length || videoRefs?.length);
   // A clip that ended on a frame ends on it again; one that copies movement, says a line, keeps a camera or uses audio/video refs doesn't take one.
   const lastEnd = ask.op === "video" && start && !along && !usesRefToVideo && shot?.content.kind === "generated" ? shot.content.end : undefined;
-  const end = usesRefToVideo && ask.model !== "happywan" ? undefined : ask.end === undefined ? lastEnd : (ask.end ?? undefined);
+  const end = usesRefToVideo && ask.model !== "happywan" && !museVideo ? undefined : ask.end === undefined ? lastEnd : (ask.end ?? undefined);
   const absent =
     ask.op === "video" && !clip
       ? missingFromFrames(project, [...(start && !usesRefToVideo ? [start] : []), ...(end ? [end] : []), ...(refs ?? [])], uses, [prompt, shot?.intent ?? ""])
@@ -1419,7 +1443,7 @@ export function requestFor(projectId: string, ask: MakeAsk, pack: number | Reque
     ...(people.length ? { realPeople: people } : {}),
     quality: ask.quality ?? (ask.op === "video" ? "rough" : undefined),
     // A clip whose mouths are changed is the picture; it doesn't start from another. Nor does one made from camera/audio/video references.
-    start: clip || usesRefToVideo ? undefined : start,
+    start: clip || (usesRefToVideo && !museVideo) ? undefined : start,
     end,
     refs,
     ...(packedRefs?.length ? { packedRefs } : {}),
@@ -1781,8 +1805,9 @@ function initialRequest(projectId: string, ask: MakeAsk) {
 // reference on FLUX consumes one of the slots otherwise available to cast pictures.
 function videoRequest(projectId: string, ask: MakeAsk, base: FullRequest, model: CatalogModel): FullRequest {
   if (base.op !== "video" || base.draft || ask.sheet || ask.clip || ask.drive || ask.speech) return base;
-  if ((ask.extend && model.routes.some((r) => r.endpoints.extend)) || (model.takes.endOnly && ask.end && !ask.start)) {
-    return ask.model === model.id ? base : requestFor(projectId, { ...ask, model: model.id });
+  if ((ask.extend && model.routes.some((r) => r.endpoints.extend)) || (model.takes.endOnly && ask.end && !ask.start) ||
+      (model.takes.previousVideo && (ask.start || ask.end))) {
+    return ask.model === model.id ? base : initialRequest(projectId, { ...ask, model: model.id });
   }
   if (!model.takes.maxTotalRefs || !base.cast.length || (!autoVideoCastRefs(ask) && (ask.start || ask.refs?.length))) return base;
   const camera = base.camera ? isCameraSheet(base.camera) ? "sheet" : "video" : undefined;
@@ -1822,13 +1847,14 @@ export function makeChoices(projectId: string, ask: MakeAsk): { req: FullRequest
       ? requestFor(projectId, ask, Math.max(ask.refs?.length ?? 0, fewestStillRouteRefs()))
       : req;
   const states = connectedStates();
-  let selected = req;
+  const adaptedRequests = new Map<string, FullRequest>();
   const choices = chooseModels(CATALOG, probe, states, [], preferredProvider(req.op, states), (model) => {
     const adapted = videoRequest(projectId, ask, probe, model);
-    if (model.id === ask.model && adapted.op === "video") selected = adapted;
+    if (adapted.op === "video" && adapted !== req) adaptedRequests.set(model.id, adapted);
     return adapted;
   });
-  return { req: selected, choices };
+  // Auto must submit the same stretch it priced, including a model-specific extension tail.
+  return { req: adaptedRequests.get(ask.model ?? choices.auto?.model ?? "") ?? req, choices };
 }
 
 /** What the agent's jobs (and the services its tools used) have cost so far in its current turn (nothing when it isn't the agent's turn). */
@@ -1947,7 +1973,7 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
   } else if (
     full.op === "video" &&
     !model.takes.maxTotalRefs &&
-    !(full.extend && pickedRoute?.endpoints.extend) &&
+    !(full.extend && pickedRoute?.endpoints.extend && !model.takes.previousVideo) &&
     !(full.end && !full.start) &&
     !ask.sheet &&
     !full.draft &&
@@ -1962,7 +1988,7 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
     const frameImages = full.start && model.takes.startWithRefs ? 1 + (full.end ? 1 : 0) : 0;
     const room = Math.max(0, routeCap - frameImages - (isCameraSheet(full.camera) ? 1 : 0));
     if (room > 0 && (!full.start || model.takes.startWithRefs)) {
-      const withCast = requestFor(projectId, ask, { pictures: room, strategy, videoAutoRefs: true });
+      const withCast = requestFor(projectId, { ...ask, model: model.id }, { pictures: room, strategy, videoAutoRefs: true });
       if (withCast.packedRefs?.length) {
         const f = fitModel(model, { ...withCast, via: fit!.route }, states, preferred);
         if (f.ok) [full, fit] = [withCast, f];
@@ -1970,12 +1996,14 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
     }
   }
   const route = model.routes.find((r) => r.via === fit!.route && r.endpoints[shapeOf(full, model)] === fit!.endpoint)!;
-  // Both MAGI-2 services otherwise default to landscape, even for a portrait board.
-  if (full.start && model.id === "magi-2") {
+  // Match the start board to a supported output shape, including portrait boards.
+  if (full.start && (model.id === "magi-2" || model.id === "muse-video-2")) {
     const board = project.assets.find((a) => a.id === full.start);
     const format = project.formats[0]!;
     fit = { ...fit, aspect: aspectOf(board?.width ?? format.width, board?.height ?? format.height, model.aspects) };
   }
+  if (fit.route === "muse-code" && full.op === "image") full.sent = museCodeImagePrompt(full.sent, fit.aspect);
+  else if (model.id === "muse-image-2" && full.refs?.length) full.sent = metaImagePrompt(full.sent);
   const picked = { ask, req: full, fit, shape: route.shape };
   const take = describeTake(project.cut.id, picked);
   const lint = take.lint ?? [];
@@ -1984,20 +2012,31 @@ export function previewTake(projectId: string, ask: MakeAsk): Plan & { take: Pla
   return { ...picked, take, lint };
 }
 
-/**
- * What a set of requests would cost, by model, without starting them: for a whole pass over a cut's shots. `auto` is
- * what it'd cost with each shot's Auto pick.
- */
-export function estimate(
-  projectId: string,
-  asks: MakeAsk[],
-): {
-  rows: { model: string; label: string; usd: number; made: number; unfit: { shot?: string; reason: string }[] }[];
-  auto: { usd: number; made: number };
+type PassEstimate = {
+  usd: number;
+  made: number;
+  /** Bind a quote against a subscription to that plan even if a key becomes the next Auto pick. */
+  onPlan?: Record<string, { model: string; via: string }>;
+};
+type ModelEstimate = PassEstimate & { model: string; label: string; unfit: { shot?: string; reason: string }[] };
+export type MakeEstimate = {
+  rows: ModelEstimate[];
+  auto: PassEstimate;
   problems: { shot?: string; reason: string }[];
-} {
-  const out = new Map<string, { model: string; label: string; usd: number; made: number; unfit: { shot?: string; reason: string }[] }>();
-  const auto = { usd: 0, made: 0 };
+};
+
+function includeTake(total: PassEstimate, fit: FitOk, shot?: string) {
+  total.usd = Math.round((total.usd + (fit.usd ?? 0)) * 1000) / 1000;
+  total.made++;
+  if (shot && PLAN_ROUTES.includes(fit.route)) {
+    (total.onPlan ??= Object.create(null))[shot] = { model: fit.model, via: fit.route };
+  }
+}
+
+/** Estimate a whole pass over a cut with each model and with Auto choosing per shot. */
+export function estimate(projectId: string, asks: MakeAsk[]): MakeEstimate {
+  const out = new Map<string, ModelEstimate>();
+  const auto: PassEstimate = { usd: 0, made: 0 };
   // A shot that can't be asked for at all (no board yet to start from) is a problem with that shot, not the pass.
   const problems: { shot?: string; reason: string }[] = [];
   for (const ask of asks) {
@@ -2008,16 +2047,11 @@ export function estimate(
       problems.push({ shot: ask.shot, reason: err instanceof Error ? err.message : String(err) });
       continue;
     }
-    if (choices.auto) {
-      auto.usd = Math.round((auto.usd + (choices.auto.usd ?? 0)) * 1000) / 1000;
-      auto.made++;
-    }
+    if (choices.auto) includeTake(auto, choices.auto, ask.shot);
     for (const f of [...choices.ready, ...choices.setup, ...choices.unfit]) {
-      const row = out.get(f.model) ?? { model: f.model, label: f.label, usd: 0, made: 0, unfit: [] };
-      if (f.ok) {
-        row.usd = Math.round((row.usd + (f.usd ?? 0)) * 1000) / 1000;
-        row.made++;
-      } else row.unfit.push({ shot: ask.shot, reason: f.why.reason });
+      const row: ModelEstimate = out.get(f.model) ?? { model: f.model, label: f.label, usd: 0, made: 0, unfit: [] };
+      if (f.ok) includeTake(row, f, ask.shot);
+      else row.unfit.push({ shot: ask.shot, reason: f.why.reason });
       out.set(f.model, row);
     }
   }
@@ -2152,6 +2186,7 @@ function describeTake(cut: string, { ask, req: r, fit, shape }: Omit<Plan, "lint
     const voices = stand.audioRefs?.filter((a) => a.role === "voice").map((a) => ({ ...a, role: "voice-video" as const }));
     built = teinInput(shape, fit.endpoint, { ...stand, audioRefs: undefined, videoRefs: [...(stand.videoRefs ?? []), ...(voices ?? [])] });
   } else if (fit.route === "fal") built = falInput(shape, stand);
+  else if (nativeMuseVideo(fit)) built = metaVideoInput(stand);
   else if (fit.route === "runway") built = runwayInput(shape, fit.endpoint, { ...stand, refs: r.op === "video" && r.start && shape !== "kling_4" ? undefined : stand.refs }).body;
   else if (fit.route === "higgsfield") built = higgsfieldInput(shape, fit.endpoint, { ...stand, refs: r.start && shape !== "kling-v4.0" ? undefined : stand.refs }).body;
   else if (fit.route === "openrouter")
@@ -2204,17 +2239,21 @@ function describeTake(cut: string, { ask, req: r, fit, shape }: Omit<Plan, "lint
   if (!r.draft && finalTold) {
     const slots = {
       image: (sheet ? 1 : 0) + refParts.filter((p) => !sent || sent.includes(JSON.stringify(p._tag))).length,
+      // Meta recommends "the previous video" for a continuation, but its schema also
+      // accepts the next numbered slot after the regular reference videos.
       video: Number(!!stand.camera) + (stand.videoRefs?.length ?? 0) + (fit.route === "tein" ? (r.audioRefs?.filter(isVoiceAudioRef).length ?? 0) : 0),
       audio: fit.route === "tein" ? 0 : stand.audioRefs?.length ?? 0,
     };
     const missing = new Set<string>();
-    for (const match of r.prompt.matchAll(/(?:@|\b)(Image|Video|Audio) *(\d+)\b/gi)) {
+    const museVideo = fit.model === "muse-video-2";
+    for (const match of (museVideo ? finalTold : r.prompt).matchAll(/(?:@|\b)(Image|Video|Audio) *(\d+)\b/gi)) {
       if (!match[0].startsWith("@") && !r.rawPrompt) continue;
       const kind = match[1]!.toLowerCase() as keyof typeof slots;
       if (+match[2]! < 1 || +match[2]! > slots[kind]) missing.add(match[0]);
     }
     if (missing.size) finalLint.push({
-      id: "missing-reference", severity: "warn",
+      id: "missing-reference",
+      severity: museVideo && [...missing].some((tag) => /^@(Image|Video|Audio)\d+$/.test(tag)) ? "error" : "warn",
       message: `No reference slot for ${[...missing].slice(0, 8).join(", ")}. Check the packed order before generating.`,
       detail: `Packed ${slots.image} picture, ${slots.video} video and ${slots.audio} audio references. Locked frames are separate.`,
     });
@@ -2328,11 +2367,14 @@ export async function cancelJobs(projectId: string, ids: string[]): Promise<Make
   const out: MakeJob[] = [];
   for (const job of jobs) {
     const key = keys.get(job.route);
-    // OpenRouter has no remote video cancel endpoint; stop tracking locally.
-    if (job.remote && key && job.route !== "openrouter")
+    // OpenRouter and Meta have no remote video cancel endpoint. Stop tracking locally.
+    if (job.remote && key && job.route !== "openrouter" && job.route !== "meta")
       await (job.route === "tein" ? teinCancel : job.route === "runway" ? runwayCancel : job.route === "higgsfield" ? higgsfieldCancel : falCancel)(key, job.remote);
     if (job.comfy) await comfyCancel(job.comfy.url, job.comfy.id);
-    out.push(saveJob(projectId, { ...job, status: "canceled" }));
+    const current = readJob(projectId, job.id) ?? job;
+    if (!isOpen(current)) continue;
+    const mayBill = current.route === "meta" && current.op === "video" && current.status === "running";
+    out.push(saveJob(projectId, { ...current, status: "canceled", ...(mayBill ? { charged: true } : {}) }));
   }
   return out;
 }
@@ -2378,7 +2420,8 @@ export function retryJobs(projectId: string, ids: string[]): MakeJob[] {
   for (const id of ids) {
     const job = readJob(projectId, id);
     if (!job || job.status !== "failed") continue;
-    const kept = job.charged && (job.remote || job.comfy || (job.file && existsSync(job.file)));
+    // A status lookup can fail while the paid generation is still in progress.
+    const kept = (job.route === "meta" && job.remote) || (job.charged && (job.remote || job.comfy || (job.file && existsSync(job.file))));
     const again = kept ? { ...job, status: "running" as const } : { ...job, status: "queued" as const, remote: undefined, once: undefined, comfy: undefined, file: undefined, charged: undefined };
     out.push(saveJob(projectId, { ...again, error: undefined }));
   }
@@ -2469,14 +2512,25 @@ async function drive(projectId: string) {
     const keyFor = (route: string) => keys.get(route) ?? keys.set(route, getSecret(route)).get(route)!;
     await Promise.all(
       mine.map(async (job) => {
+        if (job.route === "meta" && job.remote && !job.charged && Date.now() - Date.parse(job.updatedAt) < META_POLL_MS) return;
+        // Preparing up to 20 pictures, five video clips and audio can outlast the claim on any Muse route.
+        const beat = job.model === "muse-video-2" ? keepClaim(projectId, job.id) : undefined;
         try {
-          await step(projectId, job, LOCAL_ROUTES.includes(job.route) ? undefined : await keyFor(job.route));
+          await step(projectId, job, KEYLESS_ROUTES.includes(job.route) ? undefined : await keyFor(job.route));
           tries.delete(job.id);
         } catch (err) {
           const n = (tries.get(job.id) ?? 0) + 1;
           tries.set(job.id, n);
           const final = !(err instanceof FalError) || err.final || n >= MAX_TRIES;
-          if (final) saveJob(projectId, { ...(readJob(projectId, job.id) ?? job), status: "failed", error: err instanceof Error ? err.message : String(err) });
+          if (final) {
+            const current = readJob(projectId, job.id) ?? job;
+            if (isOpen(current)) saveJob(projectId, {
+              ...current, status: "failed", error: err instanceof Error ? err.message : String(err),
+              ...(err instanceof MetaGenerationFailed ? { remote: undefined } : {}),
+            });
+          }
+        } finally {
+          if (beat) clearInterval(beat);
         }
         const now = readJob(projectId, job.id);
         if (!now || !isOpen(now)) release(projectId, job.id);
@@ -2521,6 +2575,7 @@ async function step(projectId: string, job: MakeJob, key: string | undefined) {
     const name = SERVICES.find((s) => s.id === job.route)?.label ?? job.route;
     throw new FalError(`Making this needs a ${name} key. The person can add one in Settings → Media services.`, true);
   }
+  if (nativeMuseVideo(job)) return stepMuseVideo(projectId, job, key);
   if (DIRECT.includes(job.route) || plan) return stepDirect(projectId, job, key);
   if (job.route === "tein" && key) return stepTein(projectId, job, key);
   if (job.route === "runway" && key) return stepRunway(projectId, job, key);
@@ -2570,8 +2625,9 @@ async function step(projectId: string, job: MakeJob, key: string | undefined) {
         camera: cam.camera,
       });
     }
+    if (job.model === "muse-video-2" && readJob(projectId, job.id)?.status !== "queued") return;
     const remote = await falSubmit(key, job.endpoint, input);
-    updateJob(projectId, job, { status: "running", remote });
+    updateJob(projectId, job, { status: "running", remote, ...musePrompt(job, input) });
     return;
   }
   const s = await falStatus(key, job.remote);
@@ -2910,8 +2966,9 @@ async function stepOpenRouter(projectId: string, job: MakeJob, key: string) {
       muteAudio: aud.muteAudio,
       camera: cam.camera,
     });
+    if (job.model === "muse-video-2" && readJob(projectId, job.id)?.status !== "queued") return;
     const remote = await openrouterSubmit(key, body);
-    updateJob(projectId, job, { status: "running", remote });
+    updateJob(projectId, job, { status: "running", remote, ...musePrompt(job, body) });
     return;
   }
   const s = await openrouterStatus(key, job.remote);
@@ -2926,6 +2983,82 @@ async function stepOpenRouter(projectId: string, job: MakeJob, key: string) {
   await finish(projectId, job, { url: s.url, ...(s.auth ? { headers: { Authorization: `Bearer ${key}` } } : {}) });
 }
 
+/** Keep the job claimed by this process through slow encodes, uploads and generation requests. */
+function keepClaim(projectId: string, id: string) {
+  return setInterval(() => {
+    try {
+      utimesSync(lockFile(projectId, id), new Date(), new Date());
+    } catch {
+      // The job may have been canceled.
+    }
+  }, 10_000);
+}
+
+/** fal and OpenRouter handle Muse through their own job queues and credentials. */
+function nativeMuseVideo({ model, route }: Pick<MakeJob, "model" | "route">) {
+  return model === "muse-video-2" && (route === "meta" || route === "muse-code");
+}
+
+function musePrompt(job: MakeJob, body: Record<string, unknown>) {
+  return job.model === "muse-video-2" && typeof body.prompt === "string" ? { providerPrompt: body.prompt } : {};
+}
+
+/** The Meta API can resume by job id. Muse Code returns a local file. */
+async function stepMuseVideo(projectId: string, job: MakeJob, key: string | undefined) {
+  if (job.file) return finish(projectId, job, { file: job.file });
+  const plan = job.route === "muse-code";
+  if (!plan && !key) throw new FalError("Muse Video needs a Meta API key.", true);
+  if (!job.remote) {
+    if (job.status === "running") {
+      if (plan) throw new FalError("The Muse Code session ended before the video was saved. Check your plan usage before making another take.", true);
+      // A crash between sending the request and saving its id must not buy another take.
+      updateJob(projectId, job, { charged: true });
+      throw new MetaSubmissionUnknown();
+    }
+    const { project, dir } = loadProject(projectId, job.cut);
+    const r = job.request;
+    const local = (file: string) => file;
+    const refs = await prepareJobRefs(project, dir, r, local);
+    const cam = await cameraArgs(projectId, project, dir, job, local, refs);
+    const videoRefs = await videoRefArgs(project, dir, job, local);
+    const { audioRefs } = await audioRefArgs(project, dir, job, local);
+    const input = metaVideoInput({ ...cam, videoRefs, audioRefs, seconds: r.seconds, aspect: r.aspect });
+    if (readJob(projectId, job.id)?.status !== "queued") return;
+    job = updateJob(projectId, job, { status: "running" });
+    if (plan) {
+      const out = await planVideo(job.route, input);
+      job = updateJob(projectId, job, { providerPrompt: input.prompt });
+      return saveMuseVideo(projectId, job, out.bytes);
+    }
+    try {
+      const id = await submitMeta(key!, job.endpoint, input);
+      updateJob(projectId, job, { remote: metaRemote(id), providerPrompt: input.prompt });
+    } catch (err) {
+      if (err instanceof MetaSubmissionUnknown) updateJob(projectId, job, { charged: true });
+      if (err instanceof FalError && !err.final && readJob(projectId, job.id)?.status === "running") updateJob(projectId, job, { status: "queued" });
+      throw err;
+    }
+    return;
+  }
+  const id = job.remote.id;
+  if (!job.charged) {
+    const status = await pollMeta(key!, id);
+    job = updateJob(projectId, job, status === "completed" ? { charged: true } : {});
+    if (status !== "completed" || !isOpen(job)) return;
+  }
+  return saveMuseVideo(projectId, job, await downloadMeta(key!, id));
+}
+
+async function saveMuseVideo(projectId: string, job: MakeJob, bytes: Buffer) {
+  const folder = join(projectDir(projectId), "made", "takes");
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, `${job.id}.mp4`);
+  writeFileSync(file, bytes);
+  // The plan allowance has already been used. A failed import can reuse this file on retry.
+  job = updateJob(projectId, job, { file, charged: true });
+  if (isOpen(job)) await finish(projectId, job, { file });
+}
+
 const exec = promisify(execFile);
 
 /**
@@ -2933,6 +3066,8 @@ const exec = promisify(execFile);
  * video up to 200 MB (Higgsfield doesn't say, and is sent no more than that).
  */
 const CAMERA_BYTES: Record<string, { most: number; said: string }> = {
+  meta: { most: 50 * 1024 * 1024, said: "Meta takes inline" },
+  "muse-code": { most: 50 * 1024 * 1024 - 1, said: "Muse Code accepts" },
   tein: { most: 5.5 * 1024 * 1024, said: "Tein's API carries" },
   fal: { most: 200 * 1024 * 1024, said: "fal takes" },
   runway: { most: 200 * 1024 * 1024, said: "Runway takes" },
@@ -2953,6 +3088,13 @@ export function cameraSize(width: number, height: number): { width: number; heig
   const scale = Math.max(Math.min(1, 1280 / Math.max(width, height)), Math.sqrt(CAMERA_PIXELS / (width * height)) * 1.01);
   const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2);
   return { width: even(width), height: even(height) };
+}
+
+function referenceVideoFilter(width: number, height: number, rate: number | undefined, job: MakeJob, seconds: number, previous = false) {
+  if (job.model === "muse-video-2") return metaVideoFilter(width, height, seconds, previous ? job.request.aspect : undefined, job.route === "muse-code");
+  const size = cameraSize(width, height);
+  const fps = Math.min(CAMERA_FPS.max, Math.max(CAMERA_FPS.min, Math.round(rate ?? 30)));
+  return `scale=${size.width}:${size.height}:flags=lanczos,fps=${fps}`;
 }
 
 /**
@@ -3045,8 +3187,7 @@ async function cameraClip(projectId: string, project: Project, dir: string, job:
   }
   const info = await probe(src);
   if (info.kind !== "video" || !info.width || !info.height) throw new FalError("What this take was asked to follow isn't a clip that can be read", true);
-  const size = cameraSize(info.width, info.height);
-  const fps = Math.min(CAMERA_FPS.max, Math.max(CAMERA_FPS.min, Math.round(info.fps ?? 30)));
+  const filter = referenceVideoFilter(info.width, info.height, info.fps, job, to - from, job.request.cameraKind === "extend");
   const file = join(work, `${job.id}.mp4`);
   const { most, said } = limit ?? CAMERA_BYTES[job.route] ?? CAMERA_BYTES.tein!;
   // Preserve audio for re-angling and video extension so Seedance/MAGI-2 keep dialogue, timing, and ambience.
@@ -3059,7 +3200,7 @@ async function cameraClip(projectId: string, project: Project, dir: string, job:
         "-ss", from.toFixed(3), "-t", (to - from).toFixed(3),
         "-i", src,
         ...audioArgs,
-        "-vf", `scale=${size.width}:${size.height}:flags=lanczos,fps=${fps}`,
+        "-vf", filter,
         "-c:v", "libx264", "-crf", String(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         file,
       ]);
@@ -3102,13 +3243,12 @@ async function videoRefArgs(
     const src = assetPath(project, dir, clip);
     const info = await probe(src);
     if (info.kind !== "video" || !info.width || !info.height) throw new FalError(`Reference video "${vr.asset}" can't be read`, true);
-    const size = cameraSize(info.width, info.height);
-    const fps = Math.min(CAMERA_FPS.max, Math.max(CAMERA_FPS.min, Math.round(info.fps ?? 30)));
     const file = join(work, `${job.id}-${i}.mp4`);
     const keepAudio = vr.kind === "prop-scale" || vr.kind === "set-tour" ? false : vr.kind === "clip" ? vr.keepAudio !== false : true;
     const audioArgs = keepAudio ? ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k"] : ["-an"];
     const vrFrom = vr.from ?? 0;
     const vrTo = vr.to ?? info.duration ?? vrFrom + 5;
+    const filter = referenceVideoFilter(info.width, info.height, info.fps, job, vrTo - vrFrom);
     let ok = false;
     for (const crf of [20, 28, 34]) {
       await exec("ffmpeg", [
@@ -3116,7 +3256,7 @@ async function videoRefArgs(
         "-ss", vrFrom.toFixed(3), "-t", Math.max(0.1, vrTo - vrFrom).toFixed(3),
         "-i", src,
         ...audioArgs,
-        "-vf", `scale=${size.width}:${size.height}:flags=lanczos,fps=${fps}`,
+        "-vf", filter,
         "-c:v", "libx264", "-crf", String(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         file,
       ]);
@@ -3382,17 +3522,12 @@ async function stepDirect(projectId: string, job: MakeJob, key: string | undefin
   const r = job.request;
   const refs = await prepareJobRefs(project, dir, r, (file) => file);
   job = updateJob(projectId, job, { status: "running" });
-  const beat = setInterval(() => {
-    try {
-      utimesSync(lockFile(projectId, job.id), new Date(), new Date());
-    } catch {
-      // The lock is gone; the job's own save says what happened.
-    }
-  }, 10_000);
+  const beat = keepClaim(projectId, job.id);
   let out: { bytes: Buffer; contentType: string; usd?: number };
   try {
     const ask = { prompt: r.sent ?? r.prompt, aspect: r.aspect, refs };
-    out = plan ? await planImage(job.route, ask) : await directImage(job.route, job.endpoint, key!, ask);
+    out = plan ? await planImage(job.route, job.route === "muse-code" ? { ...ask, endpoint: job.endpoint } : ask)
+      : await directImage(job.route, job.endpoint, key!, ask);
   } catch (err) {
     // Nothing came back, so nothing was made: it can be sent again.
     const now = readJob(projectId, job.id) ?? job;
@@ -3636,7 +3771,7 @@ async function bringIn(projectId: string, job: MakeJob, out: Taken): Promise<Ass
   };
   // One that lip-syncs or follows timeline-synced music/speech comes back with audio the cut's own mix already plays
   // (ComfyUI's takes are trimmed silent); strip its track to prevent echo. A file that won't read is left as it is.
-  if ((r.speech || hasTimelineAudioRef(r.audioRefs ?? draftParams.audioRefs)) && !("file" in out)) await silence(file).catch(() => undefined);
+  if ((r.speech || hasTimelineAudioRef(r.audioRefs ?? draftParams.audioRefs)) && (!("file" in out) || job.model === "muse-video-2")) await silence(file).catch(() => undefined);
   const v = job.versionOf;
   if (v && (v.keepAudio || v.audioFile)) {
     const { project, dir } = loadProject(projectId, job.cut);
@@ -3686,7 +3821,7 @@ async function bringIn(projectId: string, job: MakeJob, out: Taken): Promise<Ass
       source: "generated",
       provider: job.route,
       model: job.endpoint,
-      prompt: r.sent ?? r.prompt,
+      prompt: job.providerPrompt ?? r.sent ?? r.prompt,
       ...(r.cast?.length ? { cast: r.cast } : {}),
       seed: out.seed ?? r.seed,
       ...(from.length ? { refs: [...new Set(from)] } : {}),

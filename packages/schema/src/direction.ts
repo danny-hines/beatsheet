@@ -35,6 +35,8 @@ function still(id: string): string {
       return "Identify the target region, state the change precisely and list protected details such as face, framing, type and colors.";
     case "muse-image":
       return "For a scene, request a single uninterrupted frame. Describe the subject in their setting and keep reference grids out of the composition.";
+    case "muse-image-2":
+      return "Give each input a role, e.g. “the product from @Image1 on the desk from @Image2.” Quote lettering exactly. For edits, specify what should stay unchanged.";
     default:
       return "Describe the finished frame in order of importance, with subject placement, camera, light, palette and any exact lettering.";
   }
@@ -52,6 +54,13 @@ function moving(model: CatalogModel, route?: ModelRoute, req?: MakeRequest): str
   }
   if (id === "magi-2") {
     return "Open with a 3–5 sentence SYNOPSIS. Give each shot one physical action, lens, height and camera side. End with exact action counts. Omit grain, halation, bloom and flare cues.";
+  }
+  if (id === "muse-video-2") {
+    if (req && shapeOf(req, model) === "extend") return 'Describe what happens next in “the previous video”. Only the new segment comes back. Use audio for guidance and omit exact soundtrack copying.';
+    if (req?.start) return "The start picture supplies the opening frame. Describe how the action, camera and light change from there.";
+    if (req?.cameraKind === "restyle") return "Describe the change to @Video1 and the action, framing and timing to preserve. Use the original audio track in the edit when it must match exactly.";
+    const frame = route?.endpoints.start ? "For a fixed opening on fal, use a single start picture without other references." : "Exact frame locks are unavailable in References mode.";
+    return `Describe one action, camera movement and sound. Quote dialogue by speaker. Guide keyframes through refs, e.g. “Open on @Image1, pan right and end on @Image2.” ${frame}`;
   }
   if (id === "happywan") {
     const task = req && shapeOf(req, model);
@@ -87,7 +96,7 @@ function references(model: CatalogModel, route: ModelRoute | undefined, req: Mak
   const sheet = isCameraSheet(req?.camera);
   const pictures = (req?.packedRefs?.length ?? req?.refs?.length ?? 0) + Number(sheet);
   if (video) {
-    if (req && shapeOf(req, model) === "extend") return ["Native extension accepts video inputs only. The result contains just the new segment."];
+    if (req && shapeOf(req, model) === "extend" && !model.takes.previousVideo) return ["Native extension accepts video inputs only. The result contains just the new segment."];
     if (req?.end && !req.start && model.takes.endOnly) return ["Keep the last frame fixed. Describe how the action reaches it. A locked last frame excludes separate references."];
     if (req?.end) lines.push("Keep both endpoint frames fixed. Describe the motion that connects them.");
     if (req?.start && !model.takes.startWithRefs) {
@@ -99,15 +108,16 @@ function references(model: CatalogModel, route: ModelRoute | undefined, req: Mak
   }
   if (!cap) return video ? lines : ["Text only here. Describe every feature in words or choose a model with picture references for cast continuity."];
 
-  // fal uses handles for these two adapters. Other routes receive ordinary numbered labels.
-  const handles = route?.via === "fal" && (route.shape === "seedance-2.5" || route.shape === "kling-4");
+  const handles = (route?.via === "fal" && (route.shape === "seedance-2.5" || route.shape === "kling-4")) ||
+    model.id === "muse-image-2" || model.id === "muse-video-2";
   const label = handles ? "@Image1" : "Image 1";
   if (video && !req?.start) {
     if (req?.extend) lines.push("Continue the tail’s pose, light and camera momentum directly into the next action. Skip the recap.");
     else if (isCameraBlockout(req?.camera)) {
       const guide = sheet ? `${label} is the blockout sheet` : "The first video is the blockout";
       lines.push(`${guide}. Match framing and timing, map stand-ins to named characters and rebuild the real scene.`);
-    } else if (req?.camera && shapeOf(req, model) === "edit") lines.push("Video 1 is the source. Additional videos start at Video 2.");
+    } else if (req?.cameraKind === "restyle" && model.takes.previousVideo) lines.push("@Video1 is the source. Additional videos start at @Video2.");
+    else if (req?.camera && shapeOf(req, model) === "edit") lines.push("Video 1 is the source. Additional videos start at Video 2.");
     else if (req?.camera) lines.push("The first video supplies the camera path. Specify which subjects and scenery to replace.");
     else if (!pictures && !req?.rawPrompt) lines.push('For a board showing mid-action, use refs: ["board"] with includeCastRefs: true and describe how the action begins.');
   }
@@ -119,7 +129,7 @@ function references(model: CatalogModel, route: ModelRoute | undefined, req: Mak
     const other = Number(!!req?.camera && !sheet) + (req?.videoRefs?.length ?? 0) + (req?.audioRefs?.length ?? 0);
     const available = Math.max(0, Math.min(cap - frames, (model.takes.maxTotalRefs ?? Infinity) - other));
     const usage = req ? `${pictures}/${available}` : `Up to ${cap}`;
-    const count = route ? `${usage} picture references, numbered from ${label}. ` : "";
+    const count = route || handles ? `${usage} picture references, numbered from ${label}. ` : "";
     const pack = castPackFor(model, route) === "split-single" ? " Prefer a single portrait for identity." : "";
     const roles = req?.rawPrompt
       ? "With rawPrompt, numbered handles suppress automatic picture labels. Bind each slot in packed order."
@@ -134,7 +144,7 @@ const staged = "This route stages clips through another connected provider at te
 function media(model: CatalogModel, route?: ModelRoute, req?: MakeRequest): string[] {
   if (req?.start || req?.end) return [];
   const lines: string[] = [];
-  const fal = route?.via === "fal" && route.shape === "seedance-2.5";
+  const handles = (route?.via === "fal" && route.shape === "seedance-2.5") || model.id === "muse-video-2";
   const hasCameraClip = !!req?.camera && !isCameraSheet(req.camera);
   if (model.takes.maxTotalRefs) {
     const total = Number(!!req?.camera) + (req?.packedRefs?.length ?? req?.refs?.length ?? 0) + (req?.videoRefs?.length ?? 0) + (req?.audioRefs?.length ?? 0);
@@ -146,18 +156,25 @@ function media(model: CatalogModel, route?: ModelRoute, req?: MakeRequest): stri
   if (model.takes.camera) {
     const max = model.takes.maxVideos ?? 1;
     const voices = route?.voiceVideoFallback ? req?.audioRefs?.filter(isVoiceAudioRef).length ?? 0 : 0;
-    const used = Number(hasCameraClip) + (req?.videoRefs?.length ?? 0) + voices;
+    const native = req && shapeOf(req, model) === "extend";
+    const previous = native && model.takes.previousVideo;
+    const used = Number(hasCameraClip && !previous) + (req?.videoRefs?.length ?? 0) + voices;
     const extra = route?.voiceVideoFallback ? " Only voice audioRefs work here. Each becomes a black-screen video and uses one slot." : "";
     const count = req ? `${used}/${max}` : `Up to ${max}`;
     const limit = model.takes.maxVideoSeconds ? ` Each clip must be ${model.takes.camera.min}–${model.takes.camera.max}s, with ${model.takes.maxVideoSeconds}s total including the first clip.` : "";
-    const native = req && shapeOf(req, model) === "extend";
     const uses = native ? " Video 1 is the source. Additional videos start at Video 2." : " Use cast-video for face and voice, prop-scale for size, set-tour for geography.";
-    lines.push(`${count} video slots${fal ? " from @Video1" : ""}, camera clip first, then videoRefs.${limit}${uses}${extra}`);
-    if (native) return lines;
+    if (previous && route?.takes?.extendWithVideoRefs === false) lines.push("The previous video is the only clip for this continuation. Picture and audio references are optional.");
+    else if (previous) lines.push(`${count} video slots from @Video1. The previous video has a separate slot and counts toward total input time.${limit}`);
+    else lines.push(`${count} video slots${handles ? " from @Video1" : ""}, camera clip first, then videoRefs.${limit}${uses}${extra}`);
+    if (native && !previous) return lines;
   }
   const audio = route?.takes?.audio ?? model.takes.audio;
-  if (audio && route) {
-    lines.push(`In audioRefs${fal ? " (@Audio1)" : ""}, use voice for timbre, speech for exact lines and music for beat sync. Up to ${audio.max} clips, ${audio.minSeconds}–${audio.maxSeconds}s each and ${audio.maxTotalSeconds}s total.`);
+  if (audio && (route || handles)) {
+    const limit = audio.maxTotalMiB !== undefined ? `${audio.maxTotalMiB} MiB total` : `${audio.minSeconds}–${audio.maxSeconds}s each and ${audio.maxTotalSeconds}s total`;
+    lines.push(`In audioRefs${handles ? " (@Audio1)" : ""}, use voice for timbre, speech for exact lines and music for beat sync. Up to ${audio.max} clips, ${limit}.`);
+  }
+  if (route?.via === "muse-code") {
+    lines.push("Muse Code accepts MP4 or MOV files under 50 MiB per video and WAV files for audio. Each generation uses the shared plan allowance.");
   }
   if ((route?.stageMedia?.video && (hasCameraClip || req?.videoRefs?.length)) || (route?.stageMedia?.audio && req?.audioRefs?.length)) {
     lines.push(staged);
@@ -171,7 +188,13 @@ export function modelDirection(model: CatalogModel, route?: ModelRoute, req?: Ma
   const via = fit?.route ?? req?.via;
   route ??= via ? model.routes.find((r) => r.via === via) : model.routes.length === 1 ? model.routes[0] : undefined;
   const video = (req?.op ?? model.ops[0]) === "video";
-  if (!video) return [still(model.id), ...references(model, route, req, false)];
+  if (!video) {
+    const lines = [still(model.id), ...references(model, route, req, false)];
+    if (route?.via === "muse-code" && model.id === "muse-image-2") {
+      lines.push("Describe the desired framing. Muse Code requests the aspect in words and uses the shared plan allowance.");
+    }
+    return lines;
+  }
   if (model.takes.speech) {
     const source = req?.clip || !model.takes.start ? "clip" : model.takes.clip && !req ? "board or clip" : "board";
     const noPrompt = ["sync", "kling-lipsync", "latentsync", "veed-fabric", "h3-max-lipsync"].includes(route?.shape ?? "");

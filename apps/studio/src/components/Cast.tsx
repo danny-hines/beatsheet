@@ -502,13 +502,14 @@ function CastPanel({ id }: { id: string }) {
       ...(sheetKind === "portrait" ? { portrait: true } : {}),
       ...(opts?.usePortrait === false ? { usePortrait: false } : {}),
     };
-    void make(op === "image" && picks?.length ? activePicks.map((x) => ({ ...ask, ...pickOf(x) })) : ask);
+    if (op === "video") return void make(ask);
+    void make(picks?.length ? activePicks.map((x, i) => ({ ...ask, ...pickOf(x, fits[i]) })) : { ...ask, ...pickOf("", fits[0]) });
   };
   const makeMany = (items: { kind: SheetKind; view?: string }[]) => {
     if (!items.length) return;
     const asks = items.flatMap((it) => {
       const base = { op: "image" as const, sheet, sheetKind: it.kind, ...(it.view ? { view: it.view } : {}), count };
-      return picks?.length ? activePicks.map((x) => ({ ...base, ...pickOf(x) })) : [base];
+      return picks?.length ? activePicks.map((x, i) => ({ ...base, ...pickOf(x, fits[i]) })) : [{ ...base, ...pickOf("", fits[0]) }];
     });
     void make(asks);
   };

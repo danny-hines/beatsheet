@@ -7,6 +7,7 @@ import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { renameCast, SCHEMA_VERSION, STAGE_IDS, type Asset, type ProjectFile } from "@beatsheet/schema";
 import { keepLoopTurning } from "./standin.ts";
+import type { MakeAsk } from "../src/make.ts";
 
 // The engine reads where projects live (and settings) when its modules load, so they're imported after this is set.
 const root = mkdtempSync(join(tmpdir(), "beatsheet-make-"));
@@ -28,12 +29,26 @@ vi.mock("../src/settings.ts", async (importOriginal) => {
 /** Chooses the service in use for stills or for video, as the person does in Settings → Making. */
 const provider = (p: { image?: string; video?: string }) => void (settings.make = { ...settings.make, provider: { ...settings.make?.provider, ...p } });
 // Plans (ChatGPT through Codex, Muse Code) aren't signed in unless a test says so, and make their picture without the CLI.
-const plans = vi.hoisted(() => ({ ready: [] as string[], asks: [] as { route: string; prompt: string; aspect?: string; refs?: string[] }[] }));
+const plans = vi.hoisted(() => ({
+  ready: [] as string[],
+  blocked: {} as Record<string, { kind: "install"; reason: string }>,
+  asks: [] as { route: string; prompt: string; aspect?: string; refs?: string[] }[],
+  videos: [] as Parameters<typeof import("../src/plans.ts").planVideo>[1][],
+}));
 vi.mock("../src/plans.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/plans.ts")>();
   return {
     ...real,
-    planStates: () => Object.fromEntries(real.PLANS.map((p) => [p.id, { label: p.label, state: plans.ready.includes(p.id) ? "ready" : "missing" }])),
+    planStates: () => Object.fromEntries(real.PLANS.map((p) => [p.id, {
+      label: p.label, state: plans.ready.includes(p.id) ? "ready" : "missing",
+      ...(p.id === "muse-code" ? { endpoints: plans.blocked } : {}),
+    }])),
+    planVideo: async (route: string, a: Parameters<typeof real.planVideo>[1]) => {
+      expect(route).toBe("muse-code");
+      plans.videos.push(a);
+      if (a.prompt.includes("allowance exceeded")) throw new Error("No allowance");
+      return { bytes: readFileSync(clipMade), contentType: "video/mp4" };
+    },
     planImage: async (route: string, a: { prompt: string; aspect?: string; refs?: string[] }) => {
       plans.asks.push({ route, ...a });
       return { bytes: Buffer.from("a picture on a plan"), contentType: "image/png" };
@@ -125,6 +140,18 @@ beforeAll(async () => {
       if (url.startsWith("/direct/")) {
         if (req.headers.authorization !== "Bearer test-key") return send(401, { error: { message: "no" } });
         seen.direct.push({ url, type: String(req.headers["content-type"]), body });
+        if (url === "/direct/meta/videos" && req.method === "POST") {
+          if (body.includes("lost submission")) return send(504, {});
+          return send(202, { id: "video_test", status: "queued" });
+        }
+        if (url === "/direct/meta/videos/video_test") {
+          if (refuse === "poll") return send(401, {});
+          if (refuse === "video") return send(200, { status: "failed", error: { message: "Generation failed" } });
+          const n = polls.get(url) ?? 0;
+          polls.set(url, n + 1);
+          return send(200, { id: "video_test", status: n ? "completed" : "in_progress" });
+        }
+        if (url === "/direct/meta/videos/video_test/content") return send(200, readFileSync(clipMade), "video/mp4");
         if (refuse && body.includes(refuse)) return send(400, { error: { message: "Your request was rejected by the safety system.", code: "moderation_blocked" } });
         if (body.includes("busy")) return send(503, { error: { message: "Overloaded" } });
         return send(200, { data: [{ b64_json: Buffer.from("a made picture").toString("base64") }], usage: { input_tokens: 50, input_tokens_details: { text_tokens: 50, image_tokens: 0 }, output_tokens: 1000 } });
@@ -276,7 +303,7 @@ beforeAll(async () => {
         }
         if (req.method === "POST" && path === "/videos") {
           const input = JSON.parse(body) as Record<string, unknown>;
-          if (String(input.prompt ?? "").includes("broke")) return send(402, { error: { code: 402, message: "Insufficient credits" } });
+          if (input.prompt === "broke") return send(402, { error: { code: 402, message: "Insufficient credits" } });
           if (String(input.prompt ?? "").includes("huge")) return send(413, { error: { code: 413, message: "Request payload too large" } });
           // Mirror OpenRouter's live URL validator: video_url and audio_url must be HTTP(S) URLs, not data: URIs.
           const refs = (input.input_references as Record<string, unknown>[] | undefined) ?? [];
@@ -389,6 +416,8 @@ beforeEach(() => {
   failFalUpload = false;
   plans.ready = [];
   plans.asks = [];
+  plans.videos = [];
+  plans.blocked = {};
   settings.services = {};
   settings.make = undefined;
   polls.clear();
@@ -429,6 +458,278 @@ beforeEach(() => {
 });
 
 const shot = (id: string) => store.loadProject(PROJECT).project.shots.find((s) => s.id === id)!;
+
+describe("Muse Code subscription", () => {
+  it("uses only the plan when making a board and a continuation with references", async () => {
+    plans.ready = ["muse-code"];
+    provider({ image: "muse-code", video: "muse-code" });
+    const pass = make.estimate(PROJECT, [{ op: "image", shot: "s2" }]);
+    const onPlan = { s2: { via: "muse-code", model: "muse-image-2" } };
+    expect(pass.auto.onPlan).toEqual(onPlan);
+    expect(pass.rows.find((r) => r.model === "muse-image-2")?.onPlan).toEqual(onPlan);
+    store.updateFile(PROJECT, (d) => void d.assets.push({ id: "pier", kind: "video", path: clipMade, width: 540, height: 960, duration: 6 }));
+    make.startMake(PROJECT, { op: "image", shot: "s2", refs: ["cat-photo"] });
+    await make.driveJobs(PROJECT);
+    expect(plans.asks).toMatchObject([{ route: "muse-code", endpoint: "muse-image-2.0", refs: [expect.stringMatching(/cat\.jpg$/)] }]);
+    const ask: MakeAsk = {
+      op: "video", seconds: 4, aspect: "1:1", extend: { asset: "pier" }, refs: ["s2-take"],
+      videoRefs: [{ kind: "clip", asset: "pier", from: 0, to: 4 }],
+      audioRefs: [{ kind: "asset", asset: "pier", from: 0, to: 2, role: "ambience" }],
+      prompt: "The cat in @Image1 turns toward the boats in @Video1, listening to @Audio1.",
+    };
+    const planned = make.planTake(PROJECT, ask);
+    expect(planned).toMatchObject({ model: "muse-video-2", where: "Muse Code plan", seconds: 4, usd: 0 });
+    make.startMake(PROJECT, ask, { spendable: 0 });
+    await make.driveJobs(PROJECT);
+    expect(plans.videos).toMatchObject([{
+      prompt: planned.told, aspect: "1:1", seconds: 4, refs: [expect.stringMatching(/\.png$/)],
+      previous: expect.stringMatching(/\.mp4$/), videos: [expect.stringMatching(/\.mp4$/)], audio: [expect.stringMatching(/\.wav$/)],
+    }]);
+    const size = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", plans.videos[0]!.previous!], { encoding: "utf8" });
+    expect(size.trim()).toBe("960,960");
+    const take = store.loadProject(PROJECT).project.assets.find((a) => a.id === make.listJobs(PROJECT).at(-1)?.asset);
+    expect(take?.provenance).toMatchObject({ provider: "muse-code", model: "muse-video-2.0", costUsd: 0, prompt: planned.told });
+    expect(seen.direct).toHaveLength(0);
+  });
+
+  it("reuses a saved subscription clip after an import fails without spending more allowance", async () => {
+    plans.ready = ["muse-code"];
+    ingest.failures = Infinity;
+    const [job] = make.startMake(PROJECT, { op: "video", model: "muse-video-2", via: "muse-code", seconds: 3, prompt: "A ferry arrives." }).jobs;
+    try {
+      await make.driveJobs(PROJECT);
+      expect(make.listJobs(PROJECT)).toMatchObject([{ status: "failed", charged: true, usd: 0, file: expect.stringMatching(/\.mp4$/) }]);
+    } finally {
+      ingest.failures = 0;
+    }
+    make.retryJobs(PROJECT, [job!.id]);
+    await make.driveJobs(PROJECT);
+    expect(make.listJobs(PROJECT)).toMatchObject([{ status: "done", usd: 0 }]);
+    expect(plans.videos).toHaveLength(1);
+  });
+
+  it("shows availability per tool, with no key fallback for a failed plan request", async () => {
+    plans.ready = ["muse-code"];
+    plans.blocked = { "muse-image-1.0": { kind: "install", reason: "Older version" }, "muse-video-2.0": { kind: "install", reason: "Upgrade" } };
+    expect(make.providerRows("image").find((x) => x.id === "muse-code")).toMatchObject({ state: "ready", models: ["Muse Image 2.0"] });
+    expect(make.providerRows("video").find((x) => x.id === "muse-code")).toMatchObject({ state: "failing", detail: "Upgrade" });
+    const ask: MakeAsk = { op: "video", model: "muse-video-2", via: "muse-code", seconds: 3, prompt: "allowance exceeded" };
+    expect(() => make.startMake(PROJECT, ask)).toThrow(/Upgrade/);
+    plans.blocked = {};
+    make.startMake(PROJECT, ask);
+    await make.driveJobs(PROJECT);
+    expect(make.listJobs(PROJECT)).toMatchObject([{ status: "failed", error: "No allowance", usd: 0 }]);
+    expect(plans.videos).toHaveLength(1);
+    expect(seen.direct).toHaveLength(0);
+  });
+});
+
+describe.each(["fal", "openrouter"] as const)("Muse 2.0 through %s", (via) => {
+  const video = { op: "video", model: "muse-video-2", via, seconds: 3, count: 1, aspect: "16:9" } as const;
+  const source = () => store.updateFile(PROJECT, (d) => void d.assets.push({ id: "source", kind: "video", path: clipMade, duration: 6, width: 540, height: 960 }));
+  const selectKey = () => {
+    settings.services.openrouter = { addedAt: "2026-12-16" };
+    plans.ready = ["muse-code"];
+  };
+
+  it("sends edits to the selected key even with an active subscription, then animates the resulting board", async () => {
+    selectKey();
+    const still: MakeAsk = { op: "image", model: "muse-image-2", via, shot: "s2", refs: ["cat-photo"], prompt: "The cat in @Image1 on the pier." };
+    expect(make.planTake(PROJECT, still)).toMatchObject({ usd: 0.01, pictures: [{ asset: "cat-photo", as: "ref" }] });
+    make.startMake(PROJECT, still);
+    await make.driveJobs(PROJECT);
+    const ask = { ...video, shot: "s2", refs: ["board"], prompt: "Open on @Image1. The cat looks up." };
+    const planned = make.planTake(PROJECT, ask);
+    expect(planned).toMatchObject({ usd: 0.32, seconds: 4, pictures: [{ asset: "s2-take", as: "ref" }] });
+    make.startMake(PROJECT, ask);
+    await make.driveJobs(PROJECT);
+    const jobs = make.listJobs(PROJECT);
+    expect(jobs).toMatchObject([{ status: "done", route: via }, { status: "done", route: via }]);
+    expect(shot("s2").content).toMatchObject({ provider: via, model: video.model, take: jobs[1]!.asset });
+    if (via === "fal") {
+      expect(seen.submits).toMatchObject([
+        { endpoint: "meta/muse-image-2/edit", input: { image_urls: [expect.stringContaining("/uploaded-")], image_size: { width: 1440, height: 2560 } } },
+        { endpoint: "meta/muse-video-2/reference-to-video", input: { duration: 4, prompt: planned.told, reference_image_urls: [expect.stringContaining("/uploaded-")] } },
+      ]);
+      expect(openrouter.images).toHaveLength(0);
+      expect(openrouter.videos).toHaveLength(0);
+    } else {
+      const picture = { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } };
+      expect(openrouter.images).toMatchObject([{ model: "meta/muse-image-2", input_references: [picture] }]);
+      expect(openrouter.videos).toMatchObject([{ model: "meta/muse-video-2", prompt: planned.told, duration: 4, input_references: [picture] }]);
+      expect(seen.uploads).toBe(0);
+      expect(seen.submits).toHaveLength(0);
+      expect(jobs.map((j) => j.usd)).toEqual([0.0195, 0.4412]); // Actual usage replaces the preview.
+    }
+    expect(seen.direct).toHaveLength(0);
+    expect(plans.asks).toHaveLength(0);
+    expect(plans.videos).toHaveLength(0);
+    expect(JSON.stringify(jobs)).not.toMatch(/test-key|base64,/);
+  });
+
+  it("separates a clip edit from a continuation and charges the clip once", async () => {
+    selectKey();
+    source();
+    const edit: MakeAsk = {
+      ...video, videoRefs: [{ kind: "clip", asset: "source", from: 1, to: 5, keepAudio: false }],
+      audioRefs: [{ kind: "asset", asset: "source", from: 0, to: 2, role: "ambience" }],
+      prompt: "Paint @Video1 in blue. Use @Audio1 for the surf.",
+    };
+    const continuation: MakeAsk = { ...video, extend: { asset: "source" }, prompt: "The cat turns." };
+    const planned = make.planTake(PROJECT, edit);
+    expect(planned).toMatchObject({ usd: 0.64, seconds: 4, told: expect.stringContaining("@Video1") });
+    expect(make.planTake(PROJECT, continuation)).toMatchObject({ usd: 0.64, extend: { asset: "source", from: 2, to: 6 } });
+    expect(() => make.startMake(PROJECT, edit, { spendable: 0.63 })).toThrow(/0\.64/);
+    expect(() => make.startMake(PROJECT, { ...continuation, videoRefs: edit.videoRefs })).toThrow();
+    expect(seen.uploads).toBe(0);
+    for (const request of [edit, continuation]) {
+      make.startMake(PROJECT, request);
+      await make.driveJobs(PROJECT);
+    }
+    const jobs = make.listJobs(PROJECT);
+    expect(jobs.map((j) => j.error ?? j.status)).toEqual(["done", "done"]);
+    expect(store.loadProject(PROJECT).project.assets.find((a) => a.id === jobs[0]!.asset)?.provenance)
+      .toMatchObject({ prompt: planned.told, provider: via, costUsd: jobs[0]!.usd });
+    expect(seen.uploads).toBe(3);
+    if (via === "fal") {
+      expect(seen.submits).toMatchObject([
+        { endpoint: "meta/muse-video-2/video-to-video", input: { prompt: planned.told, video_urls: [expect.any(String)], reference_audio_urls: [expect.any(String)] } },
+        { endpoint: "meta/muse-video-2/continue-video", input: { video_url: expect.any(String) } },
+      ]);
+    } else {
+      expect(openrouter.videos).toMatchObject([
+        { model: "meta/muse-video-2", prompt: planned.told, input_references: [{ type: "video_url" }, { type: "audio_url" }] },
+        { model: "meta/muse-video-2", task: "extend", input_references: [{ type: "video_url" }] },
+      ]);
+      expect(openrouter.videos[0]).not.toHaveProperty("task");
+      expect(seen.submits).toHaveLength(0);
+    }
+    expect(plans.videos).toHaveLength(0);
+    expect(seen.direct).toHaveLength(0);
+  });
+});
+
+it("preserves the first frame and portrait orientation on fal's dedicated Muse image-to-video route", async () => {
+  const ask: MakeAsk = { op: "video", via: "fal", model: "muse-video-2", start: "cat-photo", seconds: 3, prompt: "Looks up." };
+  expect(make.planTake(PROJECT, ask)).toMatchObject({ aspect: "3:4", pictures: [{ as: "start", asset: "cat-photo" }] });
+  expect(() => make.planTake(PROJECT, { ...ask, via: "meta" })).toThrow(/@Image1/);
+  make.startMake(PROJECT, ask);
+  await make.driveJobs(PROJECT);
+  expect(seen.submits).toMatchObject([{
+    endpoint: "meta/muse-video-2/image-to-video", input: { image_url: expect.stringContaining("/uploaded-"), aspect_ratio: "3:4" },
+  }]);
+  expect(seen.submits[0]!.input).not.toHaveProperty("reference_image_urls");
+});
+
+describe("Muse through the Meta key", () => {
+  const model = "muse-video-2";
+  const url = "/direct/meta/videos";
+  const addClip = () => store.updateFile(PROJECT, (d) => void d.assets.push({ id: "source", kind: "video", path: clipMade, width: 540, height: 960, duration: 6 }));
+
+  it("makes a 2.0 board then uses it as a guided keyframe and resumes the video by id", async () => {
+    provider({ image: "meta", video: "meta" });
+    make.startMake(PROJECT, { op: "image", shot: "s2", refs: ["cat-photo"] });
+    await make.driveJobs(PROJECT);
+    expect(JSON.parse(seen.direct[0]!.body)).toMatchObject({ model: "muse-image-2.0", size: "1440x2560" });
+    const ask: MakeAsk = { op: "video", shot: "s2", refs: ["board"], prompt: "Open on @Image1. The cat steps out." };
+    const planned = make.planTake(PROJECT, ask);
+    expect(planned).toMatchObject({ model, seconds: 5, usd: 0.4, pictures: [{ as: "ref", asset: "s2-take" }] });
+    const [job] = make.startMake(PROJECT, ask).jobs;
+    await make.driveJobs(PROJECT);
+    const sent = JSON.parse(seen.direct.find((x) => x.url === url)!.body);
+    expect(sent).toEqual({
+      model: "muse-video-2.0", prompt: planned.told, duration: 5, ratio: "9:16", resolution: "720p",
+      reference_images: [{ image_url: `data:image/jpeg;base64,${Buffer.from("a made picture").toString("base64")}` }],
+    });
+    const saved = make.listJobs(PROJECT).find((j) => j.id === job!.id)!;
+    expect(saved).toMatchObject({ status: "done", remote: { id: "video_test" }, charged: true });
+    expect(JSON.stringify(saved)).not.toMatch(/test-key|base64,/);
+    expect(shot("s2").content).toMatchObject({ model, provider: "meta", take: saved.asset });
+    const path = join(process.env.BEATSHEET_PROJECTS!, PROJECT, "jobs", `${saved.id}.json`);
+    writeFileSync(path, JSON.stringify({ ...saved, status: "running", asset: undefined, charged: undefined, file: undefined }));
+    await make.driveJobs(PROJECT);
+    expect(seen.direct.filter((x) => x.url === url)).toHaveLength(1);
+    expect(seen.direct.filter((x) => x.url.endsWith("/content"))).toHaveLength(2);
+    expect(make.listJobs(PROJECT).at(-1)).toMatchObject({ status: "done", asset: saved.asset });
+  });
+
+  it("prices and submits the same four-second continuation tail with independent video, picture and audio references", async () => {
+    provider({ video: "meta" });
+    addClip();
+    const ask: MakeAsk = {
+      op: "video", seconds: 6, aspect: "4:3", prompt: "The cat in @Image1 turns. Follow @Video1 and the sound of @Audio1.",
+      extend: { asset: "source" }, refs: ["cat-photo"],
+      videoRefs: [{ kind: "clip", asset: "source", from: 0, to: 4, keepAudio: false }],
+      audioRefs: [{ kind: "asset", asset: "source", from: 0, to: 2, role: "ambience" }],
+    };
+    const planned = make.planTake(PROJECT, ask);
+    expect(planned).toMatchObject({ model, aspect: "4:3", seconds: 6, usd: 1.12, extend: { asset: "source", from: 2, to: 6 } });
+    expect(planned.told).toContain("the previous video");
+    expect(planned.told).not.toContain("@Video2");
+    expect(() => make.startMake(PROJECT, ask, { spendable: 1 })).toThrow(/1\.12/);
+    expect(seen.direct).toHaveLength(0);
+    const [job] = make.startMake(PROJECT, ask).jobs;
+    await make.driveJobs(PROJECT);
+    expect(make.listJobs(PROJECT)[0]).toMatchObject({ status: "done", charged: true, usd: 1.12 });
+    const body = JSON.parse(seen.direct[0]!.body);
+    expect(body).toMatchObject({ model: "muse-video-2.0", duration: 6, ratio: "4:3", prompt: planned.told });
+    expect(body.reference_audios[0].audio_url).toMatch(/^data:audio\/wav;base64,/);
+    expect(body.reference_images).toHaveLength(1);
+    expect(body.reference_videos).toHaveLength(1);
+    const probeInline = (data: string, name: string) => {
+      expect(data).toMatch(/^data:video\/mp4;base64,/);
+      const file = join(root, `${name}.mp4`);
+      writeFileSync(file, Buffer.from(data.split(",")[1]!, "base64"));
+      return JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_streams", "-of", "json", file], { encoding: "utf8" })).streams;
+    };
+    expect(probeInline(body.previous_video.video_url, "tail")).toMatchObject([
+      { width: 960, height: 720, r_frame_rate: "24/1", nb_frames: "96" }, { codec_type: "audio" },
+    ]);
+    expect(probeInline(body.reference_videos[0].video_url, "ref")).toMatchObject([
+      { width: 720, height: 1280, r_frame_rate: "24/1", nb_frames: "96" },
+    ]);
+    expect(store.loadProject(PROJECT).project.assets.find((a) => a.provenance?.job === job!.id)?.provenance)
+      .toMatchObject({ provider: "meta", model: "muse-video-2.0", prompt: planned.told, costUsd: 1.12 });
+  });
+
+  it("edits reference video without mistaking it for a continuation and validates the expanded prompt", async () => {
+    addClip();
+    const ask: MakeAsk = {
+      model, op: "video", camera: { asset: "source" }, cameraKind: "restyle", prompt: "Change the sky to dusk.",
+    };
+    const plan = make.planTake(PROJECT, ask);
+    expect(plan).toMatchObject({ usd: 0.96, seconds: 6, told: expect.stringContaining("@Video1") });
+    expect(() => make.planTake(PROJECT, { ...ask, prompt: "A".repeat(31_999) })).toThrow(/32,000/);
+    expect(() => make.planTake(PROJECT, { ...ask, end: "cat-photo" })).toThrow(/frames.*@Image1/);
+    expect(() => make.planTake(PROJECT, { ...ask, prompt: "Restyle @Video2." })).toThrow(/No reference slot for @Video2/);
+    make.startMake(PROJECT, ask);
+    await make.driveJobs(PROJECT);
+    const body = JSON.parse(seen.direct[0]!.body);
+    expect(body.reference_videos).toHaveLength(1);
+    expect(body.previous_video).toBeUndefined();
+    expect(body.prompt).toBe(plan.told);
+  });
+
+  it.each([["poll", 1], ["video", 2]] as const)("retries a %s failure by resuming only if generation may still be active", async (failure, posts) => {
+    refuse = failure;
+    const [job] = make.startMake(PROJECT, { model, op: "video", prompt: "The clouds roll in.", seconds: 4 }).jobs;
+    await make.driveJobs(PROJECT);
+    expect(make.listJobs(PROJECT)[0]?.status).toBe("failed");
+    refuse = undefined;
+    make.retryJobs(PROJECT, [job!.id]);
+    await make.driveJobs(PROJECT);
+    expect(make.listJobs(PROJECT)[0]?.status).toBe("done");
+    expect(seen.direct.filter((x) => x.url === url)).toHaveLength(posts);
+  });
+
+  it("never automatically replays an ambiguous POST and counts the possible charge", async () => {
+    make.startMake(PROJECT, { model, op: "video", prompt: "lost submission", seconds: 3 });
+    await make.driveJobs(PROJECT);
+    expect(seen.direct).toHaveLength(1);
+    expect(make.listJobs(PROJECT)[0]).toMatchObject({ status: "failed", charged: true, error: expect.stringContaining("may have started") });
+    expect(make.spentSince("2000")).toBe(0.32);
+  });
+});
 
 describe("making takes for a shot", () => {
   it("makes two boards for a placeholder, which becomes a generated shot showing the first", async () => {

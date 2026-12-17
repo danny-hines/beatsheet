@@ -11,14 +11,33 @@ import { ServiceMark } from "./ui";
 import { actions } from "../store";
 import { Icon } from "./Icon";
 
-type MakeSettings = { limit?: { usd: number; since: string }; turnBudgetUsd: number; spent?: number; plans?: ({ id: string } & ServiceState)[]; providers?: Record<MakeOp, ProviderRow[]> };
+type MakeSettings = {
+  limit?: { usd: number; since: string };
+  turnBudgetUsd: number;
+  spent?: number;
+  plans?: ({ id: string } & ServiceState)[];
+  providers?: Record<MakeOp, ProviderRow[]>;
+  /** Omitted unless the video tool can be enabled here or the person already opted in. */
+  museCodeVideo?: boolean;
+};
 
-/** How to get each plan going. A still on a plan is one short turn of its agent, so it's slower than a key. */
+/** How to get each plan going. */
 const PLAN_NOTES: Record<string, string> = {
   chatgpt: "Sign in to Codex with ChatGPT (Settings → Agent) to use it.",
-  "muse-code": "Sign in to Muse Code on a subscription (Settings → Agent) to use it.",
+  "muse-code": "Sign in with a Muse Code subscription in Settings → Agent. Muse 2 needs Muse Code 1.5 or later.",
   antigravity: "Sign in to Antigravity with Google (Settings → Agent) to use it.",
 };
+
+function providerStatus(row: ProviderRow, op: MakeOp) {
+  if (row.state === "failing") return row.detail ?? "Unavailable";
+  if (row.state === "missing") return row.kind === "plan" ? PLAN_NOTES[row.id] : "";
+  if (row.kind === "key") return row.detail ?? "Key saved";
+  if (row.id === "muse-code") {
+    const usage = op === "video" ? "Clips run 4–30 seconds and use" : "Each still uses";
+    return `Signed in · ${usage} your shared Muse Code allowance. Meta API keys are billed separately.`;
+  }
+  return "Signed in · Each picture uses your plan allowance.";
+}
 
 async function save(change: Record<string, unknown>): Promise<MakeSettings> {
   const res = await fetch("/api/settings/make", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(change) });
@@ -70,7 +89,7 @@ export function MakeSection() {
           <span>a turn before it asks you.</span>
         </div>
       </section>
-      {s.providers && <ProvidersSection providers={s.providers} onChange={setS} />}
+      {s.providers && <ProvidersSection providers={s.providers} onChange={setS} museCodeVideo={s.museCodeVideo} />}
       <ComfySection />
       <BlenderSection />
     </div>
@@ -82,17 +101,27 @@ export function MakeSection() {
  * hardware runs alongside. When more than one service is connected, an optional preferred service guides Auto and
  * breaks ties for models that run in more than one place.
  */
-export function ProvidersSection({ providers, onChange }: { providers: Record<MakeOp, ProviderRow[]>; onChange?: (s: MakeSettings) => void }) {
-  const choose = (op: MakeOp, id: string | null) => void save({ provider: { [op]: id } }).then(onChange);
+export function ProvidersSection({ providers, onChange, museCodeVideo }: { providers: Record<MakeOp, ProviderRow[]>; onChange?: (s: MakeSettings) => void; museCodeVideo?: boolean }) {
+  const change = (c: Record<string, unknown>) => void save(c).then(onChange);
+  const choose = (op: MakeOp, id: string | null) => change({ provider: { [op]: id } });
   const refresh = () => void fetch("/api/settings/make").then((r) => r.json() as Promise<MakeSettings>).then(onChange);
   return (
     <section>
       <h4>Where things are made</h4>
       <p className="dim small">
-        Every connected service is ready to use, and your own hardware runs alongside. By default Auto picks the best model and the cheapest or free route; set a preferred service if you want Auto and shared models to use one first.
+        Auto picks the best available model and its lowest-cost service. Set a preference to try one service first, or choose a specific service in the model menu when creating a take.
       </p>
       <Providers label="Stills" op="image" rows={providers.image} choose={choose} refresh={refresh} />
       <Providers label="Video" op="video" rows={providers.video} choose={choose} refresh={refresh} />
+      {museCodeVideo !== undefined && (
+        <>
+          <label className="check-row">
+            <input type="checkbox" checked={museCodeVideo} onChange={(e) => change({ museCodeVideo: e.target.checked })} />
+            Use Muse Code’s experimental video tool in Beatsheet
+          </label>
+          <p className="dim small">Auto can use your shared Muse Code allowance for clips. Other Muse Code sessions stay unchanged.</p>
+        </>
+      )}
     </section>
   );
 }
@@ -107,13 +136,13 @@ export function ProvidersSetup() {
 function Providers({ label, op, rows, choose, refresh }: { label: string; op: MakeOp; rows: ProviderRow[]; choose: (op: MakeOp, id: string | null) => void; refresh: () => void }) {
   /** A service whose key is being added. */
   const [adding, setAdding] = useState<string>();
-  const connectedCount = rows.filter((r) => r.state !== "missing").length;
+  const readyCount = rows.filter((r) => r.state === "ready").length;
   const pref = rows.find((r) => r.preferred);
   return (
     <div className="make-providers">
       <div className="make-providers-head">
         <h5>{label}</h5>
-        {connectedCount > 1 && (
+        {(readyCount > 1 || pref) && (
           <span className="dim small">
             {pref ? (
               <>
@@ -131,7 +160,7 @@ function Providers({ label, op, rows, choose, refresh }: { label: string; op: Ma
       <ul>
         {rows.map((r) => {
           const connected = r.state !== "missing";
-          const status = r.state === "failing" ? r.detail : connected ? (r.kind === "plan" ? "Signed in · from its allowance, a picture at a time" : (r.detail ?? "Key saved")) : r.kind === "plan" ? PLAN_NOTES[r.id] : "";
+          const status = providerStatus(r, op);
           return (
             <li key={r.id} className={r.preferred ? "on" : ""}>
               <div className="make-provider-row">
@@ -147,7 +176,7 @@ function Providers({ label, op, rows, choose, refresh }: { label: string; op: Ma
                     {adding === r.id ? "Cancel" : "Add key"}
                   </button>
                 )}
-                {connected && connectedCount > 1 && (
+                {(r.preferred || (r.state === "ready" && (readyCount > 1 || pref))) && (
                   r.preferred ? (
                     <button className="chip on" onClick={() => choose(op, null)} title="Auto and shared models use this service first; click to use any connected service">
                       Preferred

@@ -25,8 +25,10 @@ import {
   type CastMember,
   type CatalogModel,
   type MakeOp,
+  type ModelRoute,
   type Quality,
   type Shot,
+  type VideoRef,
 } from "@beatsheet/schema";
 import { ASSET_DRAG, hideBroken, posterUrl, round2 } from "../lib";
 import { insertMentionAt, unknownCastMentions } from "../mentions";
@@ -49,24 +51,31 @@ export type CreateLaunch = {
 const INPUT_MODES: { id: MakeInputMode; label: string; hint: string }[] = [
   { id: "board", label: "From board", hint: "Start from a still frame (+ optional end frame)" },
   { id: "blockout", label: "Blockout camera", hint: "Follow a 3D camera blockout (MP4 or 16-frame sheet) + reference pictures" },
-  { id: "refs", label: "References", hint: "Animate from reference pictures without a locked first frame" },
+  { id: "refs", label: "References", hint: "Guide the scene with pictures, video or audio without a locked first frame" },
   { id: "drive", label: "Copy movement", hint: "Transfer body motion from a clip onto your board" },
   { id: "speech", label: "Lip sync", hint: "Make a board talk or re-sync mouths to voiced lines" },
   { id: "text", label: "Prompt only", hint: "Generate video directly from words" },
 ];
 
-/** Capabilities summary pills for a catalog model. */
-function modelBadges(m: CatalogModel | undefined): string[] {
+/** Keep a board as a guide until a route supporting a first frame is selected. */
+function takesStart(m: CatalogModel, route?: ModelRoute) {
+  return m.takes.start && (route ? route.takes?.start !== false : m.routes.every((r) => r.takes?.start !== false));
+}
+
+/** Capabilities summary pills for a catalog model on its selected service. */
+function modelBadges(m: CatalogModel | undefined, route?: ModelRoute): string[] {
   if (!m) return [];
   const out: string[] = [];
+  const refs = route?.takes?.refs ?? m.takes.refs;
   if (m.ops.includes("image")) {
-    if (m.takes.refs) out.push(`Up to ${m.takes.refs} refs`);
+    if (refs) out.push(`Up to ${refs} refs`);
     else out.push("Prompt only");
     return out;
   }
-  if (m.takes.start) out.push(m.takes.endOnly ? "Start, end or both" : m.takes.end ? "Start + End" : "Start frame");
+  if (takesStart(m, route)) out.push(m.takes.endOnly ? "Start, end or both" : m.takes.end ? "Start + End" : "Start frame");
   if (m.takes.startWithRefs) out.push("Start + Refs");
-  if (m.takes.maxTotalRefs) out.push(`${m.takes.maxTotalRefs} refs across images, video and audio`);
+  if (m.id === "muse-video-2") out.push("Guided keyframes", `${m.takes.refs} pictures · ${m.takes.maxVideos} clips`);
+  else if (m.takes.maxTotalRefs) out.push(`${m.takes.maxTotalRefs} refs across images, video and audio`);
   else if (m.takes.refs) out.push(`Up to ${m.takes.refs} refs`);
   if (m.takes.camera) out.push("Blockout video");
   else if (m.takes.refs) out.push("16-frame sheet");
@@ -79,16 +88,28 @@ function modelBadges(m: CatalogModel | undefined): string[] {
 }
 
 /** Which video input modes a given model supports. */
-function supportedModes(m: CatalogModel | undefined): MakeInputMode[] {
+function supportedModes(m: CatalogModel | undefined, route?: ModelRoute): MakeInputMode[] {
   if (!m) return ["board", "blockout", "refs", "drive", "speech", "text"];
   const modes: MakeInputMode[] = [];
-  if (m.takes.start && !m.takes.drive && !m.takes.speech) modes.push("board");
+  if (takesStart(m, route) && !m.takes.drive && !m.takes.speech) modes.push("board");
   if (m.takes.camera || (m.takes.refs ?? 0) > 0) modes.push("blockout");
   if ((m.takes.refs ?? 0) > 0) modes.push("refs");
   if (m.takes.drive) modes.push("drive");
   if (m.takes.speech) modes.push("speech");
   if (m.routes.some((r) => r.endpoints.text)) modes.push("text");
   return modes.length ? modes : ["text"];
+}
+
+/** A model like Muse Video can use the board for composition without locking frame one. */
+function boardAsReference(m: CatalogModel | undefined, { start: board, refs = [], end, via, audioRefs, videoRefs }: Partial<MakeDraft>) {
+  if (!m?.takes.refs) return undefined;
+  // A fal start frame stands alone. A draft with other guides needs References to keep them all.
+  const muse = m.id === "muse-video-2";
+  const mixed = muse && (end || refs.some((id) => id !== board) || audioRefs?.length || videoRefs?.length);
+  if (takesStart(m, m.routes.find((r) => r.via === via)) && !mixed) return undefined;
+  const guides = [board, muse ? end : undefined].filter((id): id is string => !!id);
+  const pictures = [...new Set([...guides, ...refs])];
+  return muse || pictures.length <= m.takes.refs ? pictures : refs;
 }
 
 /** Best board still on a shot (never mistaking a cast face/outfit sheet in refs for the shot's board). */
@@ -126,7 +147,14 @@ export function CreatePage({
   const initial = launch.draft ?? launch.plan?.draft ?? {};
   const initShot = initial.shot ? p.shots.find((s) => s.id === initial.shot) : undefined;
   const initBoard = initial.start ?? boardOfShot(p.assets, p.cast, initShot);
-  const initOp: MakeOp = initial.op ?? (initShot && (initBoard || initShot.blockout) ? "video" : "image");
+  const initEnd = initial.end ?? (initShot?.content.kind === "generated" ? initShot.content.end : undefined);
+  const initVideos = initial.videoRefs ?? (initShot?.content.kind === "generated" ? initShot.content.videoRefs ?? [] : []);
+  const initOp: MakeOp = initial.op ?? (initShot && (initBoard || initShot.blockout || initVideos.length) ? "video" : "image");
+  const initMode = initial.inputMode ?? (initOp === "image" ? "refs" : initShot?.blockout || initial.useBlockout ? "blockout" : initVideos.length ? "refs" : "board");
+  const mixedStart = initial.model === "muse-video-2" && initial.start && initMode === "refs";
+  const initBoardRefs = initOp === "video" && (initMode === "board" || mixedStart) && initial.model
+    ? boardAsReference(CATALOG.find((m) => m.id === initial.model), { ...initial, start: initBoard, end: initEnd })
+    : undefined;
 
   const [shotId, setShotId] = useState(initial.shot ?? "");
   const [op, setOp] = useState<MakeOp>(initOp);
@@ -136,14 +164,12 @@ export function CreatePage({
   const initPick = initial.model ? (initial.via ? `${initial.model}@${initial.via}` : initial.model) : "";
   const [modelPick, setModelPick] = useState(initOp === "video" ? initPick : "");
   const [stillPicks, setStillPicks] = useState<string[] | undefined>(initOp === "image" && initPick ? [initPick] : undefined);
-  const [inputMode, setInputMode] = useState<MakeInputMode>(
-    initial.inputMode ?? (initOp === "image" ? "refs" : initShot?.blockout || initial.useBlockout ? "blockout" : initBoard ? "board" : "board"),
-  );
+  const [inputMode, setInputMode] = useState<MakeInputMode>(initBoardRefs ? "refs" : initMode);
   const [prompt, setPrompt] = useState(initial.prompt ?? (initShot ? shotPrompt(initShot, initOp) : ""));
   const [start, setStart] = useState<string | undefined>(initBoard);
-  const [end, setEnd] = useState<string | undefined>(initial.end ?? (initShot?.content.kind === "generated" ? initShot.content.end : undefined));
+  const [end, setEnd] = useState<string | undefined>(initEnd);
   const [refs, setRefs] = useState<string[]>(
-    initial.refs ?? (initOp === "video" && initBoard && (initial.inputMode === "blockout" || initial.inputMode === "refs" || initShot?.blockout) ? [initBoard] : []),
+    initBoardRefs ?? initial.refs ?? (initOp === "video" && initBoard && (initial.inputMode === "blockout" || initial.inputMode === "refs" || initShot?.blockout) ? [initBoard] : []),
   );
   const [includeCastRefs, setIncludeCastRefs] = useState<boolean>(true);
   const [boardCastRefs, setBoardCastRefs] = useState<boolean>(false);
@@ -160,13 +186,14 @@ export function CreatePage({
     initial.audioRefs ?? (initShot?.content.kind === "generated" && initShot.content.audioRefs?.length ? initShot.content.audioRefs : []),
   );
   const [audioRole, setAudioRole] = useState<AudioRefRole>("voice");
+  const [videoRefs, setVideoRefs] = useState<VideoRef[]>(initVideos);
   const [seconds, setSeconds] = useState<number>(initial.seconds ?? 5);
   const [aspect, setAspect] = useState<string>(initial.aspect ?? defaultAspect);
   const [count, setCount] = useState<number>(initial.count ?? (initOp === "image" ? 2 : 1));
   const [activeStep, setActiveStep] = useState<number>(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const [pickingSlot, setPickingSlot] = useState<"start" | "end" | "ref" | "audio" | undefined>();
+  const [pickingSlot, setPickingSlot] = useState<"start" | "end" | "ref" | "audio" | "video" | undefined>();
   const [overSlot, setOverSlot] = useState<string>();
   const promptRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
 
@@ -176,6 +203,7 @@ export function CreatePage({
   const legacyBlockouts = useMemo(() => blockoutCuts(doc, cutId), [doc, cutId]);
   const clips = useMemo(() => p.assets.filter((a) => a.kind === "video" && !a.cutout && !a.version && a.provenance?.source !== "generated"), [p.assets]);
   const images = useMemo(() => p.assets.filter((a) => a.kind === "image" && !a.cutout), [p.assets]);
+  const videoAssets = useMemo(() => p.assets.filter((a) => a.kind === "video" && !a.cutout), [p.assets]);
   const audioAssets = useMemo(() => p.assets.filter((a) => ["audio", "music", "voice", "sfx", "video"].includes(a.kind) && !a.cutout), [p.assets]);
   const voiceCast = useMemo(() => (p.cast ?? []).filter((m) => m.kind === "character" && (m.voiceSample || m.heard?.length)), [p.cast]);
   const hasShotMusic = !!p.music?.cues.length && (!shot || (!!resolved && tl.cues.some((c) => c.end > resolved.start + 1e-6 && c.start < resolved.end - 1e-6)));
@@ -188,11 +216,15 @@ export function CreatePage({
     const stepPick = d.model ? (d.via ? `${d.model}@${d.via}` : d.model) : "";
     if (d.op === "image") setStillPicks(stepPick ? [stepPick] : undefined);
     else setModelPick(stepPick);
-    setInputMode(d.inputMode);
+    const boardRefs = d.op === "video" && d.inputMode === "board" ? boardAsReference(CATALOG.find((m) => m.id === d.model), { ...d, start: d.start ?? start }) : undefined;
+    setInputMode(boardRefs ? "refs" : d.inputMode);
     setPrompt(d.prompt);
     if (d.start) setStart(d.start);
-    if (d.refs) setRefs(d.refs);
+    if (d.inputMode === "board") setEnd(d.end);
+    if (boardRefs) setRefs(boardRefs);
+    else if (d.refs) setRefs(d.refs);
     if (d.audioRefs) setAudioRefs(d.audioRefs);
+    if (d.videoRefs) setVideoRefs(d.videoRefs);
     if (d.blockoutMode) setBlockoutMode(d.blockoutMode);
     if (d.blockoutPreset) setSuggestedPreset(d.blockoutPreset);
     if (d.seconds) setSeconds(d.seconds);
@@ -206,6 +238,7 @@ export function CreatePage({
     setFromDraftId(undefined);
     setOptOutDraft(false);
     const s = nextId ? p.shots.find((x) => x.id === nextId) : undefined;
+    setVideoRefs(s?.content.kind === "generated" ? s.content.videoRefs ?? [] : []);
     if (!s) return;
     const b = boardOfShot(p.assets, p.cast, s);
     if (b) {
@@ -283,6 +316,9 @@ export function CreatePage({
       ? includeCastRefs
       : op === "video" && inputMode === "board" && boardCastRefs;
   const activeAudioRefs = op === "video" && (inputMode === "refs" || inputMode === "blockout") ? audioRefs : [];
+  // Explicit null clears inherited clips. Keep the price check and the submitted input in sync.
+  const activeVideoRefs = op === "video" && inputMode === "refs" ? videoRefs : [];
+  const videoInput = activeVideoRefs.length ? activeVideoRefs : null;
   const activeDrive = op === "video" && inputMode === "drive" && drive ? { drive: drive.asset, from: drive.from, to: drive.to } : { drive: "none" };
   const activeSpeech = op === "video" && inputMode === "speech" ? { speech: "lines", ...(speechDub && showingVideo ? { clip: "take" } : {}) } : { speech: "none" };
   const effectiveSeconds = op === "video" ? (shotSeconds ?? seconds) : undefined;
@@ -304,6 +340,7 @@ export function CreatePage({
           refs: activeRefs.length ? activeRefs.join(",") : undefined,
           includeCastRefs: activeIncludeCast ? "1" : undefined,
           audioRefs: op === "video" ? (activeAudioRefs.length ? JSON.stringify(activeAudioRefs) : "none") : undefined,
+          videoRefs: op === "video" ? (videoInput ? JSON.stringify(videoInput) : "none") : undefined,
           ...(op === "video" ? activeDrive : {}),
           ...(op === "video" ? activeSpeech : {}),
           ...activeCameraQuery,
@@ -322,17 +359,23 @@ export function CreatePage({
   const primaryPick = op === "image" ? (activeStillPicks[0] ?? "") : modelPick;
   const catalogModel = CATALOG.find((m) => m.id === (pickOf(primaryPick).model ?? chosenFit?.model));
   const activeRoute = catalogModel?.routes.find((r) => r.via === (pickOf(primaryPick).via ?? chosenFit?.route));
-  const allowedModes = useMemo(() => (op === "video" ? supportedModes(pickedModelId ? catalogModel : undefined) : (["refs", "text"] as MakeInputMode[])), [op, pickedModelId, catalogModel]);
+  const videoRoute = op === "video" ? activeRoute : pickedCatalogModel?.routes.find((r) => r.via === pickOf(modelPick).via);
+  const allowedModes = supportedModes(pickedCatalogModel, videoRoute);
   const supportsStartWithRefs = op === "video" && inputMode === "board" && !!catalogModel?.takes.startWithRefs;
   const showRefSlot = op === "image" || (op === "video" && (inputMode === "refs" || inputMode === "blockout" || supportsStartWithRefs || boardCastRefs));
 
   const selectModel = (next: string) => {
     setModelPick(next);
-    const mid = pickOf(next).model;
+    const { model: mid, via: pickedVia } = pickOf(next);
     if (op === "video" && mid) {
       const cm = CATALOG.find((m) => m.id === mid);
-      const sup = supportedModes(cm);
-      if (!sup.includes(inputMode)) setInputMode(sup[0]!);
+      const via = pickedVia ?? fitOf(choices, next)?.route;
+      const sup = supportedModes(cm, cm?.routes.find((r) => r.via === via));
+      const pictures = inputMode === "board" || !sup.includes(inputMode) ? boardAsReference(cm, { start, refs, end: activeEnd, via }) : undefined;
+      if (pictures) {
+        setInputMode("refs");
+        setRefs(pictures);
+      } else if (!sup.includes(inputMode)) setInputMode(sup[0]!);
       if (cm && !cm.takes.startWithRefs && inputMode === "board" && boardCastRefs) setBoardCastRefs(false);
       if (cm && !cm.takes.camera && (cm.takes.refs ?? 0) > 0 && inputMode === "blockout") setBlockoutMode("sheet");
     }
@@ -351,7 +394,22 @@ export function CreatePage({
     : (activeRoute?.takes?.refs ?? catalogModel?.takes.refs ?? 10);
   const frameCount = op === "video" && inputMode === "board" && activeStart && (supportsStartWithRefs || boardCastRefs) ? 1 + (activeEnd ? 1 : 0) : 0;
   const refCap = pictureBudget(maxRefs - frameCount, catalogModel?.takes.maxTotalRefs,
-    op === "video" && inputMode === "blockout" ? blockoutMode : undefined, 0, activeAudioRefs.length);
+    op === "video" && inputMode === "blockout" ? blockoutMode : undefined, activeVideoRefs.length, activeAudioRefs.length);
+  const clipLimits = catalogModel?.id === "muse-video-2" ? catalogModel.takes : undefined;
+  const musePictures = !!clipLimits || (catalogModel?.id === "muse-image-2" && !comparingStills);
+  const firstPicture = activeCameraQuery.cameraMode === "sheet" ? 2 : 1;
+  const minClip = clipLimits?.camera?.min ?? 0;
+  const clipRows = activeVideoRefs.map((ref, i) => {
+    const asset = videoAssets.find((a) => a.id === ref.asset);
+    const from = ref.from ?? 0;
+    const to = ref.to ?? asset?.duration ?? 0;
+    return { ref, asset, from, to, label: clipLimits ? `@Video${i + 1}` : `Video ${i + 1}` };
+  });
+  const clipTotal = Math.round(clipRows.reduce((sum, x) => sum + Math.max(0, x.to - x.from), 0) * 1000) / 1000;
+  const secondsLeft = Math.round(((clipLimits?.maxVideoSeconds ?? 0) - clipTotal) * 1000) / 1000;
+  // Saved reference endpoints are rounded to milliseconds, including at the end of a clip.
+  const invalidClip = clipRows.some(({ asset, from, to }) => !asset || from < 0 || to <= from || to > (asset.duration ?? Infinity) + 0.0005 || to - from < minClip - 1e-6);
+  const overLimit = !!clipLimits && (secondsLeft < 0 || clipRows.length > (clipLimits.maxVideos ?? 0));
   const routeAudio = activeRoute?.takes?.audio;
   const audioLimits = routeAudio === false ? undefined : routeAudio ?? catalogModel?.takes.audio;
   const maxAudioRefs = audioLimits?.max ?? 5;
@@ -473,7 +531,7 @@ export function CreatePage({
           ...(activeIncludeCast ? { includeCastRefs: true } : {}),
           ...(op === "video"
             ? {
-                ...pickOf(modelPick),
+                ...pickOf(modelPick, chosenFit),
                 quality,
                 ...(activeStart ? { start: activeStart } : {}),
                 end: activeEnd ?? null,
@@ -489,15 +547,16 @@ export function CreatePage({
                         : null
                     : null,
                 audioRefs: activeAudioRefs.length ? activeAudioRefs : null,
+                videoRefs: videoInput,
                 ...(effectiveSeconds ? { seconds: effectiveSeconds } : {}),
               }
             : {}),
         };
     const payload =
-      op === "image" && stillPicks?.length
-        ? activeStillPicks.length > 1
-          ? { asks: activeStillPicks.map((raw) => ({ ...baseAsk, ...pickOf(raw) })) }
-          : { ...baseAsk, ...pickOf(activeStillPicks[0]!) }
+      op === "image"
+        ? comparingStills
+          ? { asks: activeStillPicks.map((raw, i) => ({ ...baseAsk, ...pickOf(raw, stillFits[i]) })) }
+          : { ...baseAsk, ...pickOf(stillPicks?.length ? primaryPick : "", chosenFit) }
         : baseAsk;
     try {
       await actions.flushSave();
@@ -512,7 +571,9 @@ export function CreatePage({
     }
   };
 
-  const aspects = [...new Set([...p.formats.map((f) => aspectOf(f.width, f.height)), "16:9", "9:16", "1:1", "4:5"])];
+  const aspectModel = op === "video" ? pickedCatalogModel : musePictures ? catalogModel : undefined;
+  const modelAspects = aspectModel?.aspects.filter((a) => a !== "any") ?? [];
+  const aspects = [...new Set([...p.formats.map((f) => aspectOf(f.width, f.height)), "16:9", "9:16", "1:1", "4:5", ...modelAspects, aspect])];
   const what = op === "image" ? (count === 1 ? "still" : "stills") : `${quality} ${count === 1 ? "clip" : "clips"}`;
   const missingBlockout = op === "video" && inputMode === "blockout" && !hasShotBlockout && !legacyCut;
   const missingStart = op === "video" && (inputMode === "board" || inputMode === "drive") && !activeStart && !activeEnd;
@@ -521,7 +582,7 @@ export function CreatePage({
   const totalCostLabel = comparingStills ? stillPrice : chosenFit?.usd !== undefined ? cost(chosenFit) : "";
   const canSubmit = finalizing
     ? !!chosenFit && !sending
-    : (op === "image" ? stillFits.length > 0 : !!chosenFit) && !!prompt.trim() && !sending && !missingBlockout && !missingDrive;
+    : (op === "image" ? stillFits.length > 0 : !!chosenFit) && !!prompt.trim() && !sending && !missingBlockout && !missingDrive && !invalidClip && !overLimit;
 
   const roleTag = (role?: string) => (role === "face-sheet" ? "360° face" : role === "portrait" ? "face" : role === "outfit" ? "outfit" : role === "composite" ? "face+outfit" : "");
   const flightPics: { id: string; part: string; label: string }[] = [
@@ -529,9 +590,10 @@ export function CreatePage({
     ...(activeEnd ? [{ id: activeEnd, part: "Ends on", label: p.assets.find((a) => a.id === activeEnd)?.label ?? activeEnd }] : []),
     ...activeRefs.map((id, idx) => ({
       id,
-      part: op === "video" && inputMode === "refs" && idx === 0 ? "Opening board" : "Reference",
+      part: op === "video" && inputMode === "refs" && idx === 0 ? "Scene ref" : "Reference",
       label: p.assets.find((a) => a.id === id)?.label ?? id,
     })),
+    ...clipRows.map(({ ref, asset, from, to, label }) => ({ id: ref.asset, part: label, label: `${asset?.label ?? ref.asset} · ${from}–${to}s` })),
     ...autoCastPics.map((x) => {
       const r = roleTag(x.role);
       return { id: x.asset, part: r ? `@${x.use.id} · ${r}` : `@${x.use.id}`, label: x.composite ? `${x.use.member.name} (composited face + outfit)` : x.use.member.name };
@@ -589,7 +651,7 @@ export function CreatePage({
             onClick={() => {
               setOp("video");
               setCount(1);
-              if (inputMode === "text" && start) setInputMode("board");
+              if (inputMode === "text" && start && allowedModes.includes("board")) setInputMode("board");
             }}
           >
             Video
@@ -707,7 +769,7 @@ export function CreatePage({
                     {maxRefs > 0 && <span className="pill small">Up to {maxRefs} refs</span>}
                   </>
                 ) : (
-                  modelBadges(catalogModel).map((b) => (
+                  modelBadges(catalogModel, activeRoute).map((b) => (
                     <span key={b} className="pill small">
                       {b}
                     </span>
@@ -765,7 +827,7 @@ export function CreatePage({
             {comparingStills ? (
               <p className="dim small">Each model runs in parallel and receives @cast references tailored to its format and ref limit automatically.</p>
             ) : (
-              catalogModel?.note && <p className="dim small">{catalogModel.note}</p>
+              catalogModel?.note && <p className="dim small">{catalogModel.note} {(musePictures || activeRoute?.via === "muse-code") && activeRoute?.note}</p>
             )}
           </div>
 
@@ -776,6 +838,8 @@ export function CreatePage({
               <div className="chips create-modes" role="radiogroup" aria-label="Directing method">
                 {INPUT_MODES.map((m) => {
                   const supported = allowedModes.includes(m.id);
+                  const museBoard = m.id === "board" && pickedModelId === "muse-video-2";
+                  if (museBoard && !supported) return null;
                   return (
                     <button
                       key={m.id}
@@ -784,11 +848,12 @@ export function CreatePage({
                       className={`chip ${inputMode === m.id ? "on" : ""} ${supported ? "" : "dim"}`}
                       onClick={() => {
                         setInputMode(m.id);
+                        if (museBoard) setEnd(undefined);
                         if (pickedModelId && !supported) setModelPick("");
                         if ((m.id === "blockout" || m.id === "refs") && start && !refs.includes(start)) setRefs([start, ...refs]);
                         if (m.id === "drive" && !drive && clips.length) setDrive({ asset: clips[0]!.id, from: 0 });
                       }}
-                      title={m.hint}
+                      title={museBoard ? "Start from a single frame on fal" : m.hint}
                     >
                       {m.label}
                     </button>
@@ -1130,7 +1195,8 @@ export function CreatePage({
                         {activeRefs.map((id, idx) => (
                           <span key={id} className="slot-ref-item" title={p.assets.find((a) => a.id === id)?.label ?? id}>
                             <img src={posterUrl(projectId, id)} alt="" onError={hideBroken} />
-                            {op === "video" && inputMode === "refs" && idx === 0 && <span className="slot-ref-tag">Scene ref</span>}
+                            {musePictures ? <span className="slot-ref-tag">@Image{firstPicture + idx}</span>
+                              : op === "video" && inputMode === "refs" && idx === 0 && <span className="slot-ref-tag">Scene ref</span>}
                             <button className="slot-ref-x" onClick={() => setRefs(refs.filter((x) => x !== id))} aria-label="Remove reference">
                               <Icon name="close" size={10} />
                             </button>
@@ -1158,7 +1224,10 @@ export function CreatePage({
                       {op === "image" && !activeRefs.length && !autoCastPics.length && (
                         <p className="dim small">Mention @cast members in the prompt below to attach their sheets automatically, or drop/pick pictures here.</p>
                       )}
-                      {op === "video" && inputMode === "refs" && !activeRefs.length && !autoCastPics.length && (
+                      {clipLimits && inputMode === "refs" && (
+                        <p className="dim small">Pictures guide the framing without locking it. For two keyframes, try “Open on @Image1 and end on @Image2.”</p>
+                      )}
+                      {op === "video" && !clipLimits && inputMode === "refs" && !activeRefs.length && !autoCastPics.length && (
                         <p className="dim small">Add a board or scene still here and mention @cast members below — both are sent as visual references with explicit roles (without locking frame 1).</p>
                       )}
                       {op === "video" && inputMode === "board" && !activeRefs.length && !autoCastPics.length && (
@@ -1174,12 +1243,70 @@ export function CreatePage({
                 </div>
               )}
 
+              {op === "video" && inputMode === "refs" && (clipLimits || clipRows.length > 0) && (
+                <div className="slot-card slot-wide">
+                  <div className="slot-head">
+                    <strong>Reference clips</strong>
+                    {clipLimits && <span className="dim small">{clipRows.length} / {clipLimits.maxVideos} clips · {clipTotal} / {clipLimits.maxVideoSeconds}s</span>}
+                    <span className="spacer" />
+                    {clipRows.length > 0 && <button className="link small" onClick={() => setVideoRefs([])}>Clear</button>}
+                  </div>
+                  {clipLimits && (
+                    <p className="dim small">Describe the change to @Video1 in your prompt. Each clip needs at least {minClip}s.</p>
+                  )}
+                  {clipRows.map(({ ref, asset, from, to, label }, i) => (
+                    <div key={`${ref.asset}-${i}`} className="slot-picked">
+                      <img src={posterUrl(projectId, ref.asset)} alt="" onError={hideBroken} />
+                      <div className="slot-picked-meta">
+                        <span className="small"><strong>{label}</strong> · {ref.label ?? asset?.label ?? ref.asset}{asset?.duration ? ` (${round2(asset.duration)}s)` : ""}</span>
+                        <div className="make-row small">
+                          {(["from", "to"] as const).map((edge) => (
+                            <label key={edge}>{edge} <input
+                              className="seconds" type="number" min={0} max={asset?.duration} step={0.1}
+                              aria-label={`${label} ${edge} seconds`} value={edge === "from" ? from : to}
+                              onChange={(e) => setVideoRefs(videoRefs.map((v, j) => i === j ? { ...v, [edge]: Number(e.target.value) } : v))}
+                            /></label>
+                          ))}
+                          <span className="dim">s</span>
+                        </div>
+                        {ref.kind === "clip" && (
+                          <label className="slot-cast-toggle small">
+                            <input type="checkbox" checked={ref.keepAudio !== false}
+                              onChange={(e) => setVideoRefs(videoRefs.map((v, j) => i === j ? { ...ref, keepAudio: e.target.checked } : v))}
+                            />
+                            Include clip audio
+                          </label>
+                        )}
+                      </div>
+                      <span className="spacer" />
+                      <button className="icon" aria-label={`Remove ${label}`} onClick={() => setVideoRefs(videoRefs.filter((_, j) => j !== i))}>
+                        <Icon name="close" size={10} />
+                      </button>
+                    </div>
+                  ))}
+                  {invalidClip && <span className="warn small">Check the trim points and minimum length for each clip.</span>}
+                  {overLimit && <span className="warn small">Trim or remove a clip to fit the reference limits.</span>}
+                  {clipLimits && (
+                    <div className="make-row small">
+                      {videoAssets.length ? (
+                        <button className="small" onClick={() => setPickingSlot("video")} disabled={secondsLeft < minClip || clipRows.length >= (clipLimits.maxVideos ?? 0)}>
+                          + Clip from Library…
+                        </button>
+                      ) : <span className="dim">Import a video to use it as a reference.</span>}
+                    </div>
+                  )}
+                </div>
+              )}
+              {op === "video" && inputMode !== "refs" && videoRefs.length > 0 && (
+                <p className="dim small">Reference clips are set aside. Switch to References to include them.</p>
+              )}
+
               {/* Audio References slot (Video refs, blockout, or board with audio-capable model) */}
               {op === "video" && (inputMode === "refs" || inputMode === "blockout" || (inputMode === "board" && (!pickedModelId || !!audioLimits))) && (
                 <div className="slot-card slot-wide">
                   <div className="slot-head">
                     <strong>
-                      Audio references {audioLimits ? `(${audioRefs.length} / ${maxAudioRefs}, optional)` : "(MAGI-2, Seedance 2.5, Wan 3.0)"}
+                      Audio references {audioLimits ? `(${audioRefs.length} / ${maxAudioRefs}, optional)` : "(Muse Video 2, MAGI-2, Seedance 2.5, Wan 3.0)"}
                     </strong>
                     {audioRefs.length > 0 && (
                       <button className="link small" onClick={() => setAudioRefs([])}>
@@ -1193,7 +1320,7 @@ export function CreatePage({
                         const info = describeAudioRef(ar);
                         return (
                           <span key={idx} className="slot-audio-chip">
-                            <span className="pill small">{info.role}</span>
+                            <span className="pill small">{clipLimits && `@Audio${idx + 1} · `}{info.role}</span>
                             <span className="small">{info.text}</span>
                             <button
                               className="link small"
@@ -1416,7 +1543,7 @@ export function CreatePage({
         </aside>
       </div>
 
-      {/* Inline picture / audio picker overlay */}
+      {/* Inline reference picker */}
       {pickingSlot && (
         <div className="modal-back" onClick={() => setPickingSlot(undefined)}>
           <div className="modal asset-pick-modal" onClick={(e) => e.stopPropagation()}>
@@ -1424,6 +1551,7 @@ export function CreatePage({
               <h3>
                 {pickingSlot === "audio"
                   ? "Pick reference audio"
+                  : pickingSlot === "video" ? "Pick a reference clip"
                   : `Pick a picture for ${pickingSlot === "start" ? "start frame" : pickingSlot === "end" ? "end frame" : "reference"}`}
               </h3>
               <span className="spacer" />
@@ -1456,7 +1584,23 @@ export function CreatePage({
                       {aud.duration !== undefined && <span className="dim small">{round2(aud.duration)}s</span>}
                     </button>
                   ))
-                : images.map((img) => (
+                : pickingSlot === "video" ? videoAssets.map((clip) => (
+                    <button
+                      key={clip.id}
+                      className="asset-pick-card"
+                      disabled={(clip.duration ?? Infinity) < minClip}
+                      onClick={() => {
+                        const to = Math.min(clip.duration ?? Infinity, secondsLeft, Math.max(minClip, effectiveSeconds ?? minClip));
+                        setVideoRefs([...videoRefs, { kind: "clip", asset: clip.id, from: 0, to }]);
+                        setPickingSlot(undefined);
+                      }}
+                      title={clip.label ?? clip.id}
+                    >
+                      <img src={posterUrl(projectId, clip.id)} loading="lazy" alt="" onError={hideBroken} />
+                      <span className="small">{clip.label ?? clip.id}</span>
+                      {clip.duration !== undefined && <span className="dim small">{round2(clip.duration)}s{clip.duration < minClip ? " · too short" : ""}</span>}
+                    </button>
+                  )) : images.map((img) => (
                     <button
                       key={img.id}
                       className="asset-pick-card"

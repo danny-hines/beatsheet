@@ -278,7 +278,7 @@ describe("choosing between models", () => {
         // its picture (or its clip) with what's said.
         if (m.takes.drive) expect(r.endpoints.drive, `${m.id} follows a clip on ${r.via}`).toBeTruthy();
         else if (m.takes.speech) expect(r.endpoints.talk ?? r.endpoints.dub, `${m.id} lip-syncs on ${r.via}`).toBeTruthy();
-        else if (m.takes.start) expect(r.endpoints.start, `${m.id} starts from a picture on ${r.via}`).toBeTruthy();
+        else if (m.takes.start) expect(!!r.endpoints.start, `${m.id} starts from a picture on ${r.via}`).toBe(r.takes?.start ?? true);
         if (r.takes?.refs ?? m.takes.refs) expect(r.endpoints.refs, `${m.id} takes references on ${r.via}`).toBeTruthy();
       }
   });
@@ -372,7 +372,7 @@ describe("roughs and finals", () => {
 
   it("offers long takes on eligible routes and keeps the established Auto choice", () => {
     const c = chooseModels(CATALOG, { op: "video", prompt: "a long walk", start: "board", seconds: 24, quality: "final" }, services);
-    expect(c.ready.map((f) => f.model)).toEqual(["wan-3", "kling-4", "seedance-2.5", "magi-2", "happywan"]);
+    expect(c.ready.map((f) => f.model)).toEqual(["wan-3", "kling-4", "seedance-2.5", "muse-video-2", "magi-2", "happywan"]);
     expect(c.auto).toMatchObject({ model: "wan-3", seconds: 25, usd: 5 });
     expect(c.unfit.find((f) => f.model === "minimax-h3-max")).toMatchObject({ why: { reason: "Makes up to 15s; this shot is 24s", fix: "split" } });
   });
@@ -388,7 +388,7 @@ describe("roughs and finals", () => {
     const c = chooseModels(CATALOG, { op: "video", prompt: "@cat leaves", refs: ["cat"], seconds: 3.2, quality: "final" }, services);
     expect(c.auto).toMatchObject({ model: "wan-3", endpoint: "alibaba/wan-3.0/reference-to-video", usd: 1 });
     // A rough model that takes them is still there, after the finals.
-    expect(c.ready.map((f) => f.model)).toEqual(["wan-3", "kling-4", "seedance-2.5", "minimax-h3", "magi-2", "happywan", "flux-3.1-fast", "flux-3.1"]);
+    expect(c.ready.map((f) => f.model)).toEqual(["wan-3", "kling-4", "seedance-2.5", "muse-video-2", "minimax-h3", "magi-2", "happywan", "flux-3.1-fast", "flux-3.1"]);
     expect(c.unfit.find((f) => f.model === "kling-3")).toMatchObject({ why: { reason: "Doesn't take references; a start frame made from them would do" } });
   });
 

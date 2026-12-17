@@ -40,12 +40,15 @@ export const fitLabel = (f: Fit, where = false) => {
   return [f.label, place, !(place && f.usd === 0) && cost(f), wait(f.wait), f.commercial && commercialWords(f.commercial)].filter(Boolean).join(" · ");
 };
 
-/** A model picked in ModelPicker, and where it runs when there's a choice: "gpt-image@chatgpt". */
-export const pickOf = (value: string): { model?: string; via?: string } => {
-  if (!value) return {};
+/** Include the quoted Muse Code route on submission, even for Auto. Losing access must not turn it into a paid API job. */
+export const pickOf = (value: string, quote?: FitOk): { model?: string; via?: string } => {
   const [model, via] = value.split("@");
+  if (!via && quote?.route === "muse-code" && (!model || model === quote.model)) return { model: quote.model, via: quote.route };
+  if (!model) return {};
   return { model, ...(via ? { via } : {}) };
 };
+/** An explicit subscription pick stays selected across subsequent fit checks. */
+const modelPick = (fit: FitOk) => fit.route === "muse-code" ? `${fit.model}@${fit.route}` : fit.model;
 /** A ready model in each connected place it can run. */
 const placesOf = (f: FitOk): FitOk[] => [f, ...(f.also ?? []).map((o) => ({ ...f, route: o.route, where: o.where, usd: o.usd, commercial: o.commercial, note: o.note, manualOnly: o.manualOnly, also: undefined }))];
 /** The fit for a pick (Auto when there's none), or nothing when that model can't make this now. */
@@ -116,8 +119,8 @@ export function Failed({ job, what, retry, dismiss }: { job: MakeJob; what: stri
   return (
     <p className="warn small">
       {what} didn't come: {job.error}{" "}
-      <button className="link small" onClick={() => retry(job)} title={job.charged ? "It was made; fetch it again, at no cost" : "Ask for it again; it costs again"}>
-        Try again{job.charged ? "" : ` · ${money(job.usd)}`}
+      <button className="link small" onClick={() => retry(job)} title={job.charged ? "Fetch the existing result again" : job.route === "muse-code" ? "Use the Muse Code allowance for another attempt" : "Ask for it again"}>
+        Try again{job.charged ? "" : ` · ${cost(job)}`}
       </button>
       {dismiss && (
         <>
@@ -232,9 +235,13 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
   const [dub, setDub] = useState(showing?.kind === "video");
   const speaking = op === "video" && say && heard.length > 0;
   const changing = speaking && dub && showing?.kind === "video";
-  const start = op === "video" && fromBoard && !changing ? board : undefined;
-  // The frame its clips ended on, which a new one ends on too; one that copies movement or says a line doesn't take one.
   const keeping = op === "video" && !speaking && !follow ? cam : undefined;
+  // A board alongside a camera, video or audio guide is a reference in both the quote
+  // and the submission. Muse Video on fal reserves its start frame for a single picture.
+  const guided = !speaking && !follow && (keeping || (c.kind === "generated" && (c.videoRefs?.length || c.audioRefs?.length)));
+  const picture = op === "video" && fromBoard && !changing ? board : undefined;
+  const start = guided ? undefined : picture;
+  const guide = guided ? picture : undefined;
   const shotBlockout = keeping && "blockout" in keeping && hasShotBlockout ? keeping : undefined;
   const blockout = keeping && "cut" in keeping ? keeping : undefined;
   const blockoutPick: BlockoutPick | undefined = shotBlockout
@@ -268,15 +275,18 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
   const { choices, problem, absent } = useChoices(
     finalizing
       ? { op: "video", shot: shot.id, cut: cutId, count: 1, quality: "final", fromDraft: showing!.id }
-      : { op, shot: shot.id, cut: cutId, count, seconds: length, start, end: op === "video" ? (end ?? "none") : undefined, quality: op === "video" ? quality : undefined, ...drive, ...lipsync, ...camera },
+      : { op, shot: shot.id, cut: cutId, count, seconds: length, start, refs: guide, end: op === "video" ? (end ?? "none") : undefined, quality: op === "video" ? quality : undefined, ...drive, ...lipsync, ...camera },
   );
   // Another take comes from the model that made the one showing (or the last of its kind), until another is picked.
   const model = finalizing ? "" : (picked ?? pickOfTake(choices, [showing, ...[...shown].reverse()].find((a) => a?.kind === op)));
   const chosen = fitOf(choices, model);
   // A model picked for stills can't make video, and the other way round.
   useEffect(() => {
-    if (picked && choices && !fitOf(choices, picked)) setModel(undefined);
-  }, [choices, picked]);
+    if (!picked || !choices || fitOf(choices, picked)) return;
+    const { model, via } = pickOf(picked);
+    if (via === "muse-code" && CATALOG.find((m) => m.id === model)?.ops.includes(op)) return;
+    setModel(undefined);
+  }, [choices, picked, op]);
   const style = p.look?.style ? p.cast?.find((m) => m.id === p.look!.style && m.kind === "style") : undefined;
   const unknown = unknownCastMentions(prompt, p.cast);
   const chosenModel = chosen ? CATALOG.find((m) => m.id === chosen.model) : undefined;
@@ -416,6 +426,7 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
         )}
         {!finalizing && <ModelPicker choices={choices} model={model} setModel={setModel} />}
       </div>
+      {chosen?.model === "muse-video-2" && chosen.route === "openrouter" && chosen.note && <p className="dim small">{chosen.note}</p>}
       {op === "video" && quality === "final" && showingDraft?.ok && (
         <label className="check-row small" title="Re-renders the exact 480p draft at 1080p using its saved provider draft ID — keeps its motion, framing, references and seed">
           <input type="checkbox" checked={finalizeDraft} onChange={(e) => setFinalizeDraft(e.target.checked)} />
@@ -427,7 +438,7 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
       {op === "video" && !finalizing && board && !changing && (
         <label className="check-row small">
           <input type="checkbox" checked={fromBoard} onChange={(e) => setFromBoard(e.target.checked)} />
-          {keeping ? "Give it the chosen still, as a reference" : "Start from the chosen still"}
+          {guided ? "Give it the chosen still, as a reference" : "Start from the chosen still"}
         </label>
       )}
       {!finalizing && endFrame && (
@@ -680,8 +691,9 @@ export function Takes({ shot, seconds, strip = true, onCamera }: { shot: Shot; s
                           ...(changing ? { clip: "take" as const } : {}),
                         }
                       : {}),
-                    ...pickOf(model),
+                    ...pickOf(model, chosen),
                     ...(start ? { start } : {}),
+                    ...(guide ? { refs: [guide] } : {}),
                     ...(length ? { seconds: length } : {}),
                   },
             )
@@ -751,12 +763,12 @@ export function ModelPicker({ choices, model, setModel }: { choices?: Choices; m
   // Show where each model runs whenever more than one service is ready for this request.
   const multiWhere = new Set(choices?.ready.flatMap((f) => [f.route, ...(f.also ?? []).map((x) => x.route)]) ?? []).size > 1;
   const readyItem = (f: FitOk) => {
-    const selected = sel.model === f.model;
+    const selected = sel.model === f.model && !!chosen;
     const places = placesOf(f);
     const active = selected && sel.via ? (places.find((x) => x.route === sel.via) ?? f) : f;
     const where = multiWhere || places.length > 1;
     const main = (
-      <button role="menuitemradio" aria-checked={selected} className={`model-row ${selected ? "on" : ""}`} onClick={() => pick(f.model)}>
+      <button role="menuitemradio" aria-checked={selected} className={`model-row ${selected ? "on" : ""}`} onClick={() => pick(selected && sel.via ? model : modelPick(f))}>
         <span className="model-row-name">
           {active.label}
           {where && <span className="dim"> · {active.where}</span>}
@@ -798,6 +810,7 @@ export function ModelPicker({ choices, model, setModel }: { choices?: Choices; m
       <button ref={button} className={`model-pick ${at ? "open" : ""}`} onClick={() => (at ? close() : open())} aria-haspopup="menu" aria-expanded={!!at} title="Which model makes it">
         <span className="model-pick-name">{model ? (chosen?.label ?? modelLabel(sel.model ?? model)) : chosen ? `Auto · ${chosen.label}` : "Auto"}</span>
         {chosen && <span className="model-pick-cost">{[(multiWhere || !!sel.via || !!chosen.also?.length) && chosen.where, about(chosen)].filter(Boolean).join(" · ")}</span>}
+        {!chosen && choices && sel.via === "muse-code" && <span className="warn small">Muse Code unavailable</span>}
         <Icon name="down" size={10} />
       </button>
       {at && (
@@ -889,9 +902,10 @@ export function MultiModelPicker({
     close();
   };
 
-  const toggleModel = (modelId: string, on: boolean) => {
-    const cur = picks ?? (choices?.auto ? [choices.auto.model] : []);
-    const next = on ? [...cur.filter((x) => pickOf(x).model !== modelId), modelId] : cur.filter((x) => pickOf(x).model !== modelId);
+  const toggleModel = (fit: FitOk, on: boolean) => {
+    const cur = picks ?? (choices?.auto ? [modelPick(choices.auto)] : []);
+    const next = cur.filter((x) => pickOf(x).model !== fit.model);
+    if (on) next.push(modelPick(fit));
     if (!next.length) return;
     onChange(next);
   };
@@ -913,9 +927,11 @@ export function MultiModelPicker({
     ? choices?.auto
       ? `Auto · ${choices.auto.label}`
       : "Auto"
-    : activePicks.length === 1
-      ? (singleFit?.label ?? modelLabel(singleSel?.model ?? activePicks[0]!))
-      : `Compare ${activePicks.length} models`;
+    : choices && !activePicks.length && picks.some((p) => pickOf(p).via === "muse-code")
+      ? "Muse Code unavailable"
+      : activePicks.length === 1
+        ? (singleFit?.label ?? modelLabel(singleSel?.model ?? activePicks[0]!))
+        : `Compare ${activePicks.length} models`;
   const buttonCost =
     activePicks.length > 1
       ? price
@@ -966,7 +982,7 @@ export function MultiModelPicker({
                 <button
                   type="button"
                   className="link small"
-                  onClick={() => onChange(ready.slice(0, Math.min(3, ready.length)).map((f) => f.model))}
+                  onClick={() => onChange(ready.slice(0, 3).map(modelPick))}
                   title="Tick the top ready models to compare side by side"
                 >
                   Compare top {Math.min(3, ready.length)}
@@ -991,11 +1007,11 @@ export function MultiModelPicker({
                   <input
                     type="checkbox"
                     checked={isPicked(f.model)}
-                    onChange={(e) => toggleModel(f.model, e.target.checked)}
+                    onChange={(e) => toggleModel(f, e.target.checked)}
                     aria-label={`Include ${f.label} in comparison`}
                     title="Tick to compare alongside other models"
                   />
-                  <button className="model-row" onClick={() => selectOnly(raw ?? f.model)} title={`Use only ${f.label}`}>
+                  <button className="model-row" onClick={() => selectOnly(raw && chosenVia ? raw : modelPick(f))} title={`Use only ${f.label}`}>
                     <span className="model-row-name">
                       {active.label}
                       {showWhere && <span className="dim"> · {active.where}</span>}

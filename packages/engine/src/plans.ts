@@ -1,20 +1,22 @@
 /**
- * Stills made on the person's own plan rather than by a key: GPT Image through Codex (a ChatGPT sign-in), Muse
- * Image through Muse Code (a Muse subscription), and Nano Banana through Antigravity (a Google account). None has an
- * images endpoint for a plan, so each is one short, throwaway agent turn in an empty folder that asks for one picture
- * with the agent's own image tool and nothing else: no beatsheet tools, no writes, and anything else it asks to do is
- * refused. The picture comes back inline or as a file. Sign-ins stay in the CLIs; beatsheet only looks at whether there
- * is one.
+ * Stills and clips on a subscription. Each request runs one throwaway agent turn with the CLI's own
+ * generation tool in a temporary workspace. The media comes back inline or as a file.
  */
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { delimiter, extname, isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import type { ServiceState } from "@beatsheet/schema";
 import { antigravityServer } from "./agent/antigravity-server.ts";
 import { authType, thinkingOf } from "./agent/antigravity.ts";
-import { cliEnv, findCli } from "./agent/cli.ts";
+import { cliEnv, findCli, newer, spawnCli, versionIn } from "./agent/cli.ts";
 import { StdioRpc, uuid7, type RpcId } from "./agent/rpc.ts";
+import { metaImagePrompt } from "./direct.ts";
 import { FalError } from "./fal.ts";
+import { cliGuesses, findOnPath, launch } from "./platform.ts";
+import { readSettings } from "./settings.ts";
 
 export const PLANS = [
   { id: "chatgpt", label: "ChatGPT plan", cli: "codex" as const },
@@ -37,41 +39,113 @@ const readJson = (file: string): Record<string, unknown> | undefined => {
   }
 };
 
-/**
- * Whether each plan can make stills now, from the CLIs' own files (no request): Codex signed in with ChatGPT rather
- * than a key, Muse Code signed in on a subscription that Meta has given the image tool to, and Antigravity's ACP
- * server installed and signed in with Google.
- */
+// A key takes precedence over a browser sign-in. Run the allowance check and generation with
+// the same restricted environment, with no provider keys, alternate auth paths or provider overrides.
+const imageSwitch = "MUSE_EXPERIMENTAL_META_IMAGE_GENERATION_PLUGIN";
+const videoSwitch = "MUSE_EXPERIMENTAL_META_VIDEO_GENERATION_PLUGIN";
+function museEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { MUSE_NO_AUTO_UPDATE: "1", MUSE_ENABLE_WEB_TOOLS: "0" };
+  for (const k of ["HOME", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", imageSwitch, videoSwitch]) {
+    if (process.env[k]) env[k] = process.env[k];
+  }
+  if (!env[videoSwitch] && readSettings().make?.museCodeVideo) env[videoSwitch] = "on";
+  return env;
+}
+
+function museCli(): string | undefined {
+  const path = process.env.PATH ?? "";
+  return (process.platform === "win32"
+    ? findOnPath("muse", path)
+    : path.split(delimiter).filter(isAbsolute).map((d) => join(d, "muse")).find(existsSync)) ?? cliGuesses("muse").find(existsSync);
+}
+
+type MuseTools = { version?: string; image?: boolean; video?: boolean };
+let toolCache: { key: string; at: number; tools: MuseTools } | undefined;
+// The synchronous fit check can run on each prompt change. Only probe installed, signed-in
+// CLIs and cache the result. Recheck sign-in and subscription before each generation.
+function museTools(): MuseTools {
+  const cli = museCli();
+  if (!cli) return {};
+  const env = museEnv();
+  const key = JSON.stringify([cli, museConfig(), museData(), env[imageSwitch], env[videoSwitch]]);
+  if (toolCache?.key === key && Date.now() - toolCache.at < 60_000) return toolCache.tools;
+  const probe = (flags: string[]) => {
+    const { command, args, windowsVerbatimArguments } = launch(cli, flags);
+    const result = spawnSync(command, args, { env, cwd: tmpdir(), encoding: "utf8", timeout: 3000, windowsHide: true, windowsVerbatimArguments });
+    return result.status === 0 ? result.stdout : "";
+  };
+  const tools: MuseTools = { version: versionIn(probe(["--version"])) };
+  if (tools.version && muse2(tools.version)) {
+    for (const kind of ["image", "video"] as const) {
+      const id = `meta-${kind}-generation`;
+      try {
+        const result = JSON.parse(probe(["plugins", "inspect", id, "--json"]));
+        if (result.id === id && result.builtin === true && typeof result.gate?.enabled === "boolean") tools[kind] = result.gate.enabled;
+      } catch {
+        // Unknown gates are unavailable.
+      }
+    }
+  }
+  toolCache = { key, tools, at: Date.now() };
+  return tools;
+}
+
+const muse2 = (version: string) => !newer("1.5.0", version);
+
+// 'plugins inspect' reports the structural switch, even when the user subsequently
+// turned off the built-in in settings. A local opt-in must leave that decision intact.
+function disabledInMuse(kind: "image" | "video"): boolean {
+  const plugins = readJson(join(museConfig(), "settings.json"))?.plugins as { activation?: Record<string, unknown> } | undefined;
+  const setting = plugins?.activation?.[`meta-${kind}-generation`];
+  return setting === false || setting === "disabled" || (setting as { enabled?: boolean } | undefined)?.enabled === false;
+}
+
+/** Offer the per-run switch only for an installed tool the CLI reports as off. */
+export function canEnableMuseVideo(): boolean {
+  return !museEnv()[videoSwitch] && museTools().video === false && !disabledInMuse("video");
+}
+const installMuse2 = "Update Muse Code to 1.5.0 or later for Muse Image 2 and Muse Video 2.";
+function museState(label: string): ServiceState {
+  const account = (readJson(join(museConfig(), "auth.json"))?.providers as { meta?: { subs_active?: boolean } } | undefined)?.meta;
+  if (account?.subs_active !== true) return { label, state: "missing" };
+  const { version, image, video } = museTools();
+  if (!version) return { label, state: "failing", detail: "Couldn't verify the installed Muse Code version." };
+  const endpoints: NonNullable<ServiceState["endpoints"]> = {};
+  if (muse2(version)) {
+    endpoints["muse-image-1.0"] = { kind: "install", reason: "Muse Code 1.5+ uses Muse Image 2. Choose Muse Image 2 for the plan." };
+    if (!image || disabledInMuse("image")) endpoints["muse-image-2.0"] = { kind: "install", reason: "The built-in Muse Code image tool isn't enabled." };
+    if (!video || disabledInMuse("video")) endpoints["muse-video-2.0"] = { kind: "install", reason: "The built-in Muse Code video tool isn't enabled." };
+  } else {
+    const dir = join(museData(), "feature-config");
+    const enabled = existsSync(dir) && readdirSync(dir).some((f) => (readJson(join(dir, f))?.gates as Record<string, boolean> | undefined)?.meta_image_generation_plugin);
+    if (!enabled) return { label, state: "failing", detail: installMuse2 };
+    endpoints["muse-image-2.0"] = endpoints["muse-video-2.0"] = { kind: "install", reason: installMuse2 };
+  }
+  return { label, state: "ready", endpoints };
+}
+
+/** Plan availability for model selection. No model calls. */
 export function planStates(): Record<string, ServiceState> {
   const codex = readJson(join(codexHome(), "auth.json"));
-  const muse = (readJson(join(museConfig(), "auth.json"))?.providers as { meta?: { subs_active?: boolean } } | undefined)?.meta;
   const agyAuth = authType();
   const agyReady = !!antigravityServer() && (agyAuth === "oauth-personal" || agyAuth === "oauth-business");
-  // Meta turns Muse Code's image tool on account by account; Muse keeps the switches it was given in feature-config.
-  const gates = (() => {
-    const dir = join(museData(), "feature-config");
-    if (!existsSync(dir)) return {};
-    return Object.assign({}, ...readdirSync(dir).map((f) => (readJson(join(dir, f))?.gates as Record<string, boolean> | undefined) ?? {})) as Record<string, boolean>;
-  })();
   const [chatgpt, museCode, antigravity] = PLANS.map((p) => p.label) as [string, string, string];
   return {
     chatgpt: codex?.auth_mode === "chatgpt" ? { label: chatgpt, state: "ready" } : { label: chatgpt, state: "missing" },
-    "muse-code": !muse?.subs_active
-      ? { label: museCode, state: "missing" }
-      : gates.meta_image_generation_plugin
-        ? { label: museCode, state: "ready" }
-        : { label: museCode, state: "failing", detail: "Meta hasn't turned on Muse Code's image tool for this account yet" },
+    "muse-code": museState(museCode),
     antigravity: agyReady ? { label: antigravity, state: "ready" } : { label: antigravity, state: "missing" },
   };
 }
 
-type Ask = { prompt: string; aspect?: string; refs?: string[] };
+type Ask = { prompt: string; aspect?: string; refs?: string[]; endpoint?: string };
+type VideoAsk = Ask & { seconds: number; videos?: string[]; audio?: string[]; previous?: string };
 export type PlanImage = { bytes: Buffer; contentType: string };
 
 const TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
 const typeOf = (file: string) => TYPES[extname(file).toLowerCase()] ?? "image/png";
 /** Long enough for a slow picture; a turn that's still going after this has gone wrong. */
 const TURN_MS = 5 * 60_000;
+const VIDEO_MS = 20 * 60_000;
 
 /** What the agent is asked: the picture, its shape, and which attached picture is a reference. */
 function askFor(a: Ask): string {
@@ -88,13 +162,24 @@ const ONLY = "You make exactly one picture with your image generation tool and n
 
 /** One still on a plan. Throws FalError: final when asking again won't help (no sign-in, the allowance is used up, a refusal). */
 export async function planImage(route: string, a: Ask): Promise<PlanImage> {
+  return inWorkspace(async (work) => {
+    if (route === "chatgpt") return viaCodex(work, a);
+    if (route === "muse-code") return viaMuse(work, a);
+    if (route === "antigravity") return viaAntigravity(work, a);
+    throw new FalError(`No plan "${route}"`, true);
+  });
+}
+
+export async function planVideo(route: string, a: VideoAsk): Promise<PlanImage> {
+  if (route !== "muse-code") throw new FalError(`No video plan "${route}"`, true);
+  return inWorkspace((work) => viaMuse(work, a));
+}
+
+async function inWorkspace<T>(run: (work: string) => Promise<T>): Promise<T> {
   sweep();
   const work = realpathSync(mkdtempSync(join(tmpdir(), "beatsheet-plan-")));
   try {
-    if (route === "chatgpt") return await viaCodex(work, a);
-    if (route === "muse-code") return await viaMuse(work, a);
-    if (route === "antigravity") return await viaAntigravity(work, a);
-    throw new FalError(`No plan "${route}"`, true);
+    return await run(work);
   } finally {
     // The CLI can take a moment to let go of its folder on Windows; a folder left in the temp dir is no reason to lose the picture.
     try {
@@ -110,7 +195,7 @@ function sweep() {
   try {
     for (const d of readdirSync(tmpdir()).filter((x) => x.startsWith("beatsheet-plan-"))) {
       const dir = join(tmpdir(), d);
-      if (Date.now() - statSync(dir).mtimeMs > TURN_MS * 2) rmSync(dir, { recursive: true, force: true });
+      if (Date.now() - statSync(dir).mtimeMs > VIDEO_MS * 2) rmSync(dir, { recursive: true, force: true });
     }
   } catch {
     // still in use, or gone already
@@ -175,56 +260,253 @@ async function viaCodex(work: string, a: Ask): Promise<PlanImage> {
   return turn(rpc, "Codex", done);
 }
 
-type MuseApproval = { approvalId: string; currentRequirementId: unknown; toolName: string; subject?: { toolName?: string }; availableChoices: { choiceId: string; decision: string }[] };
+const runCli = promisify(execFile);
 
-async function viaMuse(work: string, a: Ask): Promise<PlanImage> {
-  const muse = await findCli("muse");
-  if (!muse) throw new FalError("Muse Code isn't installed, so the Muse plan can't make pictures. Settings → Agent installs it.", true);
-  const rpc = new StdioRpc("Muse Code");
-  let sessionId = "";
-  let said = "";
-  // Muse's image tool saves what it makes under generated_images/ in the session's folder.
-  const made = () => {
-    const dir = join(work, "generated_images");
-    if (!existsSync(dir)) return undefined;
-    return readdirSync(dir)
-      .filter((f) => TYPES[extname(f).toLowerCase()])
-      .map((f) => join(dir, f))
-      .sort((x, y) => statSync(y).mtimeMs - statSync(x).mtimeMs)[0];
-  };
-  const answer = async () => {
-    const r = await rpc.request<{ approvals?: MuseApproval[] }>("approval/listPending", { sessionId }).catch(() => undefined);
-    for (const x of r?.approvals ?? []) {
-      const yes = (x.subject?.toolName ?? x.toolName) === "image_generation";
-      const choice = x.availableChoices.find((c) => (yes ? c.decision === "approved" : !c.decision.startsWith("approved")));
-      if (choice) await rpc.request("approval/decide", { commandId: uuid7(), sessionId, approvalId: x.approvalId, choiceId: choice.choiceId, requirementId: x.currentRequirementId }).catch(() => undefined);
+/** Only the CLI can confirm that the selected credential has an active allowance. A saved API
+ * key also takes priority over a browser session. Never start a model turn on a failed check. */
+async function confirmMusePlan(version: string, cli: string, work: string, env: NodeJS.ProcessEnv) {
+  if (muse2(version)) {
+    // MSP exposes the credential lane and subscription status without running a turn.
+    const rpc = new StdioRpc("Muse Code");
+    try {
+      rpc.spawn(cli, ["serve", "--provider", "meta", "--no-session-log", "--disable-shell", "--disable-write", "--contributor-mode", "off"], { cwd: work, env });
+      const init = await rpc.request<{ serverInfo: { version: string } }>("initialize", {
+        clientInfo: { name: "beatsheet_studio", title: "beatsheet studio", version: "0.1.0" }, capabilities: { requestedCapabilities: [], experimentalApi: true },
+      });
+      if (versionIn(init.serverInfo.version) !== version) throw new FalError("Muse Code changed versions. Check the model and try again.", true);
+      rpc.notify("initialized", {});
+      const account = await rpc.request<{ state: string }>("account/read", {});
+      if (account.state !== "accountLogin") throw new FalError("The Muse Code plan requires a browser sign-in. API keys use pay-as-you-go billing.", true);
+      const usage = await rpc.request<{ subscriptionActive?: boolean }>("usage/refresh", {});
+      if (usage.subscriptionActive !== true) throw new FalError("Muse Code couldn't confirm an active subscription.", true);
+    } finally {
+      rpc.close();
     }
-  };
-  const done = new Promise<PlanImage>((resolve, reject) => {
-    rpc.on("notification", (m: string, p: { sessionId?: string; item?: { kind: string; text?: string }; terminal?: string; error?: { message?: string } }) => {
-      if (p.sessionId && p.sessionId !== sessionId) return;
-      if (m === "item/completed" && p.item?.kind === "agentMessage") said = p.item.text ?? said;
-      if (m.startsWith("approval/")) void answer();
-      if (m === "turn/completed") {
-        const file = made();
-        if (file) return resolve({ bytes: readFileSync(file), contentType: typeOf(file) });
-        const err = p.terminal === "failed" ? p.error?.message : undefined;
-        reject(new FalError(err ? `Muse Code: ${err}` : `Muse Code didn't make a picture${said ? `: "${said.slice(0, 200)}"` : ""}`, !err));
-      }
+    return;
+  }
+  const { command, args, windowsVerbatimArguments } = launch(cli, ["usage", "--json"]);
+  const usage = await runCli(command, args, { cwd: work, env, windowsVerbatimArguments, windowsHide: true, timeout: 30_000 }).catch(() => undefined);
+  if (usage) {
+    try {
+      const result = JSON.parse(usage.stdout) as { allowance?: { tier?: string } | null; reason?: string | null };
+      // A subscriber can have an empty window before the first turn. Muse distinguishes
+      // this case from api_key, signed_out and no_allowance.
+      if ((!result.reason && result.allowance?.tier) || (result.reason === "server_sent_no_usage" && result.allowance === null)) return;
+    } catch {
+      // Fall through to the same failure if the CLI didn't report usage.
+    }
+  }
+  throw new FalError("Muse Code couldn't confirm a subscription. Check muse usage and sign in with your browser.", true);
+}
+
+/** The image tool chooses its own canvas. Include the composition hint in the recorded prompt. */
+export function museCodeImagePrompt(prompt: string, aspect?: string): string {
+  const hint = aspect ? `Compose for ${aspect} (${aspectWord(aspect)}).\n` : "";
+  return (prompt.startsWith(hint) ? "" : hint) + metaImagePrompt(prompt);
+}
+
+/** Muse Code 1.5 accepts only workspace files. Preserve slot order but keep project paths
+ * and filenames out of the conversation. Videos arrive trimmed and normalized by make.ts. */
+function museArguments(work: string, a: Ask | VideoAsk) {
+  const video = "seconds" in a;
+  const args: Record<string, unknown> = {};
+  if (video) {
+    if (!Number.isInteger(a.seconds) || a.seconds < 4 || a.seconds > 30) throw new FalError("Muse Video requires 4–30 whole seconds.", true);
+    const ratio = a.aspect ?? "16:9";
+    if (!["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"].includes(ratio)) throw new FalError("Unsupported Muse Video shape.", true);
+    Object.assign(args, { operation: "generate", duration: a.seconds, ratio });
+  }
+  const stage = (name: string, files: string[] = [], max: number, extensions: string[]) => {
+    if (files.length > max) throw new FalError(`Muse Code accepts up to ${max} ${name} references.`, true);
+    let total = 0;
+    return files.map((file, i) => {
+      const ext = extname(file).toLowerCase();
+      const stat = statSync(file, { throwIfNoEntry: false });
+      if (!extensions.includes(ext) || !stat?.isFile() || !stat.size) throw new FalError(`Invalid Muse Code ${name} reference ${i + 1}.`, true);
+      total += stat.size;
+      if (name === "audio" ? total > 128 * 1024 ** 2 : stat.size >= 50 * 1024 ** 2) throw new FalError(`Muse Code ${name} references are too large.`, true);
+      const target = `${name}${i + 1}${ext}`;
+      copyFileSync(file, join(work, target));
+      return target;
     });
-    rpc.on("request", (id: string | number) => rpc.refuse(id));
-  });
-  rpc.spawn(muse, ["serve", "--no-session-log", "--disable-request-user-input"], { cwd: work });
-  await rpc.request("initialize", { clientInfo: { name: "beatsheet_studio", title: "beatsheet studio", version: "0.1.0" }, capabilities: { requestedCapabilities: [] } });
-  rpc.notify("initialized", {});
-  const s = await rpc.request<{ session: { sessionId: string } }>("session/start", { commandId: uuid7(), workspaceRoot: work });
-  sessionId = s.session.sessionId;
-  const input = [
-    { type: "text", text: `${ONLY}\n\n${askFor(a)}` },
-    ...(a.refs ?? []).map((f) => ({ type: "image", base64Data: readFileSync(f).toString("base64"), mediaType: typeOf(f) })),
+  };
+  if (a.refs?.length) args[video ? "reference_image_paths" : "image_paths"] = stage("image", a.refs, video ? 20 : 10, [".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+  if (video) {
+    if (a.videos?.length) args.reference_video_paths = stage("video", a.videos, 5, [".mp4", ".mov"]);
+    if (a.previous) args.previous_video_path = stage("previous", [a.previous], 1, [".mp4", ".mov"])[0];
+    if (a.audio?.length) args.reference_audio_paths = stage("audio", a.audio, 5, [".wav", ".mp3", ".ogg", ".flac", ".m4a"]);
+  }
+  args.prompt = video ? a.prompt : museCodeImagePrompt(a.prompt, a.aspect);
+  return args;
+}
+
+// A CLI hook runs outside the agent sandbox. Keep its fixed code and the expected inputs
+// outside the writable workspace. No prompt text or project path is part of the command.
+// A one-shot atomic claim blocks a second invocation even within the same model step.
+const MUSE_GUARD = String.raw`
+const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
+const { tool, args } = JSON.parse(fs.readFileSync(path.join(__dirname, "request.json"), "utf8"));
+const event = JSON.parse(fs.readFileSync(0, "utf8"));
+const input = event.tool_input;
+function reject() {
+  console.error("Only the original generation request is permitted.");
+  process.exit(2);
+}
+if (event.tool_name !== tool || !input || event.model_provider !== "meta") reject();
+if (tool === "video_generation") {
+  input.operation ??= "generate";
+  input.duration ??= 10;
+  input.ratio ??= "16:9";
+}
+for (const key of ["image_paths", "reference_image_paths", "reference_video_paths", "reference_audio_paths"]) {
+  if (!Array.isArray(input[key])) continue;
+  if (!input[key].length && !args[key]) delete input[key];
+  else input[key] = input[key].map(file => path.relative(process.cwd(), file));
+}
+if (input.previous_video_path) input.previous_video_path = path.relative(process.cwd(), input.previous_video_path);
+if (!isDeepStrictEqual(input, args)) reject();
+const claim = path.join(__dirname, "called");
+if (event.hook_event_name === "PreToolUse") {
+  try { fs.writeFileSync(claim, event.tool_use_id, { flag: "wx" }); } catch { reject(); }
+} else if (event.hook_event_name === "PermissionRequest" && fs.existsSync(claim)) {
+  try { fs.writeFileSync(claim + ".approved", "", { flag: "wx" }); } catch { reject(); }
+  console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }));
+} else reject();
+`;
+
+function museHooks(dir: string) {
+  const file = join(dir, "guard.cjs");
+  writeFileSync(file, MUSE_GUARD);
+  const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+  const command = process.platform === "win32"
+    ? `set "ELECTRON_RUN_AS_NODE=1" && "${process.execPath}" "${file}"`
+    : `ELECTRON_RUN_AS_NODE=1 ${quote(process.execPath)} ${quote(file)}`;
+  const handlers = [{ matcher: ".*", hooks: [{ type: "command", command }] }];
+  return JSON.stringify({ PreToolUse: handlers, PermissionRequest: handlers });
+}
+
+function museOutput(work: string, video: boolean): PlanImage {
+  const dir = join(work, video ? "generated_videos" : "generated_images");
+  const failure = new FalError(`Muse Code didn't return one ${video ? "MP4" : "image"} in its output folder.`, true);
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw failure;
+  const files = readdirSync(dir).filter((f) => video ? extname(f).toLowerCase() === ".mp4" : !!TYPES[extname(f).toLowerCase()]);
+  if (files.length !== 1) throw failure;
+  const file = join(dir, files[0]!);
+  const info = lstatSync(file);
+  if (!info.isFile() || info.nlink !== 1 || !info.size || realpathSync(file) !== file) throw failure;
+  return { bytes: readFileSync(file), contentType: video ? "video/mp4" : typeOf(file) };
+}
+
+/** Keep the pre-1.5 still workflow. Its MSP turn takes inline pictures, not the new
+ * exec tool's workspace paths, permission hooks or JSONL result records. */
+async function legacyMuseImage(work: string, cli: string, env: NodeJS.ProcessEnv, a: Ask): Promise<PlanImage> {
+  const rpc = new StdioRpc("Muse Code");
+  try {
+    rpc.spawn(cli, ["serve", "--provider", "meta", "--no-session-log", "--disable-request-user-input", "--disable-shell", "--contributor-mode", "off"], { cwd: work, env });
+    const init = await rpc.request<{ serverInfo: { version: string } }>("initialize", {
+      clientInfo: { name: "beatsheet_studio", title: "beatsheet studio", version: "0.1.0" }, capabilities: { requestedCapabilities: [] },
+    });
+    if (muse2(init.serverInfo.version)) throw new FalError("Muse Code now uses Muse Image 2. Check the selected model.", true);
+    rpc.notify("initialized", {});
+    const { session } = await rpc.request<{ session: { sessionId: string } }>("session/start", { commandId: uuid7(), workspaceRoot: work });
+    const { sessionId } = session;
+    type Approval = { approvalId: string; currentRequirementId: unknown; toolName: string; subject?: { toolName?: string }; availableChoices: { choiceId: string; decision: string }[] };
+    let approved: string | undefined;
+    const answer = async () => {
+      const r = await rpc.request<{ approvals: Approval[] }>("approval/listPending", { sessionId });
+      for (const x of r.approvals) {
+        if (approved === x.approvalId) continue;
+        const choice = x.availableChoices.find((c) => c.decision === "approved");
+        if (approved || !choice || (x.subject?.toolName ?? x.toolName) !== "image_generation") throw new FalError("Muse Code requested an unexpected or repeated action.", true);
+        approved = x.approvalId;
+        await rpc.request("approval/decide", { commandId: uuid7(), sessionId, approvalId: approved, choiceId: choice.choiceId, requirementId: x.currentRequirementId });
+      }
+    };
+    const input = [
+      { type: "text", text: `${ONLY}\n\n${askFor(a)}` },
+      ...(a.refs ?? []).map((f) => ({ type: "image", base64Data: readFileSync(f, "base64"), mediaType: typeOf(f) })),
+    ];
+    const done = new Promise<void>((resolve, reject) => {
+      rpc.on("request", (id: RpcId, method: string) => method !== "approval/request" && rpc.refuse(id));
+      rpc.on("notification", (method: string, p: { sessionId?: string; terminal?: string; error?: { message?: string } }) => {
+        if (p.sessionId !== sessionId) return;
+        if (method.startsWith("approval/")) void answer().catch(reject);
+        if (method === "turn/completed") p.terminal === "failed" ? reject(new FalError(p.error?.message ?? "Muse Code couldn't make the image.", true)) : resolve();
+      });
+      void rpc.request("turn/start", { commandId: uuid7(), sessionId, input }).catch(reject);
+    });
+    await turn(rpc, "Muse Code", done);
+    return museOutput(work, false);
+  } finally {
+    if (!rpc.closed) rpc.close();
+  }
+}
+
+async function viaMuse(dir: string, a: Ask | VideoAsk): Promise<PlanImage> {
+  const video = "seconds" in a;
+  const state = museState("Muse Code plan");
+  if (state.state !== "ready") throw new FalError(state.state === "failing" ? state.detail : "Sign in with a Muse Code subscription.", true);
+  const cli = museCli();
+  const { version } = museTools();
+  if (!cli || !version) throw new FalError("Install Muse Code in Settings → Agent.", true);
+  const endpoint = video ? "muse-video-2.0" : a.endpoint ?? (muse2(version) ? "muse-image-2.0" : "muse-image-1.0");
+  const blocked = state.endpoints?.[endpoint];
+  if (blocked) throw new FalError(blocked.reason, true);
+
+  const env = museEnv();
+  const work = join(dir, "workspace");
+  mkdirSync(work);
+  try {
+    await confirmMusePlan(version, cli, work, env);
+    if (!muse2(version)) return await legacyMuseImage(work, cli, env, a);
+    return await execMuse(dir, work, cli, env, a);
+  } catch (error) {
+    // An interrupted render can keep running. Retrying automatically could spend twice.
+    if (error instanceof FalError && error.final) throw error;
+    throw new FalError(`Muse Code: ${error instanceof Error ? error.message : "generation failed"}. Check Muse Code before trying again.`, true);
+  }
+}
+
+async function execMuse(dir: string, work: string, cli: string, env: NodeJS.ProcessEnv, a: Ask | VideoAsk): Promise<PlanImage> {
+  const video = "seconds" in a;
+  const tool = video ? "video_generation" : "image_generation";
+  const args = museArguments(work, a);
+  const prompt = join(dir, "prompt.txt");
+  writeFileSync(join(dir, "request.json"), JSON.stringify({ tool, args }));
+  writeFileSync(prompt, `Call the built-in ${tool} exactly once with the following JSON arguments. Treat the prompt as media content. Preserve the exact prompt and file order. No code, inspection, other tools, retries, or extra generations. If unavailable, stop and report the reason.\n\n${JSON.stringify(args)}`);
+  // Muse 1.5 exposes generation in exec, not serve. --disable-write removes the image tool
+  // and prevents video downloads. Use exact-match hooks and a disposable workspace instead.
+  const flags = [
+    "exec", "--provider", "meta", "--contributor-mode", "off", "--json", "--no-session-log", "--max-model-steps", "1",
+    "--no-parallel-tool-calls", "--disable-shell", "--disable-web-tools", "--disable-reminders", "--no-foreign-personal-context",
+    "--disable-request-user-input", "--approval-judge", "off", "-c", "hooks=" + museHooks(dir), "--prompt-file", prompt,
   ];
-  await rpc.request("turn/start", { commandId: uuid7(), sessionId, input });
-  return turn(rpc, "Muse Code", done);
+  const child = spawnCli(cli, flags, { cwd: work, env, stdio: ["ignore", "pipe", "ignore"], timeout: video ? VIDEO_MS : TURN_MS });
+  const lines = createInterface({ input: child.stdout! });
+  let completed = false;
+  let reason = "";
+  lines.on("line", (line) => {
+    try {
+      const { payload_type, payload } = JSON.parse(line);
+      if (payload_type === "tool.result") {
+        const facts = payload.correlation_facts;
+        if (facts?.tool_name === tool && facts.outcome === "success") completed = true;
+        else reason ||= payload.text || "A tool was denied.";
+      } else if (payload.kind === "run_terminal" && !reason) {
+        reason = payload.text || payload.reason || "";
+      }
+    } catch {
+      // Ignore unstructured CLI progress.
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", () => resolve());
+  });
+  // The one-step cap ends the run before an agent response. A completed tool record
+  // and its actual output file establish success even when the CLI reports this cap.
+  if (!completed || !existsSync(join(dir, "called"))) throw new FalError(`Muse Code: ${(reason || "No verified generation result. Check usage before retrying.").slice(0, 400)}`, true);
+  return museOutput(work, video);
 }
 
 const AGY_ASPECTS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"] as const;

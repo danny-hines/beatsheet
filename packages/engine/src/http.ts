@@ -7,7 +7,7 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSyn
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_CATALOG, SFX_CATEGORIES, slugify, type Brief, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
+import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_CATALOG, SFX_CATEGORIES, slugify, VideoRef, type Brief, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
 import { createHash } from "node:crypto";
 import { makeFrames, makeFullPicture, makePeaks, needsConverting } from "./media.ts";
 import { cancelInstall, checkComfy, COMFY_DEFAULT, comfyUrl, connectComfy, disconnectComfy, installModels, installStatus, OWN_WORKFLOWS, recheckComfy } from "./comfy.ts";
@@ -16,7 +16,7 @@ import { cancelToolInstall, installTool, removeTool, toolStatus, type ToolId } f
 const TOOLS: ToolId[] = ["deepfilter", "realesrgan", "rife"];
 import { agentStudio, AGENT_IDS, AGENT_LABELS, type AgentId } from "./agent/index.ts";
 import { listAgents } from "./agents.ts";
-import { PLANS, planStates } from "./plans.ts";
+import { PLANS, canEnableMuseVideo, planStates } from "./plans.ts";
 import { readTranscript, transcribeAsset, transcribeChoices, transcriberStates, transcriptLines } from "./transcribe.ts";
 import { cancelWhisperInstall, installWhisper, installWhisperSpeakers, MODELS, removeWhisper, whisperStatus, type ModelSize } from "./whispercpp.ts";
 import { addServiceKey, capabilities, findSavedKeys, listServices, recheckService, removeServiceKey } from "./services.ts";
@@ -594,30 +594,38 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
     }
     // Making: the spending limit (and what's been spent under it), what the agent may spend in a turn, and the
     // services stills and video can come from (every connected one is ready; an optional preference guides Auto).
-    const plans = () => {
-      const states = planStates();
-      return PLANS.map((p) => ({ id: p.id, ...states[p.id]! }));
-    };
-    const providers = () => ({ image: providerRows("image"), video: providerRows("video") });
-    if (id === "make" && req.method === "GET") {
+    const makeSettings = () => {
       const make = readSettings().make ?? {};
-      return json(res, 200, { ...make, turnBudgetUsd: turnBudget(), spent: make.limit ? spentSince(make.limit.since) : undefined, plans: plans(), providers: providers() });
-    }
+      const states = planStates();
+      const plans = PLANS.map((p) => ({ id: p.id, ...states[p.id]! }));
+      const optIn = states["muse-code"]?.state === "ready" && canEnableMuseVideo();
+      return {
+        ...make,
+        museCodeVideo: make.museCodeVideo || (optIn ? false : undefined),
+        turnBudgetUsd: turnBudget(),
+        spent: make.limit ? spentSince(make.limit.since) : undefined,
+        plans,
+        providers: { image: providerRows("image"), video: providerRows("video") },
+      };
+    };
+    if (id === "make" && req.method === "GET") return json(res, 200, makeSettings());
     if (id === "make" && req.method === "POST") {
-      const change = body as unknown as { limit?: { usd: number; since?: string } | null; turnBudgetUsd?: number; provider?: { image?: string | null; video?: string | null } };
+      const change = body as unknown as { limit?: { usd: number; since?: string } | null; turnBudgetUsd?: number; provider?: { image?: string | null; video?: string | null }; museCodeVideo?: boolean };
+      if (change.museCodeVideo !== undefined && typeof change.museCodeVideo !== "boolean") return json(res, 400, { error: "museCodeVideo must be a boolean" });
       try {
         for (const op of ["image", "video"] as const) if (change.provider?.[op] !== undefined) chooseProvider(op, change.provider[op]!);
       } catch (err) {
         return json(res, 400, { error: said(err) });
       }
-      const saved = updateSettings((s) => {
+      updateSettings((s) => {
         const make = (s.make ??= {});
+        if (change.museCodeVideo === true) make.museCodeVideo = true;
+        if (change.museCodeVideo === false) delete make.museCodeVideo;
         if (change.limit === null) delete make.limit;
         else if (change.limit && change.limit.usd > 0) make.limit = { usd: change.limit.usd, since: change.limit.since ?? make.limit?.since ?? new Date().toISOString() };
         if (change.turnBudgetUsd !== undefined && change.turnBudgetUsd >= 0) make.turnBudgetUsd = change.turnBudgetUsd;
       });
-      const make = saved.make ?? {};
-      return json(res, 200, { ...make, turnBudgetUsd: turnBudget(), spent: make.limit ? spentSince(make.limit.since) : undefined, plans: plans(), providers: providers() });
+      return json(res, 200, makeSettings());
     }
     // ComfyUI, for the models that run on the person's own graphics card: connecting it (checked first, like a key),
     // checking it again, and what each workflow here would need from it.
@@ -769,6 +777,16 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
     const cameraShots = q.get("cameraShots")?.split(",").filter(Boolean);
     const cameraMode = q.get("cameraMode") === "sheet" ? ("sheet" as const) : q.get("cameraMode") === "video" ? ("video" as const) : undefined;
     const refs = q.get("refs")?.split(",").filter(Boolean);
+    const rawVideo = q.get("videoRefs");
+    let videoRefs: VideoRef[] | null | undefined;
+    if (rawVideo === "none") videoRefs = null;
+    else if (rawVideo !== null) {
+      try {
+        videoRefs = VideoRef.array().parse(JSON.parse(rawVideo));
+      } catch {
+        return json(res, 400, { error: "videoRefs must be a JSON array of video references" });
+      }
+    }
     const rawAudio = q.get("audioRefs");
     let audioRefsAsk: { audioRefs?: MakeAsk["audioRefs"] } = {};
     if (rawAudio === "none") audioRefsAsk = { audioRefs: null };
@@ -826,6 +844,7 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
           ...(follow === "none" ? { drive: null } : follow ? { drive: { asset: follow, from: at("from"), to: at("to") } } : {}),
           ...speech,
           ...cameraAsk,
+          videoRefs,
           ...audioRefsAsk,
           ...(q.get("clip") === "take" ? { clip: "take" as const } : {}),
           ...(q.get("fromDraft") ? { fromDraft: q.get("fromDraft")! } : {}),

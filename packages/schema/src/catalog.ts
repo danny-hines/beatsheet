@@ -24,7 +24,7 @@
  * MAI-Image-2.7, FLUX 3 Image and Seedream 5.5), priced at upstream list rates. None has made a take for real yet.
  * OpenRouter returns the exact charge in `usage.cost`, which the take records in place of the estimate here.
  */
-import { HTTPS_AUDIO_HOSTS, HTTPS_VIDEO_HOSTS, type CatalogModel } from "./make.ts";
+import { ASPECTS, HTTPS_AUDIO_HOSTS, HTTPS_VIDEO_HOSTS, type CatalogModel } from "./make.ts";
 
 // fal.ai/flux-3.1-video (13 December 2026). Use list prices, excluding the launch promotion. Fast and Quality
 // are separate generations. Both make 720p roughs and upscale to 1080p for finals.
@@ -62,6 +62,10 @@ function fluxVideo(fast: boolean): CatalogModel {
     }],
   };
 }
+
+const museImage2 = { text: "muse-image-2.0", refs: "muse-image-2.0" };
+const museVideo2 = { text: "muse-video-2.0", refs: "muse-video-2.0", camera: "muse-video-2.0", extend: "muse-video-2.0" };
+const museVideoPrice = { perSecond: 0.08, camera: { perSecond: 0.08 } };
 
 export const CATALOG: CatalogModel[] = [
   {
@@ -115,10 +119,38 @@ export const CATALOG: CatalogModel[] = [
     ],
   },
   {
+    id: "muse-image-2",
+    label: "Muse Image 2.0",
+    by: "Meta",
+    note: "Stills, boards and edits with precise lettering. Combine up to 10 pictures and assign each a role with @Image1, @Image2 and so on. Get consent for identifiable faces.",
+    ops: ["image"],
+    takes: { refs: 10 },
+    castPack: "split-single",
+    aspects: [...ASPECTS, "4:1", "3:1", "2:1", "1:2", "9:21", "1:3", "1:4"],
+    wait: 20,
+    // dev.meta.ai/docs/muse-image and /docs/pricing-rate-limits (16 December 2026).
+    routes: [
+      { via: "meta", shape: "images-api", endpoints: museImage2, price: { perImage: 0.01 } },
+      {
+        via: "muse-code", shape: "plan", endpoints: museImage2, price: { perImage: 0 },
+        note: "Muse Code 1.5 or later uses the shared subscription allowance. Aspect is prompt guidance. Use Meta or fal for exact pixel dimensions.",
+      },
+      // fal.ai/models/meta/muse-image-2 and openrouter.ai/meta/muse-image-2 (16 December 2026).
+      {
+        via: "fal", shape: "muse-image-2", endpoints: { text: "meta/muse-image-2", refs: "meta/muse-image-2/edit" },
+        price: { perImage: 0.01 }, note: "Exact canvas dimensions, including 2560×1440 at 16:9. Up to ten pictures per edit.",
+      },
+      {
+        via: "openrouter", shape: "openrouter-image-jpeg", endpoints: { text: "meta/muse-image-2", refs: "meta/muse-image-2" },
+        price: { perImage: 0.01 }, note: "Returns a JPEG at the selected aspect ratio. Use Meta or fal for exact pixel dimensions.",
+      },
+    ],
+  },
+  {
     id: "muse-image",
     label: "Muse Image",
     by: "Meta",
-    note: "Cheap stills and boards; keeps a character from reference pictures.",
+    note: "The Meta API uses Muse Image 1.0 for matching earlier stills and boards. Older versions of Muse Code can use their built-in image tool.",
     ops: ["image"],
     takes: { refs: 10 },
     castPack: "split-single",
@@ -1024,6 +1056,59 @@ export const CATALOG: CatalogModel[] = [
         endpoints: { start: "kling-video/v2.5-turbo/pro/image-to-video" },
         price: { perSecond: 0.0525 },
         note: "Only from a board here: from a prompt alone it can't be asked for a shape.",
+      },
+    ],
+  },
+  {
+    id: "muse-video-2",
+    label: "Muse Video 2.0",
+    by: "Meta",
+    note: "Generate, edit or continue 4–30 seconds at 720p with sound. References guide opening and closing frames. Only fal has a dedicated first frame. Obtain consent for identifiable faces and voices. Meta blocks A-list celebrities and national politicians.",
+    ops: ["video"],
+    // dev.meta.ai/docs/muse-video and /api-reference/videos/schemas. A continuation has its
+    // own input slot, but shares the 30 seconds of input video with the five references.
+    takes: {
+      start: true, refs: 20, camera: { min: 4, max: 30 }, maxVideos: 5, maxVideoSeconds: 30, previousVideo: true,
+      audio: { max: 5, minSeconds: 0, maxTotalMiB: 128 },
+    },
+    maxPromptChars: 32_000,
+    lengths: Array.from({ length: 27 }, (_, i) => i + 4),
+    aspects: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+    sound: true,
+    wait: 150,
+    routes: [
+      {
+        via: "meta", shape: "muse-video-2", endpoints: museVideo2, takes: { start: false },
+        price: museVideoPrice,
+        note: "8¢ per second of input and output video. Images and sound are included.",
+      },
+      // dev.meta.ai/docs/muse-code/video-generation and /docs/muse-code/subscriptions.
+      {
+        via: "muse-code", shape: "plan", endpoints: museVideo2, takes: { start: false }, price: { perSecond: 0 },
+        note: "Uses the shared subscription allowance in Muse Code 1.5 or later. Requires an account with video access and zero data retention turned off.",
+      },
+      // fal.ai/learn/devs/muse-image-2-and-muse-video-2 (16 December 2026).
+      {
+        via: "fal", shape: "muse-video-2",
+        endpoints: {
+          text: "meta/muse-video-2/text-to-video",
+          start: "meta/muse-video-2/image-to-video",
+          refs: "meta/muse-video-2/reference-to-video",
+          camera: "meta/muse-video-2/video-to-video",
+          extend: "meta/muse-video-2/continue-video",
+        },
+        takes: { extendWithVideoRefs: false, audio: { max: 5, minSeconds: 0, maxSeconds: 30, maxTotalSeconds: 150 } },
+        price: museVideoPrice,
+        note: "Use a single start picture or guide keyframes in References mode. Continuation takes one clip plus optional pictures and audio. Both input and output video cost 8¢ per second.",
+      },
+      // openrouter.ai/meta/muse-video-2 and /docs/guides/overview/multimodal/video-generation.
+      {
+        via: "openrouter", shape: "openrouter-muse-video-2",
+        endpoints: { text: "meta/muse-video-2", refs: "meta/muse-video-2", camera: "meta/muse-video-2", extend: "meta/muse-video-2" },
+        takes: { start: false, extendWithVideoRefs: false },
+        stageMedia: { video: HTTPS_VIDEO_HOSTS, audio: HTTPS_AUDIO_HOSTS },
+        price: museVideoPrice,
+        note: "Video and audio inputs need temporary HTTPS links from another connected service. Continuation takes one source clip. Both input and output video cost 8¢ per second.",
       },
     ],
   },

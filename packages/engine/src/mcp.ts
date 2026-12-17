@@ -995,7 +995,7 @@ const makeArgs = {
     .array(z.string())
     .optional()
     .describe(
-      'Asset ids of reference pictures — or "board" to resolve each shot\'s chosen still (works with shots batches too). By default replaces auto-attached cast pictures; pass includeCastRefs: true to keep these as visual/scene references (without locking frame 1) and append @mentioned cast face/outfit sheets after them. On Kling 4.0, refs can also be combined with start (+ optional end) up to 10 images total',
+      'Asset ids of reference pictures — or "board" to resolve each shot\'s chosen still (works with shots batches too). By default replaces auto-attached cast pictures; pass includeCastRefs: true to keep these as visual/scene references (without locking frame 1) and append @mentioned cast face/outfit sheets after them. Kling 4.0 can combine refs and locked frames up to 10 images total. Muse Image 2 takes up to 10 pictures. Muse Video 2 takes up to 20, with no frame locks. Use “Open on @Image1 and end on @Image2” for visual guidance.',
     ),
   includeCastRefs: z
     .boolean()
@@ -1098,7 +1098,7 @@ const makeArgs = {
     .nullable()
     .optional()
     .describe(
-      'For video: multimodal reference audio clips sent on reference-to-video (MAGI-2, Seedance 2.5, Wan 3.0, MiniMax H3 on Runway). Combines with reference pictures and 3D camera blockouts (any start board is promoted to a reference picture). Use "music" for beat-synced motion, "speech" for voiced-line acting/lip-sync, { kind: "voice", cast } for a character\'s voice timbre, or { kind: "asset", asset, role } for any clip. Timeline-synced refs ("music"/"speech") disable lead handles and mute output audio so it never echoes over the cut\'s mix. Pass null to clear carried audioRefs',
+      'For video: multimodal reference audio clips sent on reference-to-video (Muse Video 2, MAGI-2, Seedance 2.5, Wan 3.0, MiniMax H3 on Runway). Muse Video 2 accepts up to 5 audio clips for guidance, 128 MiB total. Combines with reference pictures and 3D camera blockouts. Pass a board in refs and leave start and end unset for Muse Video 2. Use "music" for beat-synced motion, "speech" for voiced-line acting/lip-sync, { kind: "voice", cast } for a character\'s voice timbre, or { kind: "asset", asset, role } for any clip. Timeline-synced refs ("music"/"speech") disable lead handles and mute output audio so it never echoes over the cut\'s mix. Pass null to clear carried audioRefs',
     ),
   videoRefs: z
     .array(
@@ -1143,12 +1143,12 @@ const makeArgs = {
     .nullable()
     .optional()
     .describe(
-      'For video: additional multimodal reference videos (speaking character voiceSheets via { kind: "cast-video", cast }, silent prop scale refs via { kind: "prop-scale", cast }, or any clip). Up to 3 on Seedance 2.5 and 5 on MAGI-2 (shared with camera/extend). Pass null to clear inherited videoRefs.',
+      'For video: additional multimodal reference videos (speaking character voiceSheets via { kind: "cast-video", cast }, silent prop scale refs via { kind: "prop-scale", cast }, or any clip). Up to 3 on Seedance 2.5 and 5 on MAGI-2 (shared with camera/extend). Muse Video 2 takes up to 5 reference clips including any camera clip. For video edits, use { kind: "clip", asset } and describe the change to @Video1. Each input video needs at least 4s, with 30s total including any continuation source. Pass null to clear inherited videoRefs.',
     ),
   extend: z
     .object({
       asset: z.string().describe('Video asset id to continue seamlessly from its final frame and trailing momentum, or "take" for the shot\'s current clip'),
-      from: z.number().min(0).optional().describe("Start of trailing context window; default last 3s of the clip"),
+      from: z.number().min(0).optional().describe("Start of trailing context window. Defaults to the last 3s, or 4s for Muse Video 2, its minimum input length."),
       to: z.number().optional().describe("End of trailing context window; default clip end"),
       mode: z
         .enum(EXTEND_MODES)
@@ -1157,7 +1157,7 @@ const makeArgs = {
     })
     .nullable()
     .optional()
-    .describe("For video: seamlessly extend an existing clip using its trailing 2–3s as reference video with frame-1 continuity lock"),
+    .describe("Continue an existing clip from its trailing motion. Muse Video 2 uses previous_video, bills both input and output seconds, and returns only the new segment."),
   multiShot: z
     .boolean()
     .optional()
@@ -1308,7 +1308,7 @@ const generationArgs = {
     .array(z.string())
     .optional()
     .describe("Several model ids from list_models instead of model: the same request made with each, count takes apiece, to compare (a cast member's sheets from two or three still models) and keep the best"),
-  via: z.string().optional().describe('Where to make it, when list_models says a model runs in more than one ready place (e.g. "fal", "openrouter", "tein", "runway", "higgsfield", "openai", "chatgpt", "comfy"). Default: your own hardware when it can make it, else the person\'s preferred service if set, else the cheapest or free ready route'),
+  via: z.string().optional().describe('Where to make it, when list_models says a model runs in more than one ready place (e.g. "fal", "meta" for the API key, "muse-code" for the subscription, "openrouter", "tein", "runway", "higgsfield", "openai", "chatgpt", "comfy"). Default: your own hardware when it can make it, else the person\'s preferred service if set, else the cheapest or free ready route'),
   anyway: z.boolean().optional().describe("Make a clip that was held because a character it's about isn't in its frames: you've looked and they are there (an edit that didn't name them), or they aren't meant to be seen"),
 };
 const generationAsks = (args: MakeToolArgs) => asksFor({ ...args, count: args.count ?? (args.fromDraft ? 1 : 2) });
@@ -1326,7 +1326,7 @@ server.registerTool(
   "generate",
   {
     description:
-      'Make pictures or video with the person\'s services: takes for a shot (or several shots at once), or a reference sheet for a cast member. A placeholder shot becomes a generated shot as its first take lands; the first take is the one it shows, then the first clip over a still, then the first final over a rough. Usually: make boards first (op image, cents each) to settle look and staging, then judge per video shot between (1) References mode (refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed start-to-finish prompt) for most action, character and likeness-sensitive shots so mid-action stills aren\'t locked as frame 1 and character sheets travel with the clip; (2) 3D camera blockout + references (camera: "blockout", includeCastRefs: true, optionally refs: ["board"]) when exact camera moves or staging matter; or (3) locked start (+ optional end) for continuations from still_from_clip, calm/establishing/lettered shots, exact A->B transitions, motion copy (drive), or lip sync (speech) — and Kling 4.0 can combine start (+ end) with includeCastRefs: true. Seedance 2.5 roughs on fal, Tein, Runway and Higgsfield run in draft mode and save a provider draft id: pass fromDraft: "take" (or a draft asset id) to finalize that exact 480p take at 1080p without re-rolling. Also supports multimodal reference audio (audioRefs: music beat, voiced lines, character voice timbre, or an audio clip) on HappyWan, FLUX 3.1, MAGI-2, Seedance 2.5, Wan 3.0, and MiniMax H3 on Runway. Makes 2 takes unless you say otherwise (1 when finalizing a draft). Returns at once; stills land in seconds and clips in a few minutes, and jobs says where they are. Spends the person\'s money: refused past what a turn may spend without asking, and a pass over many shots starts all or nothing.',
+      'Make pictures or video with the person\'s services: takes for a shot (or several shots at once), or a reference sheet for a cast member. A placeholder shot becomes a generated shot as its first take lands; the first take is the one it shows, then the first clip over a still, then the first final over a rough. Usually: make boards first (op image, cents each) to settle look and staging, then judge per video shot between (1) References mode (refs: ["board"], includeCastRefs: true — or includeCastRefs: true alone with a detailed start-to-finish prompt) for most action, character and likeness-sensitive shots so mid-action stills aren\'t locked as frame 1 and character sheets travel with the clip; (2) 3D camera blockout + references (camera: "blockout", includeCastRefs: true, optionally refs: ["board"]) when exact camera moves or staging matter; or (3) locked start (+ optional end) for continuations from still_from_clip, calm/establishing/lettered shots, exact A->B transitions, motion copy (drive), or lip sync (speech) — and Kling 4.0 can combine start (+ end) with includeCastRefs: true. Seedance 2.5 roughs on fal, Tein, Runway and Higgsfield run in draft mode and save a provider draft id: pass fromDraft: "take" (or a draft asset id) to finalize that exact 480p take at 1080p without re-rolling. Also supports multimodal reference audio (audioRefs: music beat, voiced lines, character voice timbre, or an audio clip) on Muse Video 2, HappyWan, FLUX 3.1, MAGI-2, Seedance 2.5, Wan 3.0, and MiniMax H3 on Runway. Makes 2 takes unless you say otherwise (1 when finalizing a draft). Returns at once; stills land in seconds and clips in a few minutes, and jobs says where they are. Spends the person\'s money: refused past what a turn may spend without asking, and a pass over many shots starts all or nothing.',
     inputSchema: generationArgs,
   },
   async ({ project: id, anyway, ...args }) => {

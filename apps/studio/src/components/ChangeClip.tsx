@@ -6,7 +6,7 @@
 import { formatTime, RELIGHT_CATEGORIES, RELIGHT_PRESETS, type Asset, type Choices, type ReangleBeat, type RelightCategory } from "@beatsheet/schema";
 import { useEffect, useState } from "react";
 import { runJob } from "../lib";
-import { fitOf, ModelPicker, pickOf } from "./Takes";
+import { cost, fitOf, ModelPicker, pickOf } from "./Takes";
 import { actions, useProject, useStore } from "../store";
 
 const CAT_LABEL: Record<RelightCategory, string> = {
@@ -74,6 +74,7 @@ export function RelightClip({ a, t }: { a: Asset; t: number }) {
           from: range[0],
           to: range[1],
           quality,
+          ...pickOf("", auto),
           ...(sphere ? { sphere } : { preset }),
           ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
           use: true,
@@ -172,7 +173,7 @@ export function RelightClip({ a, t }: { a: Asset; t: number }) {
           </div>
           <div className="make-row">
             <button className="primary" disabled={busy || !auto} onClick={() => void go()}>
-              {busy ? "Starting…" : auto ? `Relight · ${auto.label}${auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}` : "Relight (connect Tein, fal, Runway or OpenRouter)"}
+              {busy ? "Starting…" : auto ? `Relight · ${auto.label}${auto.usd !== undefined ? ` · ${cost(auto)}` : ""}` : "Relight (connect a video service)"}
             </button>
             <button className="link small" onClick={() => setOpen(false)}>
               Close
@@ -411,6 +412,7 @@ export function SwapClip({ a, t }: { a: Asset; t: number }) {
           from: range[0],
           to: range[1],
           quality,
+          ...pickOf("", auto),
           ...(subject ? { subject } : {}),
           ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
           ...(Math.abs(pitchShift) >= 0.1 ? { pitchShift, keepMusic } : {}),
@@ -511,7 +513,7 @@ export function SwapClip({ a, t }: { a: Asset; t: number }) {
           </div>
           <div className="make-row">
             <button className="primary" disabled={busy || !auto || (plan && !plan.visionReady)} onClick={() => void go()}>
-              {busy ? "Preparing…" : auto ? `Swap · ${auto.label}${auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}` : "Swap (connect Tein or fal)"}
+              {busy ? "Preparing…" : auto ? `Swap · ${auto.label}${auto.usd !== undefined ? ` · ${cost(auto)}` : ""}` : "Swap (connect a video service)"}
             </button>
             <button className="link small" onClick={() => setOpen(false)}>
               Close
@@ -586,6 +588,7 @@ export function PerformClip({ a, t }: { a: Asset; t: number }) {
           to: range[1],
           intensity,
           quality,
+          ...pickOf("", auto),
           ...(castId ? { cast: castId } : {}),
           ...(shotId ? { shot: shotId } : {}),
           ...(prompt.trim() ? { prompt: prompt.trim() } : {}),
@@ -663,7 +666,7 @@ export function PerformClip({ a, t }: { a: Asset; t: number }) {
           </div>
           <div className="make-row">
             <button className="primary" disabled={busy || !auto || (plan && !plan.visionReady)} onClick={() => void go()}>
-              {busy ? "Rendering clay mask…" : auto ? `Transfer · ${auto.label}${auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}` : "Transfer (connect Tein or fal)"}
+              {busy ? "Rendering clay mask…" : auto ? `Transfer · ${auto.label}${auto.usd !== undefined ? ` · ${cost(auto)}` : ""}` : "Transfer (connect a video service)"}
             </button>
             <button className="link small" onClick={() => setOpen(false)}>
               Close
@@ -765,6 +768,7 @@ export function ReangleClip({ a, t }: { a: Asset; t: number }) {
           angles: valid,
           prompt: prompt.trim() || undefined,
           quality,
+          ...pickOf("", auto),
           paddingSeconds: pad ? 1 : 0,
           registerAsAngle,
         }),
@@ -874,8 +878,8 @@ export function ReangleClip({ a, t }: { a: Asset; t: number }) {
               {busy
                 ? "Starting…"
                 : auto
-                  ? `Shoot angles · ${auto.label}${plan?.seconds ? ` (${plan.seconds}s)` : ""}${auto.usd !== undefined ? ` · ~$${auto.usd.toFixed(2)}` : ""}`
-                  : "Shoot angles (connect Tein, fal, Runway or OpenRouter)"}
+                  ? `Shoot angles · ${auto.label}${plan?.seconds ? ` (${plan.seconds}s)` : ""}${auto.usd !== undefined ? ` · ${cost(auto)}` : ""}`
+                  : "Shoot angles (connect a video service)"}
             </button>
             <button className="link small" onClick={() => setOpen(false)}>
               Close
@@ -1062,7 +1066,7 @@ export function RestyleClip({ a, t }: { a: Asset; t: number }) {
           to: range[1],
           count,
           quality,
-          ...pickOf(model),
+          ...pickOf(model, fit),
           use: !audition,
           ...(location.trim() ? { location: location.trim() } : {}),
           ...(lighting.trim() ? { lighting: lighting.trim() } : {}),
