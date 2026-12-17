@@ -1,0 +1,48 @@
+/* Shared by the static site and the studio's welcome screen. */
+.modal.sample-modal { width: min(640px, 92vw); }
+.setup-hero .try-sample { align-self: flex-start; margin-top: 4px; padding: 8px 12px; }
+.cut-demo {
+  min-width: 0; container-type: inline-size; font: 400 14px/1.4 var(--f-ui);
+  --demo-muted: color-mix(in srgb, var(--dim) 72%, var(--text));
+}
+.cut-demo .demo-header, .cut-demo .demo-transport { display: flex; align-items: center; gap: 12px; }
+.cut-demo .demo-header { justify-content: space-between; margin-bottom: 12px; }
+.cut-demo .demo-header strong { font-size: 16px; }
+.cut-demo .demo-header span { color: var(--demo-muted); font: 500 12px var(--f-label); text-transform: uppercase; letter-spacing: .06em; }
+.cut-demo .demo-screens { display: grid; grid-template-columns: 256fr 81fr; gap: 8px; }
+.cut-demo .demo-screens > div { position: relative; background: var(--well); border-radius: var(--r-2); overflow: hidden; }
+.cut-demo .demo-screens > div:first-child { aspect-ratio: 16/9; }
+.cut-demo .demo-screens span {
+  position: absolute; bottom: 8px; left: 8px; z-index: 1; background: #0d0c0bc9; color: white;
+  font: 500 11px var(--mono); border-radius: var(--r-1); padding: 2px 6px;
+}
+.cut-demo .ended span::after { content: " · End"; }
+.cut-demo video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cut-demo button {
+  margin: 0; border: 1px solid var(--line-2); border-radius: var(--r-2); color: var(--text);
+  font: 600 13px/1.15 var(--f-ui); background: var(--raised); cursor: pointer; padding: 10px 6px;
+}
+.cut-demo button:hover { border-color: var(--dim); }
+.cut-demo button[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-line); }
+.cut-demo .demo-transport { margin: 8px 0; }
+.cut-demo .demo-play { width: 34px; height: 34px; padding: 0; color: var(--accent); }
+.cut-demo output { font: 500 12px var(--mono); min-width: 5ch; }
+.cut-demo input[type="range"] { flex: 1; min-width: 0; margin: 0; padding: 0; cursor: pointer; accent-color: var(--accent); height: 26px; }
+.cut-demo .demo-lanes > div { display: grid; align-items: center; gap: 8px; grid-template-columns: 5ch 1fr 5ch; color: var(--demo-muted); font: 500 11px var(--mono); }
+.cut-demo .demo-lanes > div + div { margin-top: 4px; }
+.cut-demo .demo-track { display: flex; position: relative; height: 28px; background: var(--well); border-radius: var(--r-1); }
+.cut-demo .demo-track::after { content: ""; position: absolute; top: -2px; bottom: -2px; left: var(--head); width: 1px; background: var(--text); }
+.cut-demo .demo-track span {
+  overflow: hidden; text-align: center; border-right: 2px solid var(--panel); font: 600 12px/28px var(--f-label);
+  background: #30312f; color: var(--text); border-radius: var(--r-1);
+}
+.cut-demo .demo-track .moved { background: #274665; color: #cce4ff; }
+.cut-demo .demo-track .resized { background: var(--accent); color: #261f09; }
+.cut-demo .demo-choices { display: grid; grid-template-columns: .8fr 1fr 1fr; gap: 6px; margin: 16px 0 10px; }
+.cut-demo .demo-result { min-height: 1.5em; text-align: center; color: var(--agent); font-size: 13px; text-wrap: balance; white-space: pre-wrap; }
+@container (max-width: 390px) {
+  .cut-demo .demo-header span, .cut-demo .demo-track span { font-size: 10px; }
+  .cut-demo .demo-result, .cut-demo button { font-size: 12px; }
+  .cut-demo .demo-result { min-height: 2.8em; }
+  .cut-demo .demo-lanes > div { gap: 4px; font-size: 10px; }
+}

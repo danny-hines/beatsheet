@@ -106,13 +106,13 @@ export type State = {
   agentSessions: Record<string, AgentView>;
   /** The agent CLIs: which are installed and the models each offers. Loaded when first needed. */
   agentList?: AgentInfo[];
+  agentListError?: string;
   newProjectOpen: boolean;
   /** How the new project starts, when that's already chosen: a dropped folder and/or a picked recipe template. */
   newProjectStart?: { folder?: string; recipe?: string; brandId?: string };
   /** The person's setup: default agent, services with keys, and what those let the agent do. */
   setup?: { settings: Settings; services: ServiceInfo[]; capabilities: Capability[]; vision?: { ok: boolean; detail: string }; sam?: SamStatus };
-  /** The settings have been asked for once (whether or not that worked), so first launch can be told apart. */
-  settingsLoaded: boolean;
+  settingsError?: string;
   /** The Settings dialog. First launch has a screen of its own instead. */
   settingsOpen: boolean;
   /** Which pane Settings opens on, when something asked for one (e.g. "voices"). */
@@ -166,7 +166,6 @@ let state: State = {
   agents: [],
   agentSessions: {},
   newProjectOpen: false,
-  settingsLoaded: false,
   settingsOpen: false,
   libraryOpen: false,
   soundsOpen: false,
@@ -263,6 +262,8 @@ async function saveNow() {
 // made while the next project was loading have reached disk.
 let navigation = 0;
 let listRequest = 0;
+let settingsRequest = 0;
+let agentListRequest = 0;
 async function canLeave(request: number) {
   await actions.flushSave();
   if (request !== navigation) return false;
@@ -427,9 +428,20 @@ export const actions = {
    * follow, since starting each CLI to ask takes a moment.
    */
   async loadAgentList() {
-    for (const path of ["/api/agent/list?quick", "/api/agent/list"]) {
-      const res = await fetch(path);
-      if (res.ok) setState({ agentList: (await res.json()) as AgentInfo[] });
+    const request = ++agentListRequest;
+    setState({ agentListError: undefined });
+    for (const quick of [true, false]) {
+      try {
+        const res = await fetch(quick ? "/api/agent/list?quick" : "/api/agent/list", { signal: AbortSignal.timeout(quick ? 5_000 : 30_000) });
+        const list = res.ok && await res.json();
+        if (!Array.isArray(list) || !list.length || !list.every((a) => a?.id && a.label && typeof a.installed === "boolean")) throw new Error();
+        if (request !== agentListRequest) return;
+        setState({ agentList: list, agentListError: undefined });
+      } catch {
+        if (request !== agentListRequest) return;
+        // The full lookup can recover a failed quick check. Keep any working cards on screen.
+        if (!quick) setState({ agentListError: state.agentList ? "Couldn’t refresh agents and models." : "Couldn’t load agents." });
+      }
     }
   },
   applyAgent(change: AgentChange) {
@@ -465,9 +477,17 @@ export const actions = {
     }
   },
   async loadSettings() {
-    const res = await fetch("/api/settings").catch(() => undefined);
-    if (!res?.ok) return setState({ settingsLoaded: true });
-    setState({ setup: (await res.json()) as NonNullable<State["setup"]>, settingsLoaded: true });
+    const request = ++settingsRequest;
+    setState({ settingsError: undefined });
+    try {
+      const res = await fetch("/api/settings", { signal: AbortSignal.timeout(30_000) });
+      const setup = res.ok && await res.json();
+      if (!setup?.settings?.checks || !Array.isArray(setup.services) || !Array.isArray(setup.capabilities)) throw new Error();
+      if (setup.settings.setupDone !== undefined && typeof setup.settings.setupDone !== "boolean") throw new Error();
+      if (request === settingsRequest) setState({ setup, settingsError: undefined });
+    } catch {
+      if (request === settingsRequest) setState({ settingsError: state.setup ? "Couldn’t refresh settings." : "Couldn’t load settings." });
+    }
   },
   setSettingsOpen(open: boolean, pane?: string) {
     setState({ settingsOpen: open, settingsPane: open ? pane : undefined });

@@ -35,7 +35,6 @@ export function App() {
   const initialGraphicId = useStore((s) => s.initialGraphicId);
   const soundsOpen = useStore((s) => s.soundsOpen);
   const setup = useStore((s) => s.setup);
-  const settingsLoaded = useStore((s) => s.settingsLoaded);
   const mode = useStore((s) => s.mode);
   const makeWide = useStore((s) => s.makeWide);
 
@@ -108,9 +107,8 @@ export function App() {
   useKeys();
   useReviewSync();
 
-  // Nothing until the settings answer, so first launch doesn't flash the editor before its own screen.
-  if (!settingsLoaded) return null;
-  if (setup && !setup.settings.setupDone) return <SetupScreen setup={setup} />;
+  // A missed settings response cannot tell us whether setup is complete.
+  if (!setup?.settings.setupDone) return <SetupScreen setup={setup} />;
   if (loadError) {
     return (
       <div className="fatal">
@@ -265,7 +263,7 @@ function useKeys() {
     const onKey = (e: KeyboardEvent) => {
       const s = getState();
       // A popup or a focused control owns its keys, even if a shot is still selected.
-      if (!s.project || (s.setup && !s.setup.settings.setupDone) || e.defaultPrevented || e.isComposing || isTyping(e) || overlayOpen()) return;
+      if (!s.project || !s.setup?.settings.setupDone || e.defaultPrevented || e.isComposing || isTyping(e) || overlayOpen()) return;
       if (e.target instanceof Element && e.target.closest('[role="slider"], video[controls], audio[controls]')) return;
       if (e.key === " " && e.target === keyboardControl) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -350,7 +348,7 @@ function useKeys() {
       const s = getState();
       const el = document.activeElement as HTMLElement | null;
       const typing = el?.matches("input, textarea, select") || el?.isContentEditable;
-      return !!s.project && s.mode === "edit" && !e.defaultPrevented && !typing && !overlayOpen() && !document.getSelection()?.toString();
+      return !!s.project && s.setup?.settings.setupDone && s.mode === "edit" && !e.defaultPrevented && !typing && !overlayOpen() && !document.getSelection()?.toString();
     };
     const onCopy = (e: ClipboardEvent) => forShots(e) && copySelected() && e.preventDefault();
     const onCut = (e: ClipboardEvent) => {

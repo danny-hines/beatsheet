@@ -10,6 +10,7 @@ import { TranscribeSection, useTranscribeSummary } from "./TranscribeSettings";
 import { RestoreSection, useRestoreSummary } from "./RestoreSettings";
 import { SoundSection, useSoundSummary } from "./SoundSettings";
 import { Icon, type IconName } from "./Icon";
+import { SampleDialog } from "../demo/SampleDialog";
 
 type SetupInfo = NonNullable<State["setup"]>;
 
@@ -36,11 +37,11 @@ const ABOUT = {
 };
 
 /** The agent list, asked for once; each CLI takes a moment to answer. */
-function useAgentList() {
+function useAgentList(enabled = true) {
   const list = useStore((s) => s.agentList);
   useEffect(() => {
-    if (!list) void actions.loadAgentList();
-  }, [list]);
+    if (enabled && !list) void actions.loadAgentList();
+  }, [enabled, list]);
   return list;
 }
 
@@ -50,15 +51,28 @@ const agentReady = (setup: SetupInfo) => !!setup.settings.agent && !!setup.setti
  * First launch: a screen of its own, in two steps. An agent is required (installed, signed in, picked as the
  * default); the rest is optional and can wait for Settings.
  */
-export function SetupScreen({ setup }: { setup: SetupInfo }) {
-  const list = useAgentList();
-  const ready = agentReady(setup);
-  const chosen = setup.settings.agent;
+export function SetupScreen({ setup }: { setup?: SetupInfo }) {
+  const [sample, setSample] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState("");
+  const settingsError = useStore((s) => s.settingsError);
+  const list = useAgentList(!!setup);
+  const ready = !!setup && agentReady(setup);
+  const chosen = setup?.settings.agent;
   const model = chosen && list?.find((a) => a.id === chosen.id)?.models?.find((m) => m.id === chosen.model)?.label;
   const start = async () => {
-    await fetch("/api/settings/done", { method: "POST" });
-    actions.setSettingsOpen(false);
-    await actions.loadSettings();
+    setStarting(true);
+    setStartError("");
+    try {
+      const res = await fetch("/api/settings/done", { method: "POST", signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) throw new Error();
+      actions.setSettingsOpen(false);
+      await actions.loadSettings();
+    } catch {
+      setStartError("Couldn’t finish setup. Try again.");
+    } finally {
+      setStarting(false);
+    }
   };
   return (
     <div className="setup-screen">
@@ -67,25 +81,35 @@ export function SetupScreen({ setup }: { setup: SetupInfo }) {
         <div className="setup-page">
           <header className="setup-hero">
             <Mark />
-            <h1>Welcome to beatsheet</h1>
-            <p className="dim">beatsheet makes videos with an AI agent that runs on your own account: it watches your footage, cuts it to the music and takes your notes. Connect an agent to begin; everything else is optional and can wait for Settings.</p>
+            {setup && <>
+              <h1>Welcome to beatsheet</h1>
+              <p className="dim">Your agent watches your footage, cuts it to music and takes your notes. Try a sample edit before signing in, or connect an agent to start your own project.</p>
+            </>}
+            {settingsError ? (
+              <div role="alert" className="row warn">
+                {settingsError} <button onClick={() => void actions.loadSettings()}>Retry</button>
+              </div>
+            ) : !setup && <p role="status" className="dim">Loading settings…</p>}
+            <button className="try-sample" onClick={() => setSample(true)}>Try a sample edit</button>
+            {sample && <SampleDialog close={() => setSample(false)} />}
           </header>
-          <Step n={1} done={ready} title="Connect an agent" note="required" about={ABOUT.agent}>
-            <AgentSection list={list} setup={setup} />
-          </Step>
-          {/* Two steps and no more: what runs on this computer, voices and the other services wait in Settings. */}
-          <Step n={2} title="Making stills and video" note="optional" about={ABOUT.providers}>
-            <ProvidersSetup />
-          </Step>
-          <section className="setup-summary">
-            <h3>What your agent can do</h3>
-            <Abilities setup={setup} />
-          </section>
+          {setup && <>
+            <Step n={1} done={ready} title="Connect an agent" note="required" about={ABOUT.agent}>
+              <AgentSection list={list} setup={setup} />
+            </Step>
+            <Step n={2} title="Making stills and video" note="optional" about={ABOUT.providers}>
+              <ProvidersSetup />
+            </Step>
+            <section className="setup-summary">
+              <h3>What your agent can do</h3>
+              <Abilities setup={setup} />
+            </section>
+          </>}
         </div>
       </div>
-      <footer className="setup-screen-foot">
+      {setup && <footer className="setup-screen-foot">
         <div className="setup-page">
-          {ready && chosen ? (
+          {startError ? <span role="alert" className="warn">{startError}</span> : ready && chosen ? (
             <span className="small">
               <span className="good"><Icon name="check" size={12} /></span> {AGENT_NAMES[chosen.id]}
               {model ? ` (${model})` : ""} is your agent. <span className="dim">You can change this and add the rest in Settings.</span>
@@ -94,11 +118,11 @@ export function SetupScreen({ setup }: { setup: SetupInfo }) {
             <span className="dim small">Check an agent and make it your default to continue.</span>
           )}
           <span className="spacer" />
-          <button className="primary big" disabled={!ready} onClick={() => void start()}>
-            Start using beatsheet
+          <button className="primary big" disabled={!ready || starting} onClick={() => void start()}>
+            {starting ? "Starting…" : "Start using beatsheet"}
           </button>
         </div>
-      </footer>
+      </footer>}
     </div>
   );
 }
@@ -234,8 +258,14 @@ export function SettingsDialog() {
 
 function AgentSection({ list, setup, autonomy }: { list?: AgentInfo[]; setup: SetupInfo; autonomy?: boolean }) {
   const chosen = setup.settings.agent;
+  const error = useStore((s) => s.agentListError);
   return (
     <>
+      {error && (
+        <div role="alert" className="row warn">
+          {error} <button onClick={() => void actions.loadAgentList()}>Retry</button>
+        </div>
+      )}
       <div className="setup-agents">
         {list
           ? list.map((a) => (
@@ -248,7 +278,7 @@ function AgentSection({ list, setup, autonomy }: { list?: AgentInfo[]; setup: Se
                 defaultFastModel={chosen?.id === a.id ? chosen.fastModel : undefined}
               />
             ))
-          : AGENT_ORDER.map((id) => (
+          : !error && AGENT_ORDER.map((id) => (
               <div key={id} className={`setup-agent ${id}`}>
                 <div className="setup-agent-head">
                   <ServiceMark id={id} tile={false} />
