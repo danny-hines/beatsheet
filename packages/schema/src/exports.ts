@@ -1,11 +1,11 @@
 /**
  * Getting a cut out: the kinds of file it renders to, and the cut as a timeline other editors open (OpenTimelineIO for
  * DaVinci Resolve and the tools that read it, Final Cut Pro 7 XML for Premiere), pointing at the original footage so
- * the edit can be finished there. Designed and made shots that aren't footage come through as gaps named for what's
- * in them (render those as video first to carry them over).
+ * the edit can be finished there. Unrendered shots on picture and overlay tracks become named OTIO gaps.
+ * XML omits them. Neither format includes text tracks.
  */
-import type { Timeline } from "./resolve.ts";
-import type { Project } from "./types.ts";
+import type { ResolvedShot, Timeline } from "./resolve.ts";
+import { pictureOf, type Project } from "./types.ts";
 
 export type ExportKind = "mp4" | "hevc" | "prores" | "alpha" | "webm" | "gif" | "wav" | "mp3";
 export const EXPORT_KINDS: Record<ExportKind, { label: string; ext: string; why: string; video: boolean; audio: boolean }> = {
@@ -21,34 +21,118 @@ export const EXPORT_KINDS: Record<ExportKind, { label: string; ext: string; why:
 
 /** What an editor needs to know about a file to point at it: where it is, and what's in it. */
 export type FileInfo = { path: string; duration?: number; fps?: number; width?: number; height?: number; audio?: boolean };
+/** An isolated render may start later or end sooner than its shot when clipped to a track or the cut. */
+export type TimelineInsert = FileInfo & { start?: number; end?: number };
 
 type Item = { name: string; start: number; end: number; file?: FileInfo; from?: number; speed?: number; note?: string };
 type Lane = { name: string; kind: "video" | "audio"; items: Item[] };
+
+const timed = (s: ResolvedShot) => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start;
+
+/** The frames worth rendering for this handoff. Return seconds on frame boundaries, end exclusive. */
+export function timelineInserts(p: Project, tl: Timeline, kind: "otio" | "xml") {
+  const fps = p.formats.find((f) => f.id === tl.format)!.fps;
+  const limit = Math.ceil(tl.duration * fps);
+  const visible = new Set(p.tracks.filter((t) => !t.hidden && (t.kind === "picture" || t.kind === "overlay")).map((t) => t.id));
+  const shots = new Map(p.shots.map((s) => [s.id, s.content.kind]));
+  const cursor = new Map<string, number>();
+  const inserts: { id: string; start: number; end: number }[] = [];
+  for (const r of tl.shots) {
+    if (!visible.has(r.track) || !timed(r)) continue;
+    // Match the composition's Sequence rounding. OTIO serializes each track in order, XML permits overlaps.
+    const first = Math.round(r.start * fps);
+    const start = Math.max(first, cursor.get(r.track) ?? 0);
+    const end = Math.min(limit, Math.max(first + 1, Math.round(r.end * fps)));
+    if (!(end > start)) continue;
+    if (kind === "otio") cursor.set(r.track, end);
+    const content = shots.get(r.id);
+    if (content === "coded" || content === "text") inserts.push({ id: r.id, start: start / fps, end: end / fps });
+  }
+  return inserts;
+}
+
+/**
+ * What the two timeline writers can carry for this format. Counts source references in the project, without
+ * accessing the filesystem. A designed shot can be rendered, but a missing take must be chosen first.
+ */
+export function timelinePreflight(p: Project, tl: Timeline, bake = false) {
+  const included = (kind: "otio" | "xml") => new Set(bake ? timelineInserts(p, tl, kind).map((s) => s.id) : []);
+  const inOtio = included("otio"), inXml = included("xml");
+  const tracks = new Map(p.tracks.map((t) => [t.id, t.kind]));
+  const shots = new Map(p.shots.map((s) => [s.id, s]));
+  // Match the media types accepted by timelineFile in the engine.
+  const sources = new Set(p.assets.filter((a) => ["video", "image", "music", "audio", "voice"].includes(a.kind)).map((a) => a.id));
+  const picture = { total: 0, otio: 0, xml: 0 };
+  const overlay = { total: 0, otio: 0, xml: 0 };
+  const end = new Map<string, number>();
+  let render = 0, missing = 0, invalid = 0, titles = 0;
+  for (const r of tl.shots) {
+    const track = tracks.get(r.track);
+    if (track === "text") titles++;
+    if (track !== "picture" && track !== "overlay") continue;
+    const count = track === "picture" ? picture : overlay;
+    count.total++;
+    if (!timed(r)) {
+      invalid++;
+      continue;
+    }
+    // OTIO advances a cursor even across named gaps. XML can reference overlapping clips separately.
+    const cursor = end.get(r.track) ?? 0;
+    if (r.end > cursor) end.set(r.track, r.end);
+    const c = shots.get(r.id)!.content;
+    const id = pictureOf(c)?.asset;
+    if (id && sources.has(id)) {
+      count.xml++;
+      if (r.end > cursor) count.otio++;
+    } else if (inXml.has(r.id)) {
+      count.xml++;
+      if (inOtio.has(r.id)) count.otio++;
+    } else if (c.kind === "coded" || c.kind === "text") render++;
+    else missing++;
+  }
+  return { picture, overlay, render, missing, invalid, titles, captions: !!p.captions, sfx: tl.sfx.length };
+}
 
 /**
  * The cut as lanes of items in cut time: each picture and overlay track (footage and made takes as clips of their
  * files, anything else as a named gap), then the clips' own sound, the narration and the music.
  */
-export function exportLanes(p: Project, tl: Timeline, fileOf: (asset: string) => FileInfo | undefined, lineFile: (path: string) => FileInfo | undefined): Lane[] {
+export function exportLanes(
+  p: Project,
+  tl: Timeline,
+  fileOf: (asset: string) => FileInfo | undefined,
+  lineFile: (path: string) => FileInfo | undefined,
+  inserts?: ReadonlyMap<string, TimelineInsert>,
+): Lane[] {
   const shots = new Map(p.shots.map((s) => [s.id, s]));
   const lanes: Lane[] = [];
   const clipSound: Item[] = [];
+  // Use the same frame boundaries as the inserts for adjoining footage and gaps, or OTIO can
+  // accumulate rounding errors or insert zero-frame gaps between consecutive shots.
+  const fps = inserts?.size ? p.formats.find((f) => f.id === tl.format)!.fps : undefined;
+  const boundary = (t: number) => fps ? Math.round(t * fps) / fps : t;
   for (const track of p.tracks) {
     if (track.kind !== "picture" && track.kind !== "overlay") continue;
     const items: Item[] = [];
     for (const r of tl.shots) {
-      if (r.track !== track.id || !Number.isFinite(r.start) || !Number.isFinite(r.end) || r.end <= r.start) continue;
+      if (r.track !== track.id || !timed(r)) continue;
       const s = shots.get(r.id)!;
       const c = s.content;
-      const asset = c.kind === "clip" ? c.asset : c.kind === "generated" ? c.take : undefined;
-      const file = asset ? fileOf(asset) : undefined;
       const name = s.label ?? s.id;
+      const start = boundary(r.start), end = boundary(r.end);
+      const insert = c.kind === "coded" || c.kind === "text" ? inserts?.get(s.id) : undefined;
+      if (insert) {
+        items.push({ name, start: insert.start ?? start, end: insert.end ?? end, file: insert, from: 0, speed: 1 });
+        continue;
+      }
+      const asset = pictureOf(c)?.asset;
+      const file = asset ? fileOf(asset) : undefined;
       if (!file) {
-        items.push({ name, start: r.start, end: r.end, note: c.kind === "text" ? `Text: ${c.text}` : c.kind === "coded" ? `Designed: ${c.component}` : c.kind === "placeholder" ? `To make: ${c.description}` : "No picture yet" });
+        items.push({ name, start, end, note: c.kind === "text" ? `Text: ${c.text}` : c.kind === "coded" ? `Designed: ${c.component}` : c.kind === "placeholder" ? `To make: ${c.description}` : "No picture yet" });
         continue;
       }
       const speed = c.kind === "clip" ? c.speed ?? 1 : 1;
-      const item = { name, start: r.start, end: r.end, file, from: r.sourceIn ?? 0, speed };
+      const item = { name, start, end, file, from: r.sourceIn ?? 0, speed };
       items.push(item);
       const muted = c.kind === "clip" && (c.volume === 0 || track.muted);
       if (c.kind === "clip" && file.audio && !muted) clipSound.push({ ...item });

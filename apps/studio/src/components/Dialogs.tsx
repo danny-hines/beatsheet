@@ -1,5 +1,5 @@
 import type { Job } from "@beatsheet/engine";
-import { EXPORT_KINDS, formatTime, type Brief, type CutSpec, type ExportKind, type Reference } from "@beatsheet/schema";
+import { EXPORT_KINDS, formatTime, timelineInserts, timelinePreflight, type Brief, type CutSpec, type ExportKind, type Reference } from "@beatsheet/schema";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { desktop, isTyping, OS, runJob, WINDOWS } from "../lib";
 import { filterShortcuts, overlayOpen, shortcutGroups } from "../shortcuts";
@@ -325,14 +325,33 @@ export function MoreExports() {
   const projectId = useStore((s) => s.projectId)!;
   const saved = useStore((s) => s.save === "saved");
   const format = useStore((s) => s.format);
+  const p = useProject();
+  const selected = p.formats.find((f) => f.id === format) ?? p.formats[0]!;
+  const tl = timelineFor(p, selected.id);
+  const [includeDesign, setIncludeDesign] = useState(false);
+  const inserts = timelineInserts(p, tl, "xml").length;
+  const bake = includeDesign && inserts > 0;
+  const { picture, overlay, render: remaining, missing, invalid, titles, captions, sfx } = timelinePreflight(p, tl, bake);
+  const coverage = ({ xml, otio, total }: typeof picture) => xml === otio ? `${xml} of ${total}` : `${otio} of ${total} in OTIO, ${xml} of ${total} in XML`;
+  const issues = [
+    remaining && `${remaining} ${remaining === 1 ? "shot needs" : "shots need"} rendering`,
+    missing && `${missing} ${missing === 1 ? "shot has" : "shots have"} no clip or take`,
+    invalid && `${invalid} ${invalid === 1 ? "shot has" : "shots have"} invalid timing`,
+  ].filter(Boolean);
+  const omissions = [titles && "text tracks", captions && "captions", sfx && "sound effects", "framing", "effects", "transitions"].filter(Boolean);
   const [busy, setBusy] = useState("");
   const [made, setMade] = useState("");
+  const [error, setError] = useState("");
+  const [progress, setProgress] = useState(0);
   const still = async () => {
     setBusy("still");
     setMade("");
+    setError("");
     try {
       const out = await runJob(`/api/projects/${projectId}/poster`, { cut: getState().cutId, format, t: getState().playhead });
       setMade(out ?? "");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn’t export the still.");
     } finally {
       setBusy("");
     }
@@ -340,16 +359,47 @@ export function MoreExports() {
   const timeline = async (kind: "otio" | "xml") => {
     setBusy(kind);
     setMade("");
+    setError("");
+    setProgress(0);
     try {
-      const res = await fetch(`/api/projects/${projectId}/timeline-file`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cut: getState().cutId, format, kind }) });
-      setMade(((await res.json()) as { path?: string }).path ?? "");
+      const url = `/api/projects/${projectId}/timeline-file`;
+      const body = { cut: getState().cutId, version: getState().version, format, kind, bake };
+      if (bake) return setMade(await runJob(url, body, setProgress) ?? "");
+      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const out = await res.json() as { path?: string; error?: string };
+      if (!res.ok || !out.path) throw new Error(out.error ?? "Couldn’t export the timeline.");
+      setMade(out.path);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn’t export the timeline.");
     } finally {
       setBusy("");
     }
   };
   return (
     <div className="card more-exports">
-      <h3>Still frame and timeline files</h3>
+      <h3>Still frame and timeline files · {selected.label}</h3>
+      <p>
+        Picture clips <strong>{coverage(picture)}</strong>
+        {overlay.total > 0 && <> · Overlays <strong>{coverage(overlay)}</strong></>}
+      </p>
+      {issues.length > 0 && (
+        <p className="warn small">
+          {picture.total > 0 && !picture.xml && "No picture clips will transfer. "}
+          {issues.join(" · ")}.
+        </p>
+      )}
+      {inserts > 0 && (
+        <label className="check">
+          <input type="checkbox" checked={includeDesign} disabled={!!busy} onChange={(e) => { setIncludeDesign(e.target.checked); setMade(""); setError(""); }} />
+          Render designed shots as separate ProRes 4444 clips
+        </label>
+      )}
+      {bake && <p className="small">Saves the timeline and up to {inserts} silent {inserts === 1 ? "clip" : "clips"} with transparency together in a new folder. Allow extra time and disk space.</p>}
+      <p className="dim small">
+        Both timelines link to original media and omit {omissions.join(", ")} and mix settings on linked footage.
+        {remaining + missing > 0 && " OTIO labels gaps for shots without files. XML skips those shots."}
+        {(remaining > 0 || titles > 0) && " Render a movie above to preserve the full design."}
+      </p>
       <div className="row">
         <button disabled={!saved || !!busy} onClick={() => void still()} title="Full size, from the original footage: a thumbnail or a poster">
           {busy === "still" ? "Making it…" : `Still of ${formatTime(getState().playhead)}`}
@@ -361,7 +411,13 @@ export function MoreExports() {
           Timeline for Premiere (.xml)
         </button>
       </div>
-      <p className="dim small">Timeline files reference the original clips. Designed shots, titles and captions appear as labeled gaps.</p>
+      {bake && (busy === "otio" || busy === "xml") && (
+        <div className="progress" role="status">
+          <div style={{ width: `${Math.round(progress * 100)}%` }} />
+          <span>Rendering clips · {Math.round(progress * 100)}%</span>
+        </div>
+      )}
+      {error && <div className="warn" role="alert">{error}</div>}
       {made && (
         <div className="row">
           <span className="mono small dim">{made}</span>

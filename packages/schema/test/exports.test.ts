@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exportLanes, Project, resolveTimeline, SCHEMA_VERSION, STAGE_IDS, toOtio, toXmeml, type ProjectInput } from "../src/index.ts";
+import { exportLanes, Project, resolveTimeline, SCHEMA_VERSION, STAGE_IDS, timelineInserts, timelinePreflight, toOtio, toXmeml, type ProjectInput } from "../src/index.ts";
 
 const make = (over: Partial<ProjectInput> = {}): Project =>
   Project.parse({
@@ -35,6 +35,93 @@ const files = (p: Project) => (id: string) => {
 };
 
 describe("the cut as a timeline for another editor", () => {
+  it("plans only visible insert frames in the selected format and clips overlaps for OTIO", () => {
+    const p = make({
+      formats: [...make().formats, { id: "port", label: "9:16", width: 1080, height: 1920, fps: 30 }],
+      tracks: [...make().tracks, { id: "hidden", kind: "overlay", label: "Hidden", hidden: true }],
+      shots: [
+        make().shots[0]!,
+        { id: "covered", track: "pic", start: { kind: "shot", shot: "s1" }, duration: 1, content: { kind: "text", text: "A" }, fidelity: "final" },
+        { id: "partial", track: "pic", start: { kind: "shot", shot: "s1", offset: 1 }, duration: 4, content: { kind: "coded", component: "test" }, fidelity: "final" },
+        { id: "hidden", track: "hidden", duration: 1, content: { kind: "text", text: "B" }, fidelity: "final" },
+        { id: "other", track: "pic", duration: 1, content: { kind: "text", text: "C" }, fidelity: "final", only: ["port"] },
+        make().shots[3]!,
+      ],
+      end: { kind: "shot", shot: "s1", edge: "end", offset: 1 },
+    });
+    const tl = resolveTimeline(p, "land");
+    expect(timelineInserts(p, tl, "xml")).toEqual([{ id: "covered", start: 0, end: 1 }, { id: "partial", start: 1, end: 3 }]);
+    expect(timelineInserts(p, tl, "otio")).toEqual([{ id: "partial", start: 2, end: 3 }]);
+    const inserts = new Map([
+      ["partial", { path: "insert.mov", start: 2, end: 3 }],
+      ["s1", { path: "wrong.mov", start: 0, end: 2 }],
+    ]);
+    const lanes = exportLanes(p, tl, files(p), () => undefined, inserts);
+    expect(lanes[0]!.items[0]!.file!.path).toMatch(/a\.mp4$/);
+    expect(lanes[0]!.items[2]).toMatchObject({ file: { path: "insert.mov" }, from: 0, start: 2, end: 3 });
+    expect(lanes.find((l) => l.name === "Clip sound")?.items).toHaveLength(1);
+  });
+
+  it("distinguishes designed shots, text tracks and missing media for the selected format", () => {
+    const p = make({
+      formats: [...make().formats, { id: "port", label: "9:16", width: 1080, height: 1920, fps: 30 }],
+      tracks: [...make().tracks, { id: "fx", kind: "overlay", label: "Effects" }],
+      shots: [
+        ...make().shots,
+        { id: "g", track: "pic", duration: 2, content: { kind: "generated", prompt: "", take: "a" }, fidelity: "rough" },
+        { id: "idea", track: "pic", duration: 1, content: { kind: "placeholder", description: "" }, fidelity: "idea", only: ["port"] },
+        { id: "pending", track: "fx", duration: 1, content: { kind: "generated", prompt: "" }, fidelity: "board", only: ["port"] },
+        { id: "missing", track: "fx", duration: 1, content: { kind: "clip", asset: "unknown" }, fidelity: "rough", only: ["port"] },
+        { id: "title", track: "fx", duration: 1, content: { kind: "text", text: "End" }, fidelity: "final" },
+      ],
+      captions: {},
+      sfx: [{ id: "pop", at: { kind: "shot", shot: "g" }, sound: "pop", only: ["port"] }],
+    });
+    expect(timelinePreflight(p, resolveTimeline(p, "land"))).toEqual({
+      picture: { total: 4, otio: 3, xml: 3 }, overlay: { total: 1, otio: 0, xml: 0 },
+      render: 2, missing: 0, invalid: 0, titles: 1, captions: true, sfx: 0,
+    });
+    expect(timelinePreflight(p, resolveTimeline(p, "port"))).toEqual({
+      picture: { total: 5, otio: 3, xml: 3 }, overlay: { total: 3, otio: 0, xml: 0 },
+      render: 2, missing: 3, invalid: 0, titles: 1, captions: true, sfx: 1,
+    });
+  });
+
+  it("warns when all picture shots need rendering, even with a file-backed overlay", () => {
+    const p = make({
+      tracks: [...make().tracks, { id: "fx", kind: "overlay", label: "Effects" }],
+      shots: [
+        { id: "scene", track: "pic", duration: 3, content: { kind: "coded", component: "kit:Title" }, fidelity: "final" },
+        { id: "logo", track: "fx", duration: 3, content: { kind: "clip", asset: "a" }, fidelity: "final" },
+      ],
+    });
+    expect(timelinePreflight(p, resolveTimeline(p))).toMatchObject({
+      picture: { total: 1, otio: 0, xml: 0 }, overlay: { total: 1, otio: 1, xml: 1 },
+      render: 1, missing: 0, invalid: 0,
+    });
+    expect(timelinePreflight(p, resolveTimeline(p), true)).toMatchObject({
+      picture: { total: 1, otio: 1, xml: 1 }, overlay: { total: 1, otio: 1, xml: 1 },
+      render: 0, missing: 0, invalid: 0,
+    });
+  });
+
+  it("matches the two writers when clips overlap and timing fails", () => {
+    const p = make({
+      shots: [
+        { id: "first", track: "pic", duration: 4, content: { kind: "clip", asset: "a" }, fidelity: "rough" },
+        { id: "covered", track: "pic", start: { kind: "shot", shot: "first" }, duration: 2, content: { kind: "clip", asset: "a" }, fidelity: "rough" },
+        { id: "bad", track: "pic", start: { kind: "shot", shot: "unknown" }, duration: 1, content: { kind: "clip", asset: "a" }, fidelity: "rough" },
+      ],
+    });
+    const tl = resolveTimeline(p);
+    const { picture, invalid } = timelinePreflight(p, tl);
+    expect(picture).toEqual({ total: 3, otio: 1, xml: 2 });
+    expect(invalid).toBe(1);
+    const lanes = exportLanes(p, tl, files(p), () => undefined).filter((lane) => lane.kind === "video");
+    expect(toOtio(p.title, lanes, tl.duration, 30).match(/"Clip\.2"/g)).toHaveLength(picture.otio);
+    expect(toXmeml(p.title, lanes, tl.duration, p.formats[0]!).match(/<clipitem /g)).toHaveLength(picture.xml);
+  });
+
   it("lays footage out as clips of their files, anything else as named gaps, then the sound", () => {
     const p = make();
     const lanes = exportLanes(p, resolveTimeline(p), files(p), () => undefined);

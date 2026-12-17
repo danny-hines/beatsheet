@@ -1922,9 +1922,15 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
     return json(res, 202, job);
   }
   if (section === "projects" && id && action === "timeline-file" && req.method === "POST") {
-    const body = JSON.parse((await readBody(req)) || "{}") as { cut?: string; format?: string; kind?: "otio" | "xml" };
+    const body = JSON.parse((await readBody(req)) || "{}") as { cut?: string; format?: string; kind?: "otio" | "xml"; bake?: boolean; version?: string };
     const { timelineFile } = await import("./render.ts");
-    return json(res, 200, { path: await timelineFile(id, { cut: body.cut, format: body.format, kind: body.kind === "xml" ? "xml" : "otio" }) });
+    const opts = { cut: body.cut, format: body.format, kind: body.kind === "xml" ? "xml" as const : "otio" as const };
+    if (body.version !== undefined && readRaw(id).version !== body.version) return json(res, 409, { error: "The cut has changed. Reopen export to review the latest version." });
+    if (body.bake === true) {
+      const job = startJob("render", id, (j) => timelineFile(id, { ...opts, bake: true, onProgress: (p) => (j.progress = p) }), { format: body.format });
+      return json(res, 202, job);
+    }
+    return json(res, 200, { path: await timelineFile(id, opts) });
   }
   if (section === "projects" && id && action === "reviews") {
     res.setHeader("cache-control", "no-store");

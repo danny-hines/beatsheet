@@ -1,9 +1,9 @@
 import type { AgentView } from "@beatsheet/engine";
 import { useEffect, useRef, useState } from "react";
 import { actions, useProject, useStore, useTimeline, type ProjectSummary } from "../store";
-import { openBrandEditor } from "../brands";
 import { CutMenu } from "./Cuts";
 import { BriefDialog, ExportDialog, ShortcutsButton } from "./Dialogs";
+import { openBrandEditor } from "../brands";
 import { navigateTabs } from "./ui";
 import { TurnLine } from "./Turn";
 import { AGENT_NAMES, keys, sessionActivity, timeAgo } from "../lib";
@@ -95,7 +95,7 @@ export function TopBar() {
         <Icon name="export" size={14} /> Export
       </button>
       {dialog === "brief" && <BriefDialog onClose={() => setDialog(null)} />}
-      {dialog === "export" && <ExportDialog onClose={() => setDialog(null)} />}
+      {dialog === "export" && <ExportDialog key={`${p.id}/${p.cut.id}`} onClose={() => setDialog(null)} />}
     </header>
   );
 }

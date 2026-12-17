@@ -11,6 +11,9 @@ import * as Remotion from "remotion";
 import { AbsoluteFill, continueRender, delayRender, getRemotionEnvironment, useVideoConfig } from "remotion";
 import * as Kit from "./kit/index.tsx";
 
+/** An insert for another editor must fail cleanly instead of embedding an error card in the movie. */
+export const RenderingInsert = React.createContext(false);
+
 const STATIC: Record<string, unknown> = { react: React, "react/jsx-runtime": JSX, remotion: Remotion, "@beatsheet/motion": Kit };
 /** Big modules only fetched when a scene uses them. */
 const LAZY: Record<string, () => Promise<unknown>> = { three: () => import("three"), "react-dom": () => import("react-dom") };
@@ -49,6 +52,7 @@ export function loadScene(url: string): Promise<Record<string, unknown>> {
  */
 export function SceneProblem({ title, message, fallback }: { title: string; message: string; fallback?: ReactNode }) {
   const { width, height } = useVideoConfig();
+  if (React.useContext(RenderingInsert)) throw new Error(`${title}. ${message}`);
   const u = Math.min(width, height) / 1080;
   return (
     <AbsoluteFill>

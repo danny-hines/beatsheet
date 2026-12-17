@@ -43,7 +43,7 @@ import { useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode
 import { AbsoluteFill, Audio, continueRender, delayRender, Freeze, getRemotionEnvironment, Img, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
 import { Grain, SceneContext, type SceneInfo } from "./kit/index.tsx";
 import { GradeDefs, gradeFilter, Vignette } from "./grade.tsx";
-import { SceneComponent } from "./runtime.tsx";
+import { RenderingInsert, SceneComponent } from "./runtime.tsx";
 
 export type MediaQuality = "proxy" | "original";
 export type VideoProps = {
@@ -60,6 +60,8 @@ export type VideoProps = {
   words?: Record<string, SaidWord[]>;
   /** Nothing behind the picture where nothing's drawn (an export that keeps transparency), rather than black. */
   transparent?: boolean;
+  /** One designed layer for an editable timeline export, isolated on transparency. */
+  insertShot?: string;
   /** When set during review_cut still renders, measures rendered text/media/error boxes and logs BS_LAYOUT JSON. */
   auditLayout?: boolean;
   /** Emitted timestamps from coded scenes' `events(props, duration, ctx)` exports, keyed by shot id. */
@@ -123,7 +125,7 @@ function sfxGainAt(x: ResolvedSfx, fr: number, durFrames: number, fps: number, b
   return Math.max(0, baseGain * fadeIn * fadeOut * envGain);
 }
 
-export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBase, quality, codeVersion, solo, words, transparent, auditLayout, sceneEvents }) => {
+export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBase, quality, codeVersion, solo, words, transparent, insertShot, auditLayout, sceneEvents }) => {
   const { fps } = useVideoConfig();
   const tl = useMemo(() => resolveTimeline(project, format, { sceneEvents }), [project, format, sceneEvents]);
   const assets = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project]);
@@ -135,6 +137,27 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
   const duck = useMemo(() => ducker(tl, project.music?.duck), [tl, project.music?.duck]);
   const scene = { project, look, tl, assets, base: mediaBase, quality, format, codeVersion };
   const music = loudnessOf(project, "music", solo), voice = loudnessOf(project, "voice", solo), sfx = loudnessOf(project, "sfx", solo);
+
+  // Resolve the full cut so the scene still sees its own local clock, words and beats. Only draw
+  // the requested layer. The receiving editor owns transitions, the audio mix and adjacent layers.
+  if (insertShot !== undefined) {
+    const r = tl.shots.find((s) => s.id === insertShot);
+    const shot = shots.get(insertShot);
+    const track = project.tracks.find((t) => t.id === r?.track);
+    if (!r || !shot || !track || track.hidden || !(r.end > r.start) || (shot.content.kind !== "coded" && shot.content.kind !== "text")) {
+      throw new Error(`Cannot render shot “${insertShot}” as a timeline clip.`);
+    }
+    return (
+      <RenderingInsert.Provider value={true}>
+        <LookFonts look={look} base={mediaBase} />
+        <Sequence from={f(r.start)} durationInFrames={Math.max(1, f(r.end) - f(r.start))}>
+          <Placed shot={shot}>
+            <ShotView shot={shot} r={r} track={track} assets={assets} base={mediaBase} quality={quality} muteClips format={format} underlay={underlay} scene={scene} loud={{ muted: true, gain: 0 }} />
+          </Placed>
+        </Sequence>
+      </RenderingInsert.Provider>
+    );
+  }
 
   return (
     <AbsoluteFill data-beatsheet-root="true" style={{ backgroundColor: transparent ? undefined : "#000" }}>

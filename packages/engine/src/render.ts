@@ -3,12 +3,12 @@
  * WebGL (three.js), so Chrome renders with a GPU-backed context; finished exports are mastered for social loudness.
  */
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderMedia, renderStill, selectComposition } from "@remotion/renderer";
-import { EXPORT_KINDS, type ExportKind, type LayoutBox, type Project } from "@beatsheet/schema";
+import { EXPORT_KINDS, type ExportKind, type LayoutBox, type Project, type TimelineInsert } from "@beatsheet/schema";
 import type { MediaQuality, VideoProps } from "@beatsheet/video";
 import { renderBrowser } from "./chrome.ts";
 import { startServer } from "./http.ts";
@@ -30,12 +30,15 @@ const getBundle = () =>
   (serveUrl ??= BUILT.video ? Promise.resolve(BUILT.video) : import("@remotion/bundler").then(({ bundle }) => bundle({ entryPoint: join(RESOURCES, "packages", "video", "src", "root.tsx") })));
 
 /** The composition for a cut, or for `override`: a stand-in cut made from the project's material (a look's preview, say). */
-async function prepare(id: string, cut: string | undefined, format: string | undefined, quality: MediaQuality, override?: Project, transparent?: boolean, auditLayout?: boolean) {
+async function prepare(
+  id: string, cut: string | undefined, format: string | undefined, quality: MediaQuality,
+  override?: Project, transparent?: boolean, auditLayout?: boolean, insert?: Pick<VideoProps, "insertShot" | "sceneEvents">,
+) {
   const loaded = loadProject(id, cut);
   const project = override ?? loaded.project;
   const dir = loaded.dir;
   const fmt = project.formats.find((f) => f.id === format) ?? project.formats[0]!;
-  const [url, origin, browserExecutable, sceneEvents] = await Promise.all([getBundle(), startServer(), renderBrowser(), sceneEventsForProject(id, project, fmt.id)]);
+  const [url, origin, browserExecutable, sceneEvents] = await Promise.all([getBundle(), startServer(), renderBrowser(), insert?.sceneEvents ?? sceneEventsForProject(id, project, fmt.id)]);
   // How every Remotion call here opens Chrome: with WebGL, and in an installed app the one copy beatsheet keeps.
   const chrome = { chromiumOptions, browserExecutable };
   const inputProps: VideoProps = {
@@ -45,6 +48,7 @@ async function prepare(id: string, cut: string | undefined, format: string | und
     quality,
     words: wordsInCut(id, project),
     ...(Object.keys(sceneEvents).length ? { sceneEvents } : {}),
+    ...(insert?.insertShot !== undefined ? { insertShot: insert.insertShot } : {}),
     ...(transparent ? { transparent } : {}),
     ...(auditLayout ? { auditLayout } : {}),
   };
@@ -71,11 +75,15 @@ export async function renderProject(
     onMovie?: (movie: { cut: string; format: string; title: string; offset: number; duration: number }) => void;
     /** Optional stand-in project override (e.g. a synthetic 1-shot kit:ClayHead mask render). */
     project?: Project;
+    /** Draw only this shot, silently, using the same resolved scene events for the entire timeline export. */
+    insertShot?: string;
+    sceneEvents?: VideoProps["sceneEvents"];
   } = {},
 ): Promise<string> {
   const quality = opts.quality ?? "original";
   const kind = opts.kind ?? "mp4";
-  const { project, dir, fmt, url, inputProps, composition, chrome } = await prepare(id, opts.cut, opts.format, quality, opts.project, kind === "alpha");
+  const { project, dir, fmt, url, inputProps, composition, chrome } = await prepare(id, opts.cut, opts.format, quality, opts.project, kind === "alpha", false, opts);
+  const mastering = opts.master !== false && opts.insertShot === undefined;
   mkdirSync(join(dir, "out"), { recursive: true });
   // Each cut renders to its own file; the first cut keeps the plain name.
   const cutPart = project.cut.id === "main" ? "" : `-${project.cut.id}`;
@@ -95,10 +103,11 @@ export async function renderProject(
     frameRange,
     outputLocation: out,
     inputProps,
+    ...(opts.insertShot !== undefined ? { muted: true } : {}),
     ...chrome,
-    onProgress: ({ progress }) => opts.onProgress?.(progress * (opts.master === false ? 1 : 0.95)),
+    onProgress: ({ progress }) => opts.onProgress?.(progress * (mastering ? 0.95 : 1)),
   });
-  if (opts.master !== false && EXPORT_KINDS[kind].audio) await master(out, kind);
+  if (mastering && EXPORT_KINDS[kind].audio) await master(out, kind);
   // Rendered and mastered in the project first, so the place the person chose only ever gets the finished file.
   if (opts.saveAs) {
     try {
@@ -212,12 +221,16 @@ export async function renderPoster(id: string, opts: { cut?: string; format?: st
  * The cut as a timeline file another editor opens, pointing at the original footage: OpenTimelineIO (.otio, for
  * DaVinci Resolve) or Final Cut Pro 7 XML (.xml, for Premiere Pro). Written to out/; returns its path.
  */
-export async function timelineFile(id: string, opts: { cut?: string; format?: string; kind: "otio" | "xml" }): Promise<string> {
+export async function timelineFile(
+  id: string,
+  opts: { cut?: string; format?: string; kind: "otio" | "xml"; bake?: boolean; onProgress?: (fraction: number) => void },
+): Promise<string> {
   const { project, dir } = loadProject(id, opts.cut);
-  const { exportLanes, resolveTimeline, toOtio, toXmeml } = await import("@beatsheet/schema");
+  const { exportLanes, resolveTimeline, timelineInserts, timelinePreflight, toOtio, toXmeml } = await import("@beatsheet/schema");
   const { originalPath, mediaPath } = await import("./paths.ts");
   const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
-  const tl = resolveTimeline(project, fmt.id);
+  const sceneEvents = opts.bake ? await sceneEventsForProject(id, project, fmt.id) : undefined;
+  const tl = resolveTimeline(project, fmt.id, { sceneEvents });
   const assets = new Map(project.assets.map((a) => [a.id, a]));
   const fileOf = (assetId: string) => {
     const a = assets.get(assetId);
@@ -225,12 +238,49 @@ export async function timelineFile(id: string, opts: { cut?: string; format?: st
     return { path: originalPath(project, dir, a), duration: a.duration, fps: a.fps, width: a.width, height: a.height, audio: a.kind !== "image" };
   };
   const lineFile = (path: string) => ({ path: mediaPath(project, dir, path), audio: true });
-  const lanes = exportLanes(project, tl, fileOf, lineFile);
   const name = project.cut.id === "main" ? project.title : `${project.title} - ${project.cut.name}`;
-  const text = opts.kind === "otio" ? toOtio(name, lanes, tl.duration, fmt.fps) : toXmeml(name, lanes, tl.duration, fmt);
-  mkdirSync(join(dir, "out"), { recursive: true });
-  const cutPart = project.cut.id === "main" ? "" : `-${project.cut.id}`;
-  const out = join(dir, "out", `${project.id}${cutPart}-${fmt.id}.${opts.kind}`);
-  writeFileSync(out, text);
-  return out;
+  const write = (out: string, inserts?: ReadonlyMap<string, TimelineInsert>) => {
+    const lanes = exportLanes(project, tl, fileOf, lineFile, inserts);
+    const duration = inserts?.size ? Math.ceil(tl.duration * fmt.fps) / fmt.fps : tl.duration;
+    const text = opts.kind === "otio" ? toOtio(name, lanes, duration, fmt.fps) : toXmeml(name, lanes, duration, fmt);
+    writeFileSync(out, text);
+    opts.onProgress?.(1);
+    return out;
+  };
+  const root = join(dir, "out");
+  if (!opts.bake) {
+    mkdirSync(root, { recursive: true });
+    const cutPart = project.cut.id === "main" ? "" : `-${project.cut.id}`;
+    return write(join(root, `${project.id}${cutPart}-${fmt.id}.${opts.kind}`));
+  }
+  const problem = tl.diagnostics[0];
+  if (problem) throw new Error(`Fix timing in ${fmt.label} before rendering inserts. ${problem.where} — ${problem.message}`);
+  if (!Number.isFinite(tl.duration) || tl.duration <= 0 || timelinePreflight(project, tl).invalid) {
+    throw new Error(`Check the cut length and shot durations in ${fmt.label} before rendering inserts.`);
+  }
+  const plan = timelineInserts(project, tl, opts.kind);
+  const total = plan.reduce((sum, s) => sum + (s.end - s.start), 0);
+  const inserts = new Map<string, TimelineInsert>();
+  // Never include a project, cut or shot id in a path we own and may have to clean up.
+  mkdirSync(root, { recursive: true });
+  const folder = mkdtempSync(join(root, "timeline-"));
+  try {
+    let done = 0;
+    opts.onProgress?.(0);
+    for (const [i, { id: insertShot, start, end }] of plan.entries()) {
+      const duration = end - start;
+      const path = await renderProject(id, {
+        project, format: fmt.id, cut: project.cut.id, insertShot, sceneEvents,
+        kind: "alpha", master: false, out: join(folder, `${String(i + 1).padStart(4, "0")}.mov`),
+        range: { from: start, to: end },
+        onProgress: (p) => opts.onProgress?.(0.99 * (done + p * duration) / total),
+      });
+      inserts.set(insertShot, { path, start, end, duration, fps: fmt.fps, width: fmt.width, height: fmt.height, audio: false });
+      done += duration;
+    }
+    return write(join(folder, opts.kind === "xml" ? "timeline.xml" : "timeline.otio"), inserts);
+  } catch (err) {
+    rmSync(folder, { recursive: true, force: true });
+    throw err;
+  }
 }

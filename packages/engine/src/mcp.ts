@@ -1690,12 +1690,13 @@ server.registerTool(
       from: z.number().nonnegative().optional(),
       to: z.number().positive().optional(),
       timeline: z.enum(["otio", "xml"]).optional(),
+      bake: z.boolean().optional().describe("With timeline, render designed picture and overlay shots as separate silent ProRes 4444 clips alongside the timeline. Can take significant time and disk space."),
       still: z.number().nonnegative().optional(),
     },
   },
-  async ({ project: id, cut, format, draft, kind, from, to, timeline, still }) => {
+  async ({ project: id, cut, format, draft, kind, from, to, timeline, bake, still }) => {
     const { renderProject, renderPoster, timelineFile } = await import("./render.ts");
-    if (timeline) return text(`Wrote ${await timelineFile(id, { cut, format, kind: timeline })}`);
+    if (timeline) return text(`Wrote ${await timelineFile(id, { cut, format, kind: timeline, bake })}`);
     if (still !== undefined) return text(`Wrote ${await renderPoster(id, { cut, format, t: still })}`);
     const range = from !== undefined || to !== undefined ? { from: from ?? 0, to: to ?? resolveTimeline(loadProject(id, cut).project, format).duration } : undefined;
     const out = await renderProject(id, { cut, format, quality: draft ? "proxy" : "original", kind, range });
