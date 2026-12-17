@@ -124,8 +124,9 @@ export async function directImage(route: string, model: string, key: string, ask
   return { bytes, contentType: "image/jpeg", usd: costOf(route, body.usage) };
 }
 
-// Gemini 2.5 Flash Image, per million tokens: $0.30 in, $30 out (a picture is 1,290 tokens, so about 3.9¢).
-const GEMINI_RATES = { in: 0.3, out: 30 };
+// USD per million tokens. We request image-only output. Gemini reports thinking separately.
+const FLASH_IMAGE_RATES = { input: 0.3, image: 30, thinking: 0 };
+const NANO_BANANA_RATES = { input: 1.5, image: 30, thinking: 7.5 };
 
 /** Nano Banana on the Gemini API: the prompt and the pictures as parts of one message, the shape in imageConfig. */
 async function geminiImage(base: string, model: string, key: string, ask: DirectAsk): Promise<DirectOut> {
@@ -142,11 +143,11 @@ async function geminiImage(base: string, model: string, key: string, ask: Direct
   } catch (err) {
     throw new FalError(`Couldn't reach Gemini (${err instanceof Error ? err.message : String(err)})`, false);
   }
-  type Part = { text?: string; inlineData?: { mimeType?: string; data?: string } };
+  type Part = { thought?: boolean; text?: string; inlineData?: { mimeType?: string; data?: string } };
   const out = (await res.json().catch(() => ({}))) as {
     candidates?: { content?: { parts?: Part[] }; finishReason?: string }[];
     promptFeedback?: { blockReason?: string };
-    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
     error?: { message?: string; status?: string };
   };
   if (!res.ok) {
@@ -160,13 +161,18 @@ async function geminiImage(base: string, model: string, key: string, ask: Direct
   }
   if (out.promptFeedback?.blockReason) throw new FalError(`Gemini wouldn't make this (${out.promptFeedback.blockReason.toLowerCase().replace(/_/g, " ")})`, true);
   const c = out.candidates?.[0];
-  const pic = c?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
+  const pic = c?.content?.parts?.find((p) => !p.thought && p.inlineData?.data)?.inlineData;
   if (!pic?.data) {
-    const why = c?.content?.parts?.find((p) => p.text)?.text ?? c?.finishReason;
+    const why = c?.content?.parts?.find((p) => !p.thought && p.text)?.text ?? c?.finishReason;
     throw new FalError(`Gemini didn't make a picture${why ? `: ${why}` : ""}`, true);
   }
   const u = out.usageMetadata;
-  const usd = u?.candidatesTokenCount ? Math.round((((u.promptTokenCount ?? 0) * GEMINI_RATES.in + u.candidatesTokenCount * GEMINI_RATES.out) / 1e6) * 10000) / 10000 : undefined;
+  const rates = model === "gemini-2.5-flash-image" ? FLASH_IMAGE_RATES : NANO_BANANA_RATES;
+  let usd: number | undefined;
+  if (u?.candidatesTokenCount) {
+    const cost = ((u.promptTokenCount ?? 0) * rates.input + u.candidatesTokenCount * rates.image + (u.thoughtsTokenCount ?? 0) * rates.thinking) / 1e6;
+    usd = Math.round(cost * 10000) / 10000;
+  }
   return { bytes: Buffer.from(pic.data, "base64"), contentType: pic.mimeType ?? "image/png", usd };
 }
 

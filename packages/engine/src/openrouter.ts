@@ -119,7 +119,7 @@ export function openrouterImageInput(shape: string, model: string, ask: FalAsk):
       // Models without resolution or output_format knobs (Gemini 2.5 Flash Image).
       return base;
     case "openrouter-image-1k":
-      // 1K tier without output_format (Nano Banana 2.1).
+      // 1K tier without output_format (Nano Banana 2.1 and 3).
       return { ...base, resolution: "1K" };
     case "openrouter-image-jpeg":
       // Both Muse Image versions take aspect_ratio and output_format without a resolution tier.

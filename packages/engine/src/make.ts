@@ -2640,6 +2640,7 @@ async function step(projectId: string, job: MakeJob, key: string | undefined) {
   if (!job.charged) job = updateJob(projectId, job, { charged: true });
   const out = falOutput(await falResult(key, job.remote!));
   if (!out) throw new FalError("fal finished but didn't send a file", true);
+  if (job.shape === "nano-banana-3" && out.usd !== undefined && out.usd !== job.usd) job = updateJob(projectId, job, { usd: out.usd });
   await finish(projectId, job, out);
 }
 

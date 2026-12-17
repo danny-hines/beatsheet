@@ -145,7 +145,8 @@ describe("model direction", () => {
 
   it("applies the selected still route’s reference cap and the model’s editing style", () => {
     const image = (id: string, via: string) => modelDirection(model(id), undefined, { op: "image", prompt: "", via, refs: ["base"] }).join("\n");
-    expect(image("nano-banana-2.1", "antigravity")).toContain("1/3 picture references");
+    expect(image("nano-banana-3", "antigravity")).toContain("1/3 picture references");
+    expect(image("nano-banana-3", "fal")).toMatch(/composition.*1\/14 picture references/s);
     expect(image("nano-banana-2.1", "fal")).toContain("1/14 picture references");
     expect(image("flux3-klein", "comfy")).toMatch(/complete caption.*single portrait/s);
     expect(image("seedream-5-5", "openrouter")).toContain("HEX colors");

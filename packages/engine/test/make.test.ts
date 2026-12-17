@@ -135,6 +135,13 @@ beforeAll(async () => {
         if (req.headers["x-goog-api-key"] !== "test-key") return send(400, { error: { message: "API key not valid", status: "INVALID_ARGUMENT" } });
         seen.direct.push({ url, type: String(req.headers["content-type"]), body });
         if (body.includes("free tier")) return send(429, { error: { message: "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0", status: "RESOURCE_EXHAUSTED" } });
+        if (url.includes("gemini-nano-banana-")) {
+          const image = (text: string) => ({ mimeType: "image/png", data: Buffer.from(text).toString("base64") });
+          return send(200, {
+            candidates: [{ content: { parts: [{ thought: true, inlineData: image("draft") }, { inlineData: image("final") }] } }],
+            usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 1120, thoughtsTokenCount: 200 },
+          });
+        }
         return send(200, { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: Buffer.from("a made picture").toString("base64") } }] } }], usageMetadata: { promptTokenCount: 300, candidatesTokenCount: 1290 } });
       }
       if (url.startsWith("/direct/")) {
@@ -363,6 +370,9 @@ beforeAll(async () => {
       if (result) {
         const video = !/banana|image/.test(result[1]!);
         const submit = seen.submits[Number(result[2]!.slice(1)) - 1];
+        if (submit?.endpoint === "google/nano-banana-3/edit") {
+          return send(200, { images: [{ url: `${base}/out/${result[2]}.png`, content_type: "image/png" }], usage: { cost: 0.0413468 } });
+        }
         const draftId = submit?.input.draft === true ? `fal_draft_${result[2]}` : undefined;
         return send(
           200,
@@ -734,19 +744,19 @@ describe("Muse through the Meta key", () => {
 describe("making takes for a shot", () => {
   it("makes two boards for a placeholder, which becomes a generated shot showing the first", async () => {
     const { fit, jobs } = make.startMake(PROJECT, { op: "image", shot: "s2", count: 2 });
-    expect(fit).toMatchObject({ model: "nano-banana-2.1", route: "fal", aspect: "9:16", usd: 0.08 });
+    expect(fit).toMatchObject({ model: "nano-banana-3", route: "fal", aspect: "9:16", usd: 0.08 });
     expect(jobs).toHaveLength(2);
     await make.driveJobs(PROJECT);
 
-    expect(seen.submits.map((s) => s.endpoint)).toEqual(["google/nano-banana-2.1", "google/nano-banana-2.1"]);
-    expect(seen.submits[0]!.input).toMatchObject({ prompt: "The cat strolls down the alley like it owns it", aspect_ratio: "9:16", num_images: 1 });
+    expect(seen.submits.map((s) => s.endpoint)).toEqual(["google/nano-banana-3", "google/nano-banana-3"]);
+    expect(seen.submits[0]!.input).toMatchObject({ prompt: "The cat strolls down the alley like it owns it", aspect_ratio: "9:16", num_images: 1, resolution: "1K", output_format: "png", seed: expect.any(Number) });
     expect(make.listJobs(PROJECT).map((j) => j.status)).toEqual(["done", "done"]);
     const s = shot("s2");
     expect(s.fidelity).toBe("board");
-    expect(s.content).toMatchObject({ kind: "generated", take: "s2-take", takes: ["s2-take", "s2-take-2"], model: "nano-banana-2.1", provider: "fal" });
+    expect(s.content).toMatchObject({ kind: "generated", take: "s2-take", takes: ["s2-take", "s2-take-2"], model: "nano-banana-3", provider: "fal" });
     const assets = store.loadProject(PROJECT).project.assets;
     const take = assets.find((a) => a.id === "s2-take")!;
-    expect(take.provenance).toMatchObject({ source: "generated", provider: "fal", model: "google/nano-banana-2.1", seed: 7, op: "image", costUsd: 0.04 });
+    expect(take.provenance).toMatchObject({ source: "generated", provider: "fal", model: "google/nano-banana-3", seed: 7, op: "image", costUsd: 0.04 });
     expect(readFileSync(take.path, "utf8")).toBe("a picture");
     // The two are made side by side, so either can come back first and be the one shown; each is its own job's.
     expect(["s2-take", "s2-take-2"].map((id) => assets.find((a) => a.id === id)!.provenance!.job).sort()).toEqual(jobs.map((j) => j.id).sort());
@@ -964,15 +974,15 @@ describe("Runway as the provider", () => {
     expect(make.makeChoices(PROJECT, { op: "image", shot: "s2" }).choices.auto).toMatchObject({ route: "fal" });
     provider({ image: "runway" });
     const { fit, jobs } = make.startMake(PROJECT, { op: "image", sheet: "cat", count: 1 });
-    expect(fit).toMatchObject({ model: "nano-banana-2.1", route: "runway", endpoint: "nano_banana_2.1", aspect: "16:9", usd: 0.04, also: [{ route: "fal" }] });
+    expect(fit).toMatchObject({ model: "nano-banana-3", route: "runway", endpoint: "nano_banana_3", aspect: "16:9", usd: 0.04, also: [{ route: "fal" }] });
     await make.driveJobs(PROJECT);
 
     expect(runway.uploads).toEqual(["cat.jpg"]);
-    expect(runway.submits).toEqual([{ path: "text_to_image", body: { model: "nano_banana_2.1", promptText: expect.stringMatching(/^A photographic reference sheet of the cat/), ratio: "1376:768", referenceImages: [{ uri: "runway://upload-1" }] } }]);
+    expect(runway.submits).toEqual([{ path: "text_to_image", body: { model: "nano_banana_3", promptText: expect.stringMatching(/^A photographic reference sheet of the cat/), ratio: "1344:756", referenceImages: [{ uri: "runway://upload-1" }] } }]);
     expect(seen.submits).toHaveLength(0);
     expect(make.listJobs(PROJECT).find((j) => j.id === jobs[0]!.id)).toMatchObject({ status: "done", route: "runway", charged: true, usd: 0.04 });
     const sheet = store.loadProject(PROJECT).project.assets.find((a) => a.id === "cat-sheet")!;
-    expect(sheet.provenance).toMatchObject({ provider: "runway", model: "nano_banana_2.1", costUsd: 0.04, refs: ["cat-photo"] });
+    expect(sheet.provenance).toMatchObject({ provider: "runway", model: "nano_banana_3", costUsd: 0.04, refs: ["cat-photo"] });
     expect(readFileSync(sheet.path, "utf8")).toBe("a picture");
     // Video is still Auto's pick on fal.
     expect(make.makeChoices(PROJECT, { op: "video", shot: "s1" }).choices.auto).toMatchObject({ route: "fal" });
@@ -1057,6 +1067,8 @@ describe("Runway as the provider", () => {
     expect(runwayInput("gemini_omni_flash_1.1", "gemini_omni_flash_1.1", { prompt: "x", seconds: 3, aspect: "16:9" })).toEqual({ path: "text_to_video", body: { model: "gemini_omni_flash_1.1", promptText: "x", ratio: "640:360", duration: 3 } });
     // Stills at each model's own 1K sizes; GPT Image at medium quality, as on its other routes.
     expect(runwayInput("gemini_2.5_flash", "gemini_2.5_flash", { prompt: "x", aspect: "9:16" })).toEqual({ path: "text_to_image", body: { model: "gemini_2.5_flash", promptText: "x", ratio: "768:1344" } });
+    expect(runwayInput("nano_banana_3", "nano_banana_3", { prompt: "x", aspect: "9:16" }).body.ratio).toBe("756:1344");
+    expect(runwayInput("nano_banana_2.1", "nano_banana_2.1", { prompt: "x", aspect: "16:9" }).body.ratio).toBe("1376:768");
     expect(runwayInput("muse_image", "muse_image", { prompt: "x", aspect: "4:5", refs: ["a"] }).body).toEqual({ model: "muse_image", promptText: "x", ratio: "1344:1792", referenceImages: [{ uri: "a" }], outputFormat: "jpeg" });
     expect(runwayInput("gpt_image_2_6", "gpt_image_2_6_sunburst", { prompt: "x", aspect: "9:16" }).body).toEqual({ model: "gpt_image_2_6_sunburst", promptText: "x", ratio: "1088:1920", quality: "medium", outputFormat: "jpeg" });
     expect(() => runwayInput("gen4.5", "gen4.5", { prompt: "x" })).toThrow('no way to ask Runway for "gen4.5" models yet');
@@ -1666,7 +1678,7 @@ describe("fal's inputs for each kind of model", () => {
 describe("cast and sets", () => {
   it("makes a sheet for the cat from its photo, and the sheet becomes the cat's picture", async () => {
     const { fit } = make.startMake(PROJECT, { op: "image", sheet: "cat", count: 1 });
-    expect(fit).toMatchObject({ model: "nano-banana-2.1", endpoint: "google/nano-banana-2.1/edit", aspect: "16:9" });
+    expect(fit).toMatchObject({ model: "nano-banana-3", endpoint: "google/nano-banana-3/edit", aspect: "16:9" });
     await make.driveJobs(PROJECT);
 
     const sent = seen.submits[0]!.input;
@@ -1678,7 +1690,9 @@ describe("cast and sets", () => {
     expect(String(sent.prompt)).toMatch(/Relit completely from scratch.*photographed rather than drawn, nothing else in the picture and no text or labels\. The reference photos show the cat: keep the cat's features, markings, colors and shape exactly\.$/);
     const cat = store.loadProject(PROJECT).project.cast!.find((m) => m.id === "cat")!;
     expect(cat.sheet).toBe("cat-sheet");
-    expect(store.loadProject(PROJECT).project.assets.find((a) => a.id === "cat-sheet")).toMatchObject({ tags: ["sheet"], provenance: { cast: ["cat"] } });
+    expect(store.loadProject(PROJECT).project.assets.find((a) => a.id === "cat-sheet")).toMatchObject({
+      path: expect.stringMatching(/\.png$/), tags: ["sheet"], provenance: { cast: ["cat"], model: "google/nano-banana-3/edit", costUsd: 0.0413 },
+    });
   });
 
   it("gives a board the pictures of the cast its prompt names, describes them, and keeps the prompt as written on the shot", async () => {
@@ -1689,7 +1703,7 @@ describe("cast and sets", () => {
     await make.driveJobs(PROJECT);
 
     const sent = seen.submits[0]!;
-    expect(sent.endpoint).toBe("google/nano-banana-2.1/edit");
+    expect(sent.endpoint).toBe("google/nano-banana-3/edit");
     expect(sent.input.prompt).toBe(
       "the cat (orange tabby, white chest; a tiny black eye mask) strolls down the alley (narrow, wet brick) like it owns it. Reference pictures, in order: the cat. Keep each one's features, markings and colors as they are there; draw them in the style asked for. The picture is one single frame of the scene, not a sheet, a grid or panels.",
     );
@@ -1909,8 +1923,8 @@ describe("roughs, finals and whole passes", () => {
 
   it("checks a whole pass against what may be spent before starting any of it", () => {
     const asks = ["s1", "s2"].map((shot) => ({ op: "image" as const, shot, count: 2 }));
-    expect(make.estimate(PROJECT, asks).rows.find((r) => r.model === "nano-banana-2.1")).toMatchObject({ usd: 0.16, made: 2, unfit: [] });
-    // With each shot's Auto pick (Nano Banana 2.1 here, the first ready one).
+    expect(make.estimate(PROJECT, asks).rows.find((r) => r.model === "nano-banana-3")).toMatchObject({ usd: 0.16, made: 2, unfit: [] });
+    // With each shot's Auto pick (Nano Banana 3.0 here, the first ready one).
     expect(make.estimate(PROJECT, asks).auto).toEqual({ usd: 0.16, made: 2 });
     // A shot that has no board to start from is set aside, and the rest is still estimated.
     expect(make.estimate(PROJECT, ["s1", "s2"].map((shot) => ({ op: "video" as const, shot, start: "board" }))).problems).toEqual([
@@ -2042,15 +2056,15 @@ describe("stills from services that answer in one request", () => {
     expect(() => make.startMake(PROJECT, { op: "image", shot: "s2", model: "muse-image", via: "muse-code" })).toThrow("Muse Image can't make this: Runs on Muse Code plan");
   });
 
-  it("makes Nano Banana 2.1 stills on the Antigravity plan at no charge when Antigravity is signed in", async () => {
+  it("makes Nano Banana 3.0 stills on the Antigravity plan at no charge when Antigravity is signed in", async () => {
     plans.ready = ["antigravity"];
     const { fit } = make.startMake(PROJECT, { op: "image", shot: "s2" });
-    expect(fit).toMatchObject({ model: "nano-banana-2.1", route: "antigravity", where: "Antigravity plan", usd: 0 });
+    expect(fit).toMatchObject({ model: "nano-banana-3", route: "antigravity", where: "Antigravity plan", usd: 0 });
     await make.driveJobs(PROJECT);
     expect(plans.asks).toEqual([{ route: "antigravity", prompt: "The cat strolls down the alley like it owns it", aspect: "9:16", refs: undefined }]);
     expect(make.listJobs(PROJECT)[0]).toMatchObject({ status: "done", route: "antigravity", usd: 0, asset: "s2-take" });
     const take = store.loadProject(PROJECT).project.assets.find((a) => a.id === "s2-take")!;
-    expect(take.provenance).toMatchObject({ provider: "antigravity", model: "nano-banana-2.1", costUsd: 0 });
+    expect(take.provenance).toMatchObject({ provider: "antigravity", model: "nano-banana-3", costUsd: 0 });
   });
 
   it("brings a sheet in as the renamed one's when its cast member is renamed while it's made", async () => {
@@ -2094,6 +2108,18 @@ describe("stills from services that answer in one request", () => {
     expect(jobs[0]!.request.refs).toEqual(["cat-photo", "noir-pic"]);
     expect(jobs[0]!.request.sent).toMatch(/The reference photos show the cat: keep .* exactly\. The last reference picture shows the style to draw it in, not who or what it is\.$/);
     await make.driveJobs(PROJECT);
+  });
+
+  it.each(["nano-banana-3", "nano-banana-2.1"])("keeps the final Gemini image and accounts for input and thinking on %s", async (model) => {
+    settings.services = { gemini: { addedAt: "2026-12-14" } };
+    const { fit } = make.startMake(PROJECT, { op: "image", sheet: "cat", model, via: "gemini", count: 1 });
+    expect(fit).toMatchObject({ endpoint: `gemini-${model}`, usd: 0.034 });
+    await make.driveJobs(PROJECT);
+    expect(seen.direct[0]!.url).toBe(`/gemini/models/gemini-${model}:generateContent`);
+    expect(JSON.parse(seen.direct[0]!.body).contents[0].parts[1].inline_data.mime_type).toBe("image/jpeg");
+    const sheet = store.loadProject(PROJECT).project.assets.find((a) => a.id === "cat-sheet")!;
+    expect(readFileSync(sheet.path, "utf8")).toBe("final");
+    expect(sheet.provenance).toMatchObject({ provider: "gemini", model: `gemini-${model}`, costUsd: 0.0357 });
   });
 
   it("makes Nano Banana on a Gemini key, with the pictures inline and the shape in imageConfig", async () => {
@@ -2197,6 +2223,17 @@ describe("OpenRouter as a provider", () => {
     const svc = SERVICES.find((s) => s.id === "openrouter")!;
     expect(await svc.verify("test-key")).toMatchObject({ ok: true, detail: "sk-or-v1-test · $18.5 left on key" });
     expect(await svc.verify("wrong")).toMatchObject({ ok: false, detail: "That key was refused" });
+  });
+
+  it("sends Nano Banana 3.0 references to OpenRouter at 1K", async () => {
+    connect();
+    const { fit } = make.startMake(PROJECT, { op: "image", sheet: "cat", model: "nano-banana-3", via: "openrouter", count: 1 });
+    expect(fit).toMatchObject({ endpoint: "google/gemini-nano-banana-3", usd: 0.034 });
+    await make.driveJobs(PROJECT);
+    expect(openrouter.images).toEqual([{
+      model: "google/gemini-nano-banana-3", prompt: expect.any(String), resolution: "1K", aspect_ratio: "16:9", response_format: "b64_json",
+      input_references: [{ type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } }],
+    }]);
   });
 
   it("makes stills synchronously with inline data-URL references and records exact usage.cost", async () => {
@@ -3003,13 +3040,13 @@ describe("decoupled face & wardrobe sheets, procedural compositing, and model-ad
     plans.ready = ["antigravity"];
     try {
       const { choices } = make.makeChoices(PROJECT, { op: "image", sheet: "many", sheetKind: "face-sheet" });
-      const nb = choices.ready.find((f) => f.model === "nano-banana-2.1");
+      const nb = choices.ready.find((f) => f.model === "nano-banana-3");
       expect(nb?.route).toBe("antigravity");
       expect(nb?.usd).toBe(0);
       // Antigravity gets capped to its 3-ref route limit; fal gets all 5 photos.
-      const agyPlan = make.planTake(PROJECT, { op: "image", sheet: "many", sheetKind: "face-sheet", model: "nano-banana-2.1", via: "antigravity" });
+      const agyPlan = make.planTake(PROJECT, { op: "image", sheet: "many", sheetKind: "face-sheet", model: "nano-banana-3", via: "antigravity" });
       expect(agyPlan.pictures.map((p) => p.asset)).toEqual(["many-1", "many-2", "many-3"]);
-      const falPlan = make.planTake(PROJECT, { op: "image", sheet: "many", sheetKind: "face-sheet", model: "nano-banana-2.1", via: "fal" });
+      const falPlan = make.planTake(PROJECT, { op: "image", sheet: "many", sheetKind: "face-sheet", model: "nano-banana-3", via: "fal" });
       expect(falPlan.pictures.map((p) => p.asset)).toEqual(["many-1", "many-2", "many-3", "many-4", "many-5"]);
     } finally {
       plans.ready = [];

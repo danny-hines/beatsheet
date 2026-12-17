@@ -69,28 +69,43 @@ const museVideoPrice = { perSecond: 0.08, camera: { perSecond: 0.08 } };
 
 export const CATALOG: CatalogModel[] = [
   {
-    id: "nano-banana-2.1",
-    label: "Nano Banana 2.1",
+    id: "nano-banana-3",
+    label: "Nano Banana 3.0",
     by: "Google",
-    note: "Stills and boards: the newer Nano Banana, far higher in blind votes for about the same price; keeps a character from reference pictures.",
+    note: "Stills, boards and precise edits. Use up to 14 reference pictures, including up to four characters.",
     ops: ["image"],
-    // Up to 14 pictures, 4 of them people or characters.
     takes: { refs: 14 },
-    aspects: ["21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16"],
+    aspects: [...ASPECTS, "4:1", "1:4", "8:1", "1:8"],
     wait: 20,
-    // fal.ai/models/google/nano-banana-2.1 and its /edit: billed by the token, about $0.04 an image at 1K. On the Gemini
-    // API it's gemini-nano-banana-2.1, about $0.034 at 1K.
+    // 1K estimates, 14 December 2026. Gemini and OpenRouter bill 1,120 image tokens at $30/M, fal at $35.294/M.
     routes: [
-      { via: "fal", shape: "nano-banana", endpoints: { text: "google/nano-banana-2.1", refs: "google/nano-banana-2.1/edit" }, price: { perImage: 0.04 } },
-      { via: "gemini", shape: "gemini-image", endpoints: { text: "gemini-nano-banana-2.1", refs: "gemini-nano-banana-2.1" }, price: { perImage: 0.034 } },
+      { via: "fal", shape: "nano-banana-3", endpoints: { text: "google/nano-banana-3", refs: "google/nano-banana-3/edit" }, price: { perImage: 0.04 } },
+      { via: "gemini", shape: "gemini-image", endpoints: { text: "gemini-nano-banana-3", refs: "gemini-nano-banana-3" }, price: { perImage: 0.034 } },
+      // Antigravity's built-in generate_image tool follows Google's rollout and has no version selector.
       {
         via: "antigravity",
         shape: "plan",
-        endpoints: { text: "nano-banana-2.1", refs: "nano-banana-2.1" },
+        endpoints: { text: "nano-banana-3", refs: "nano-banana-3" },
         price: { perImage: 0 },
         takes: { refs: 3 },
-        note: "Through Antigravity on your Google account; up to 3 reference pictures.",
+        note: "Up to 3 reference pictures. Google controls the model version during rollout.",
       },
+      { via: "runway", shape: "nano_banana_3", endpoints: { text: "nano_banana_3", refs: "nano_banana_3" }, price: { perImage: 0.04 } },
+      { via: "openrouter", shape: "openrouter-image-1k", endpoints: { text: "google/gemini-nano-banana-3", refs: "google/gemini-nano-banana-3" }, price: { perImage: 0.034 } },
+    ],
+  },
+  {
+    id: "nano-banana-2.1",
+    label: "Nano Banana 2.1",
+    by: "Google",
+    note: "Photographic stills and boards. Choose this version to match earlier Nano Banana 2.1 takes.",
+    ops: ["image"],
+    takes: { refs: 14 },
+    aspects: [...ASPECTS],
+    wait: 20,
+    routes: [
+      { via: "fal", shape: "nano-banana", endpoints: { text: "google/nano-banana-2.1", refs: "google/nano-banana-2.1/edit" }, price: { perImage: 0.04 } },
+      { via: "gemini", shape: "gemini-image", endpoints: { text: "gemini-nano-banana-2.1", refs: "gemini-nano-banana-2.1" }, price: { perImage: 0.034 } },
       // Runway: 4 credits at 1K.
       { via: "runway", shape: "nano_banana_2.1", endpoints: { text: "nano_banana_2.1", refs: "nano_banana_2.1" }, price: { perImage: 0.04 } },
       // OpenRouter: Google Vertex / AI Studio list token rate ($0.00003/token, about 3.4¢ at 1K).

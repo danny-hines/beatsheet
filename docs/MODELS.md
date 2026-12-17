@@ -62,6 +62,14 @@ For similar shots, try Muse first for close board matching or a longer hold. Giv
 
 OpenRouter rejected the synthetic face on this pair of boards. fal accepted the same images. These results concern one fictional character and say nothing about permission to use a real person’s likeness.
 
+## December 14, 2026 · Nano Banana 3.0
+
+Choose **Nano Banana 3.0** (`nano-banana-3`) for a still, storyboard or cast sheet. It leads the stills list unless a preferred provider takes priority. To match older takes, you can still select `nano-banana-2.1` or `nano-banana` on a supported API route.
+
+The [Gemini API](https://aistudio.google.com/docs/pricing#gemini-nano-banana-3) and [OpenRouter](https://openrouter.ai/google/gemini-nano-banana-3) estimate about 3.4¢ per 1K picture. [fal](https://fal.ai/models/google/nano-banana-3/api) and [Runway](https://docs.dev.runwayml.com/guides/pricing/) estimate about 4¢. Input and thinking tokens can change the total. With [reference pictures](https://aistudio.google.com/docs/image-generation#use-14-images), use up to 14, including up to four character references.
+
+The [Antigravity plan](https://antigravity.google/blog/nano-banana-3/) uses the built-in image tool with up to three pictures. Google controls the rollout by account. Choose an API route if you need to pin the version.
+
 ## December 13, 2026 · New fal options
 
 **Auto keeps its existing choices.** To try a new route, use the model ID below with `via: "fal"` and `count: 1` in `plan_generation`. Check the packed references, visible timing and estimate before sending the same request to `generate`. These are provider specifications and list prices in USD, excluding promotions. We checked planning offline. The November rankings and project results below remain historical.

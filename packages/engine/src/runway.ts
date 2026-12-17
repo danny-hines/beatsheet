@@ -100,6 +100,7 @@ const SIZES: Record<string, { rough: string[]; final?: string[] }> = {
   // 360p and 1080p, wide or tall only.
   "gemini_omni_flash_1.1": { rough: ["640:360", "360:640"], final: ["1920:1080", "1080:1920"] },
   // Stills, at each model's 1K.
+  nano_banana_3: { rough: ["1493:640", "1344:756", "1248:832", "1152:864", "1120:895", "1024:1024", "895:1120", "864:1152", "832:1248", "756:1344", "2048:512", "512:2048", "2816:352", "352:2816"] },
   "nano_banana_2.1": { rough: ["1584:672", "1376:768", "1264:848", "1200:896", "1152:928", "1024:1024", "928:1152", "896:1200", "848:1264", "768:1376"] },
   "gemini_2.5_flash": { rough: ["1536:672", "1344:768", "1248:832", "1184:864", "1152:896", "1024:1024", "896:1152", "864:1184", "832:1248", "768:1344"] },
   muse_image: { rough: ["2352:1008", "2016:1152", "1920:1280", "1792:1344", "1600:1600", "1344:1792", "1280:1920", "1152:2016"] },
@@ -213,6 +214,7 @@ export function runwayInput(shape: string, model: string, ask: FalAsk): RunwayAs
     case "gemini_omni_flash_1.1":
       // Gemini Omni Flash 1.1: roughs at 360p, finals at 1080p, whole seconds, wide or tall only, even from a picture.
       return video({ promptText: ask.prompt, ratio: sized(shape, ask), duration: whole(ask.seconds) });
+    case "nano_banana_3":
     case "nano_banana_2.1":
     case "gemini_2.5_flash":
       return still({});

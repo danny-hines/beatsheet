@@ -161,12 +161,35 @@ describe("whether a model can make a shot", () => {
     const gated = { meta: { label: "Meta", state: "ready" }, "muse-code": { label: "Muse Code plan", state: "failing", detail: "not on yet" } } satisfies Record<string, ServiceState>;
     expect(fitModel(muse, { op: "image", prompt: "x" }, gated)).toMatchObject({ ok: true, route: "meta", usd: 0.01 });
     expect(fitModel(muse, { op: "image", prompt: "x" }, gated)).not.toHaveProperty("also");
-    // Nano Banana 2.1 on the Antigravity plan: free, up to 3 references (more refs need fal/Gemini/Runway).
-    const banana = CATALOG.find((m) => m.id === "nano-banana-2.1")!;
+    // Antigravity exposes a single image tool with a tighter reference cap than the APIs.
+    const banana = CATALOG.find((m) => m.id === "nano-banana-3")!;
     const agy = { antigravity: { label: "Antigravity plan", state: "ready" } } satisfies Record<string, ServiceState>;
     expect(fitModel(banana, { op: "image", prompt: "x", aspect: "9:16", refs: ["a", "b", "c"] }, agy)).toMatchObject({ ok: true, route: "antigravity", where: "Antigravity plan", usd: 0 });
     expect(fitModel(banana, { op: "image", prompt: "x", refs: ["a", "b", "c", "d"] }, agy)).toMatchObject({ ok: false, why: { kind: "connect" } });
     expect(fitModel(banana, { op: "image", prompt: "x", via: "antigravity", refs: ["a", "b", "c", "d"] }, agy)).toMatchObject({ ok: false, why: { kind: "fit", fix: "drop-refs" } });
+  });
+
+  it("offers Nano Banana 3.0 alongside 2.1, honors a preferred plan and prices edits by provider", () => {
+    const connected = {
+      fal, chatgpt: { label: "ChatGPT plan", state: "ready" }, antigravity: { label: "Antigravity plan", state: "ready" },
+      openrouter: { label: "OpenRouter", state: "ready" }, runway: { label: "Runway", state: "ready" },
+    } satisfies Record<string, ServiceState>;
+    const ask = { op: "image" as const, prompt: "A cat on the porch", count: 2 };
+    const { auto, ready } = chooseModels(CATALOG, ask, connected, [], "chatgpt");
+    expect(auto?.model).toBe("gpt-image");
+    expect(ready[1]).toMatchObject({
+      model: "nano-banana-3", label: "Nano Banana 3.0", route: "antigravity", usd: 0,
+      also: [{ route: "openrouter", usd: 0.068 }, { route: "fal", usd: 0.08 }, { route: "runway", usd: 0.08 }],
+    });
+    expect(ready.filter((f) => f.route === "antigravity")).toHaveLength(1);
+    const refs = Array.from({ length: 14 }, (_, i) => `ref-${i}`);
+    const edits = chooseModels(CATALOG, { ...ask, refs, via: "fal" }, connected);
+    expect(edits.ready.slice(0, 2)).toMatchObject([
+      { model: "nano-banana-3", endpoint: "google/nano-banana-3/edit" },
+      { model: "nano-banana-2.1", endpoint: "google/nano-banana-2.1/edit" },
+    ]);
+    const over = chooseModels(CATALOG, { ...ask, refs: [...refs, "one-more"] }, connected);
+    expect(over.unfit.find((f) => f.model === "nano-banana-3")).toMatchObject({ why: { fix: "drop-refs" } });
   });
 
   it("says which services would run it, or why the one there is can't", () => {
@@ -269,7 +292,7 @@ describe("choosing between models", () => {
   });
 
   it("finds a model in the real catalog for a board and for a rough cut of a shot", () => {
-    expect(chooseModels(CATALOG, { op: "image", prompt: "a cat on a porch", aspect: "9:16" }, services).auto).toMatchObject({ model: "nano-banana-2.1", aspect: "9:16" });
+    expect(chooseModels(CATALOG, { op: "image", prompt: "a cat on a porch", aspect: "9:16" }, services).auto).toMatchObject({ model: "nano-banana-3", aspect: "9:16" });
     expect(chooseModels(CATALOG, { op: "video", prompt: "a cat leaves", start: "board", seconds: 3.2 }, services).auto).toMatchObject({ model: "minimax-h3-max-turbo", seconds: 5 });
     for (const m of CATALOG)
       for (const r of m.routes) {

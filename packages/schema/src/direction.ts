@@ -20,6 +20,7 @@ function still(id: string): string {
   switch (id) {
     case "nano-banana":
     case "nano-banana-2.1":
+    case "nano-banana-3":
       return "Lead with composition, camera position and light in full sentences. For edits, name the target, one change and what stays fixed. Return to the original before stacking edits.";
     case "gpt-image":
     case "gpt-image-sunburst":

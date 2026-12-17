@@ -323,11 +323,13 @@ export function falInput(shape: string, ask: FalAsk): Record<string, unknown> {
         ...(videos?.length ? { video_urls: videos } : {}),
       };
     }
+    case "nano-banana-3":
     case "nano-banana":
       return {
         prompt: ask.prompt,
         num_images: 1,
-        output_format: "jpeg",
+        // Nano Banana 3 can return a transparent background when the prompt asks for one.
+        ...(shape === "nano-banana-3" ? { output_format: "png", resolution: "1K" } : { output_format: "jpeg" }),
         ...(ask.aspect ? { aspect_ratio: ask.aspect } : {}),
         ...(ask.seed !== undefined ? { seed: ask.seed } : {}),
         ...(ask.refs?.length ? { image_urls: ask.refs } : {}),
@@ -547,6 +549,7 @@ export function falInput(shape: string, ask: FalAsk): Record<string, unknown> {
 /** Whether a family of models takes a seed, so one can be chosen and recorded for each take. */
 export const takesSeed = (shape: string) =>
   [
+    "nano-banana-3",
     "nano-banana",
     "wan",
     "wan-3",
@@ -571,16 +574,18 @@ export const takesSeed = (shape: string) =>
   ].includes(shape);
 
 /** The file a finished request made: the first picture, or the video (plus `draftId` when draft mode returned one). */
-export function falOutput(result: Record<string, unknown>): { url: string; contentType?: string; seed?: number; draftId?: string } | undefined {
+export function falOutput(result: Record<string, unknown>): { url: string; contentType?: string; seed?: number; draftId?: string; usd?: number } | undefined {
   const images = result.images as { url?: string; content_type?: string }[] | undefined;
   const video = result.video as { url?: string; content_type?: string } | undefined;
   const file = images?.[0] ?? video;
   if (!file?.url) return undefined;
   const draftId = typeof result.draft_id === "string" && result.draft_id ? result.draft_id : undefined;
+  const cost = (result.usage as { cost?: unknown } | undefined)?.cost;
   return {
     url: file.url,
     contentType: file.content_type,
     seed: typeof result.seed === "number" ? result.seed : undefined,
+    ...(typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? { usd: Math.round(cost * 10000) / 10000 } : {}),
     ...(draftId ? { draftId } : {}),
   };
 }
