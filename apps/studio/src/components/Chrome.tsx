@@ -1,7 +1,6 @@
 import type { AgentView } from "@beatsheet/engine";
 import { useEffect, useRef, useState } from "react";
-import { actions, getState, useProject, useStore, useTimeline, type ProjectSummary } from "../store";
-import { ShowKits } from "./ShowKits";
+import { actions, useProject, useStore, useTimeline, type ProjectSummary } from "../store";
 import { CutMenu } from "./Cuts";
 import { BriefDialog, ExportDialog, ShortcutsButton } from "./Dialogs";
 import { openBrandEditor } from "../brands";
@@ -25,7 +24,7 @@ export function TopBar() {
   const canUndo = useStore((s) => s.past.length > 0);
   const canRedo = useStore((s) => s.future.length > 0);
   const mode = useStore((s) => s.mode);
-  const [dialog, setDialog] = useState<"brief" | "export" | "shows" | null>(null);
+  const [dialog, setDialog] = useState<"brief" | "export" | null>(null);
   useEffect(() => {
     const onExport = () => setDialog("export");
     window.addEventListener("beatsheet:export", onExport);
@@ -85,10 +84,6 @@ export function TopBar() {
           <Icon name="tune" />
         </button>
       </div>
-      <button className="show-kits-button" aria-label="Show kits" title="Show kits · Preview and insert reusable Blender scenes"
-        onClick={() => { if (getState().playing) actions.togglePlay(); setDialog("shows"); }}>
-        <Icon name="object" size={14} /><span>Show kits</span>
-      </button>
       <button onClick={() => openBrandEditor()} title={p.brand ? "Edit " + p.brand.name + " and insert graphics" : "Create or import a brand kit"}>
         {p.brand?.colors?.accent && <span style={{background:p.brand.colors.accent,width:10,height:10,borderRadius:3}} />}
         Brand
@@ -100,7 +95,6 @@ export function TopBar() {
         <Icon name="export" size={14} /> Export
       </button>
       {dialog === "brief" && <BriefDialog onClose={() => setDialog(null)} />}
-      {dialog === "shows" && <ShowKits key={`${p.id}/${p.cut.id}`} onClose={() => setDialog(null)} />}
       {dialog === "export" && <ExportDialog key={`${p.id}/${p.cut.id}`} onClose={() => setDialog(null)} />}
     </header>
   );

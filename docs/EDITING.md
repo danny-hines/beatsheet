@@ -11,19 +11,15 @@ beatsheet's cuts are timed by anchors (a word, a beat, a bar, a moment in a clip
 5. Select a designed shot in **Inspect** and choose **Save as brand graphic**. Check the fields you want to edit on each insertion. Each inserted shot keeps its own copy, timing and editable values. For portable custom scenes, pass asset ids through props and import helper files directly. A scene that reads a file at runtime or hardcodes an asset id may need to be adapted before sharing.
 6. **Save to library** publishes a kit for other projects. Pick it in **New project** or under **Brand → Shared library**. **Other projects** makes an independent copy. Shared library imports keep a local copy with an optional link. **Update library** publishes changes, **Review shared kit** previews them, and **Pull shared version** replaces the local kit. **Unlink** keeps your files. Deleting a library entry leaves existing projects intact.
 
-## Blender show kits
+## Blender scenes
 
-A show kit collects rendered scenes for a series. Each insertion is an ordinary designed shot. The camera move and its screen travel together when you move the shot. Use the project's **Brand** kit alongside it for editable titles, colours, logos and sound.
+A Blender scene is a designed shot the agent renders and places for you. Configure Blender under **Settings → Making**, then describe the shot in the Agent tab: the movement, any replaceable display, the camera formats and the moment that should hit the beat. Ask for a single-frame proof first, and a packed source with the final render if you want to change cameras, lighting or materials later.
 
-1. Open **Show kits** in the top bar. In **Side A**, preview **Turntable arc** or **Record sleeve**. Use the sample screen or choose a project image or recording. Set **Start at** to trim the recording. Its picture fills the display, cropping the edges if necessary. The recording plays silently.
-2. Preview each cut format. The player uses the closest camera aspect ratio. The device scenes fit inside the frame and the vinyl wipe fills it. Side A includes separate 16:9 and 9:16 renders. Choose **Insert at playhead**. A scene on an empty cut supplies the picture. Inside a cut the scene plays over the footage and needs room in every format. Place a device scene at the very end to extend a cut timed by its picture shots.
-3. To cover a cut, move the playhead to the join. Choose **Vinyl wipe**, select **cover** next to the playhead time and insert. The wipe starts 0.4 seconds before the join. The picture changes while the record fills the frame. **Turntable arc** also lets you align the moment the camera settles.
-4. Select the shot in **Inspect** to change its screen or choose **Save to show kit**. Give a new kit a name and art direction or add the scene to an existing personal kit. Assign a role such as opener, demo, transition or closer. A saved scene keeps its duration, render files, camera tracking, events and any packed Blender source. The replaceable screen, its trim and the original timeline anchors stay in the project. Anything already baked into the render or embedded in the Blender file travels with it.
-5. Open **Show kits** in another project, choose the personal kit and supply its new screen. Each project keeps a local copy. Editing a placement leaves the library and earlier episodes alone.
+- The camera move and its screen travel together when you move the shot.
+- Select the shot and use **Screen** in **Inspect** to choose another project image or recording. **Start at** trims the recording. Its picture fills the display, cropping the edges if necessary, and plays silently.
+- A replaceable display is one flat, front-facing rectangle that stays visible throughout the shot. A hand passing in front of it needs a separate foreground layer, because the compositing step cannot infer occlusion from a finished render.
 
-For original 3D work, configure Blender under **Settings → Making**. **Draft a Blender scene** opens an editable request in the Agent tab. Describe the movement, any replaceable display, camera formats and the moment that should hit the beat. Review the draft before sending. Ask for a single-frame proof first and a packed source with the final render if you want to change cameras, lighting or materials later. Find rendered assets under **Show kits → Project renders**. The agent can pair matching camera renders into a single shot and place several scenes on different anchors in one edit.
-
-A replaceable display is one flat, front-facing rectangle. Keep it visible throughout the shot. A hand passing in front of the display needs a separate foreground layer. The display compositing step cannot infer occlusion from a finished render.
+Agents can also reuse rendered scenes across cuts and projects. Side A, a phone on a record sleeve with a vinyl wipe, is included as a worked example.
 
 ## What each edit does to the timing
 

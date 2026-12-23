@@ -1,0 +1,5 @@
+.blender-screen { display: flex; align-items: flex-end; gap: 8px; }
+.blender-screen label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--dim); font-size: var(--t-2); }
+.blender-screen label:first-child { flex: 1; }
+.blender-screen select, .blender-screen input { min-width: 0; color: var(--text); font-size: var(--t-3); }
+.blender-screen input { width: 80px; }

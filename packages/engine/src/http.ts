@@ -61,7 +61,6 @@ import {
 } from "./sounds.ts";
 import { addRecording, incomingPath, type RecordingKind } from "./record.ts";
 import { BrandConflictError, brandMediaFile, deleteBrand, detachBrand, importBrand, listBrands, saveBrand } from "./brands.ts";
-import { importShowScene, listShowKits, saveShowScene, showMediaFile, ShowKitConflictError } from "./show-kits.ts";
 import { MAX_BRAND_FILE, uploadBrandFile } from "./brand-files.ts";
 import { listVoices, previewFile, setVoiceSettings } from "./voices.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject, visionStatus, type CutOutOptions } from "./subjects.ts";
@@ -1626,21 +1625,6 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
       return json(res, 400, { error: said(err) });
     }
   }
-  if (section === "show-kits" && req.method === "GET") return json(res, 200, { kits: listShowKits() });
-  if (section === "projects" && id && action === "show-kit" && req.method === "POST") {
-    try {
-      const opts = JSON.parse(await readBody(req));
-      const { project, version } = loadProject(id, opts.cut);
-      if (opts.baseVersion !== version) throw new ConflictError(version);
-      if (opts.cut && project.cut.id !== opts.cut) throw new Error("No such cut.");
-      if (parts[3] === "import") return json(res, 200, importShowScene(project, opts));
-      if (parts[3] === "save") return json(res, 200, { kit: saveShowScene(project, opts) });
-      return json(res, 400, { error: "Unknown show kit action." });
-    } catch (err) {
-      if (err instanceof ConflictError || err instanceof InvalidProjectError || err instanceof NoProjectError) throw err;
-      return json(res, err instanceof ShowKitConflictError ? 409 : 400, { error: said(err) });
-    }
-  }
   if (section === "brands" && req.method === "GET") return json(res, 200, listBrands(id, !!id));
   if (section === "brands" && id === "inspect" && req.method === "POST") {
     try {
@@ -2026,25 +2010,6 @@ async function atRate(req: IncomingMessage, file: string): Promise<string> {
 
 async function media(req: IncomingMessage, res: ServerResponse, parts: string[]) {
   const [id, what, ...rest] = parts;
-  if (id === "_shows" && what) {
-    // Previews can combine a library plate with a project recording and project fonts.
-    const project = rest[0] === "project" && rest[1] && isProjectId(rest[1]) ? rest[1] : undefined;
-    const path = project ? rest.slice(2) : rest;
-    const [type, key, quality] = path;
-    if (type === "asset" && key) {
-      const result = showMediaFile(what, key);
-      if (result) {
-        const { asset, file, dir } = result;
-        if (quality === "proxy" && asset.kind === "video" && asset.blender?.transparent && !file.endsWith(".webm")) {
-          await ensureCached({ sources: [] }, dir, asset);
-          return sendFile(req, res, cachePaths(dir, asset.id, true).proxy);
-        }
-        return sendFile(req, res, file);
-      }
-    }
-    if (project && (type === "asset" || type === "file" || type === "project-file")) return media(req, res, [project, ...path]);
-    return json(res, 404, { error: "Show kit media not found." });
-  }
   if (id === "_brands" && what) {
     const [kind, ...path] = rest;
     const ref = kind === "asset" ? path[0] : kind === "project-file" || kind === "file" ? path.join("/") : undefined;

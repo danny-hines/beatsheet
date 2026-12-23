@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ShowKit, ShowScene } from "@beatsheet/schema";
 import lisbon from "../../../examples/lisbon-montage/project.json" with { type: "json" };
 import sparkade from "../../../examples/sparkade-social/project.json" with { type: "json" };
 
@@ -37,50 +36,6 @@ async function studio() {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-});
-
-describe("show kits", () => {
-  const scene: ShowScene = {
-    id: "turn", name: "Turn", role: "demo", duration: 2,
-    props: { plates: [{ asset: "device", width: 400, height: 800, frames: 1, fps: 24,
-      trackCorners: [{ t: 0, corners: [[0, 0], [1, 0], [1, 1], [0, 1]] }] }] },
-  };
-  const kit: ShowKit = { id: "phone", version: "v1", name: "Phone", scenes: [scene], assets: [{ id: "device", path: "device.png", kind: "image" }] };
-
-  it("adds the imported media and trimmed scene in one undoable placement", async () => {
-    const { actions, getState } = await studio();
-    const { placeShowScene } = await import("../src/showKits");
-    await actions.open(lisbon.id);
-    const original = getState().doc;
-    vi.stubGlobal("requestAnimationFrame", vi.fn());
-    const post = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ scene, assets: kit.assets }));
-    vi.stubGlobal("fetch", post);
-    await placeShowScene(kit, scene, "rooftop-sunrise", 1.5);
-    expect(JSON.parse(String(post.mock.calls[0]![1].body))).toMatchObject({
-      baseVersion: lisbon.id, kit: kit.id, version: kit.version, scene: scene.id, screen: "rooftop-sunrise",
-    });
-    const { project, selection, side } = getState();
-    expect(side).toBe("inspect");
-    expect(project?.assets.at(-1)).toEqual(kit.assets[0]);
-    expect(project?.shots.find((s) => s.id === selection?.id)?.content).toMatchObject({
-      component: "kit:BlenderScene", props: { screen: "rooftop-sunrise", from: 1.5 },
-    });
-    actions.undo();
-    expect(getState().doc).toEqual(original);
-  });
-
-  it("does not attach media from a late import after the cut changes", async () => {
-    const { actions, getState } = await studio();
-    const { placeShowScene } = await import("../src/showKits");
-    await actions.open(lisbon.id);
-    vi.stubGlobal("fetch", async () => {
-      actions.edit((p) => { p.title = "Changed"; });
-      return Response.json({ scene, assets: kit.assets });
-    });
-    await expect(placeShowScene(kit, scene, "rooftop-sunrise")).rejects.toThrow("project changed");
-    expect(getState().project?.title).toBe("Changed");
-    expect(getState().project?.assets.some((a) => a.id === "device")).toBe(false);
-  });
 });
 
 describe("saving before navigation", () => {
