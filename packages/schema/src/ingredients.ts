@@ -157,7 +157,7 @@ export const VIBES: readonly Vibe[] = [
     words: ["Two to five words a line, sentence case, one full stop's worth of thought.", "Say what the viewer can do, never what the product \"is\". No \"revolutionary\", \"seamless\" or \"supercharge\".", "Show a claim within the next shot, or cut it."],
     sound: [
       "Music carries it: percussion or a synth with character, a build and an ending, its beats on the camera moves and its last hit on the name. Never a generic pad on a loop.",
-      "Then only sounds with a visible source, best taken from the product's own footage. No whoosh on a camera move, no built-in typing. Two to four cues in 20 seconds.",
+      "Then only sounds with a visible source, best taken from the product's own footage. No whoosh on a camera move, and typing only when it's on screen. Two to four cues in 20 seconds.",
     ],
     leaveOut: ["slams, shakes, glitches, flashes, bounces", "capitals and heavy weights", "more than one typeface family", "dissolves between designed shots", "a second accent colour", "emoji, confetti, sparkles", "stock footage of people at laptops"],
     shape: [
