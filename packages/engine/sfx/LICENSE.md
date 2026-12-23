@@ -4,18 +4,18 @@ Every sound file in this directory is released under **CC0 1.0 Universal (Public
 
 ## Sources
 
-### Synthesised one-shots (310 sounds)
+### Synthesised one-shots (287 sounds)
 - **SFX Kit by Wyzowl** — https://github.com/wyzowl/sfx-kit
 - License: CC0-1.0
 - Transcoded losslessly from 48 kHz 24-bit WAV to 48 kHz 16-bit FLAC (`compression_level 8`).
 
-### Recorded one-shots (10 sounds)
+### Recorded one-shots (33 sounds)
 Real recordings from Freesound that replaced the SFX Kit's version of the same id on 2026-12-23. Each sound's own page showed CC0 1.0 when it was downloaded. All were cut, filtered, faded and level-matched to the sound they replaced.
-- `whoosh-fast-soft.flac`, `whoosh-medium-soft.flac`, `whoosh-slow-soft.flac`, `swipe-slow-soft.flac` — xkeril, *Whoosh stereo light (transition)* (https://freesound.org/s/701104, CC0-1.0); the fast and slow ones are also sped up and slowed down
+- `whoosh-fast-soft.flac`, `whoosh-fast-medium.flac`, `whoosh-fast-hard.flac`, `whoosh-medium-soft.flac`, `whoosh-medium-medium.flac`, `whoosh-medium-hard.flac`, `whoosh-slow-soft.flac`, `whoosh-slow-medium.flac`, `whoosh-slow-hard.flac`, `swipe-fast-soft.flac`, `swipe-fast-firm.flac`, `swipe-medium-soft.flac`, `swipe-medium-firm.flac`, `swipe-slow-soft.flac`, `swipe-slow-firm.flac` — xkeril, *Whoosh stereo light (transition)* (https://freesound.org/s/701104, CC0-1.0), played at different speeds and brightness
 - `keyboard-typing-quick-short.flac`, `keyboard-typing-quick-medium.flac`, `keyboard-typing-quick-long.flac` — Solar01, *Fast typing Macbook Keyboard.WAV* (https://freesound.org/s/670469, CC0-1.0)
-- `keyboard-letter-medium.flac` — khenshom, *Computer keyboard typing and keystrokes - Apple MacBook Pro 2018* (https://freesound.org/s/565645, CC0-1.0)
-- `keyboard-space-medium.flac` — cabled_mess, *Spacebar_bluetooth keyboard* (https://freesound.org/s/494398, CC0-1.0), with the release moved closer to the press
-- `click-mouse-medium.flac` — ManDaKi, *Computer Mouse Clicks & Space Bar Press – Raw Mechanical Sound* (https://freesound.org/s/843786, CC0-1.0), a press and a release from different clicks
+- `keyboard-typing-steady-short.flac`, `keyboard-typing-steady-medium.flac`, `keyboard-typing-steady-long.flac`, `keyboard-letter-soft.flac`, `keyboard-letter-medium.flac`, `keyboard-letter-firm.flac`, `keyboard-return-soft.flac`, `keyboard-return-medium.flac`, `keyboard-return-firm.flac` — khenshom, *Computer keyboard typing and keystrokes - Apple MacBook Pro 2018* (https://freesound.org/s/565645, CC0-1.0); the return keys are its fuller keystrokes
+- `keyboard-space-soft.flac`, `keyboard-space-medium.flac`, `keyboard-space-firm.flac` — cabled_mess, *Spacebar_bluetooth keyboard* (https://freesound.org/s/494398, CC0-1.0), with the release moved closer to the press
+- `click-mouse-soft.flac`, `click-mouse-medium.flac`, `click-mouse-firm.flac` — ManDaKi, *Computer Mouse Clicks & Space Bar Press – Raw Mechanical Sound* (https://freesound.org/s/843786, CC0-1.0), each a press and a release from different clicks
 
 ### Ambient beds (7 seamless 6 s loops, normalized to −24 dBFS RMS / −3 dBFS peak)
 All trimmed and equal-power crossfaded into seamless loops from CC0-1.0 recordings on Freesound:

@@ -93,7 +93,8 @@ describe("built-in FLAC SFX pack and local SFX library", () => {
     const license = readFileSync(join(sounds.SFX_DIR, "LICENSE.md"), "utf8");
     const recorded = license.split("### Recorded one-shots")[1]!.split("\n### ")[0]!;
     const ids = [...recorded.matchAll(/`([a-z0-9-]+)\.flac`/g)].map((m) => m[1]!);
-    expect(ids.length).toBe(10);
+    expect(ids.length).toBe(33);
+    expect(license).toContain(`### Synthesised one-shots (${320 - ids.length} sounds)`);
     for (const id of ids) {
       const entry = SFX_CATALOG.find((e) => e.id === id)!;
       const measured = (await computeAudioMarkers(sounds.builtinSfxFile(id)!))!;

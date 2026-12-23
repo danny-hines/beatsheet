@@ -1,6 +1,6 @@
 /**
  * Sound effects:
- * - Built-in CC0-1.0 studio kit (310 Wyzowl SFX Kit + 10 recorded one-shots, 7 seamless ambient beds, 48 kHz 16-bit FLAC in
+ * - Built-in CC0-1.0 studio kit (287 Wyzowl SFX Kit + 33 recorded one-shots, 7 seamless ambient beds, 48 kHz 16-bit FLAC in
  *   `packages/engine/sfx/`, plus legacy short-name aliases so existing cuts upgrade automatically).
  * - Local SFX libraries: any folders the person configures in Settings → Sounds plus `<WORKSPACE>/library/sfx/`,
  *   recursively walked and cached by mtime/size so agents and the Studio sound browser can search, audition, and

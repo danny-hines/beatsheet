@@ -1,7 +1,7 @@
 /**
  * Pure built-in sound effects catalog, alias resolution, sync-point lookup, and shared multi-token search scoring.
  *
- * Built-in defaults bundle 320 CC0-1.0 one-shots (Wyzowl SFX Kit, 10 of them replaced with recordings) plus 7 seamless CC0 ambient beds
+ * Built-in defaults bundle 320 CC0-1.0 one-shots (Wyzowl SFX Kit, 33 of them replaced with recordings) plus 7 seamless CC0 ambient beds
  * (327 canonical sounds across 29 categories), alongside 23 legacy short-name aliases so every existing project stays
  * valid and immediately upgrades to the new audio.
  */
