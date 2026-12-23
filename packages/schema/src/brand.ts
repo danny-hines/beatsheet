@@ -101,7 +101,7 @@ export function brandAssetIds(brand: Brand): string[] {
 /** Protect original footage selection from logo files and style boards, including a previous kit's imports. */
 export function footageAssets(p: Pick<Project, "assets" | "brand">) {
   const kit = new Set(p.brand && brandAssetIds(p.brand));
-  return p.assets.filter((a) => !kit.has(a.id) && !(a.id.startsWith("brand-") && a.tags?.includes("brand")));
+  return p.assets.filter((a) => !kit.has(a.id) && !(a.id.startsWith("brand-") && a.tags?.includes("brand")) && !a.tags?.includes("show-kit"));
 }
 
 /** Asset IDs in a kit are local to its host. Only rewrite strings declared as graphic dependencies. */
@@ -129,6 +129,7 @@ export function remapBrandAssets(brand: Brand, ids: Record<string, string>): Bra
 /** Capture values, never a particular project's timing anchors, track or shot id. */
 export function graphicFromShot(p: Project, shot: Shot, name: string, duration?: number): BrandGraphic {
   if (shot.content.kind !== "coded") throw new Error("Select a designed shot to save as a graphic.");
+  if (shot.content.component === "kit:BlenderScene") throw new Error("Save this scene to a show kit to keep its screen replaceable.");
   const base = slugify(name);
   const taken = new Set(brandGraphics(p.brand).map((g) => g.id));
   let id = base;

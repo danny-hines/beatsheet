@@ -1,6 +1,7 @@
 export * from "./paths.ts";
 export * from "./store.ts";
 export * from "./brands.ts";
+export * from "./show-kits.ts";
 export * from "./probe.ts";
 export * from "./ingest.ts";
 export * from "./music.ts";

@@ -1,4 +1,4 @@
-import { classifyGeneratedAssets, formatTime, type Asset, type Project } from "@beatsheet/schema";
+import { BlenderSceneProps, classifyGeneratedAssets, formatTime, type Asset, type Project } from "@beatsheet/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ASSET_DRAG, desktop, FOLDERS_APART, hideBroken, pickFootage, posterUrl, stripUrl, pathParts } from "../lib";
 import { matchesAssetQuery, matchesCastQuery, searchTokens } from "../librarySearch";
@@ -24,6 +24,12 @@ function usedIn(p: Project): Set<string> {
   for (const s of p.shots) {
     if (s.content.kind === "clip") used.add(s.content.asset);
     if (s.content.kind === "generated" && s.content.take) used.add(s.content.take);
+    if (s.content.kind === "coded" && s.content.component === "kit:BlenderScene") {
+      const scene = BlenderSceneProps.safeParse(s.content.props);
+      if (!scene.success) continue;
+      if (scene.data.screen) used.add(scene.data.screen);
+      for (const plate of scene.data.plates) used.add(plate.asset);
+    }
   }
   for (const c of p.music?.cues ?? []) used.add(c.asset);
   return used;

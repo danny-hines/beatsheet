@@ -15,6 +15,8 @@ export type SceneInfo = {
   start: number;
   duration: number;
   format: string;
+  /** A standalone graphic preview can show an unfilled media slot before insertion. */
+  preview?: boolean;
   /** The resolved palette and type plus this production's lighting, grain and grade. */
   look: Look;
   /** Identity, motion and approved artwork available to custom brand graphics. */
@@ -25,7 +27,7 @@ export type SceneInfo = {
   beats: SceneBeat[];
   /** The project's assets by id. Preview copies in the studio, originals for brand artwork and renders. */
   assets: Map<string, Asset>;
-  assetUrl: (id: string) => string;
+  assetUrl: (id: string, quality?: "original") => string;
   /** A URL for a file in the project's code folder, e.g. file("files/camera.stl"). */
   fileUrl: (path: string) => string;
   /** Named controls and their ranges. Their values act as defaults for scene props. */

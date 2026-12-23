@@ -203,3 +203,19 @@ describe("Demucs stem separation & vocal-only pitch shifting", () => {
     expect(clean.soundFile(reset.project, reset.dir, a1Reset)).toContain("clip.mp4");
   });
 });
+
+describe("a sound cue's pitch", () => {
+  it("plays the file faster like tape, so it's higher and shorter, and leaves a rate of 1 alone", async () => {
+    const file = join(root, "tone.wav");
+    execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000:duration=1", file]);
+    expect(await audio.resampled(file, 1)).toBe(file);
+    const up = await audio.resampled(file, 1.5);
+    expect(probeDuration(up)).toBeCloseTo(1 / 1.5, 1);
+    const pcm = execFileSync("ffmpeg", ["-v", "error", "-i", up, "-ac", "1", "-f", "s16le", "-"]);
+    const x = new Int16Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + (pcm.length & ~1)));
+    let crossings = 0;
+    for (let i = 1; i < x.length; i++) if (x[i - 1]! < 0 && x[i]! >= 0) crossings++;
+    expect(Math.abs(crossings / (x.length / 48_000) - 600)).toBeLessThan(6);
+    expect(await audio.resampled(file, 1.5)).toBe(up);
+  });
+});

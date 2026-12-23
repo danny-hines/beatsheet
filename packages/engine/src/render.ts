@@ -30,7 +30,7 @@ const getBundle = () =>
   (serveUrl ??= BUILT.video ? Promise.resolve(BUILT.video) : import("@remotion/bundler").then(({ bundle }) => bundle({ entryPoint: join(RESOURCES, "packages", "video", "src", "root.tsx") })));
 
 /** The composition for a cut, or for `override`: a stand-in cut made from the project's material (a look's preview, say). */
-async function prepare(
+export async function prepare(
   id: string, cut: string | undefined, format: string | undefined, quality: MediaQuality,
   override?: Project, transparent?: boolean, auditLayout?: boolean, insert?: Pick<VideoProps, "insertShot" | "sceneEvents">,
 ) {
@@ -127,29 +127,41 @@ export async function renderProject(
   return opts.saveAs ?? out;
 }
 
-/**
- * Loudness for social: two passes of EBU R128 normalisation to -14 LUFS with true peaks held under -1 dBTP, the picture
- * copied untouched. A video without sound is left as it is.
- */
-export async function master(file: string, kind: ExportKind = "mp4"): Promise<{ lufs: number; peak: number } | undefined> {
-  const measure = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"], { maxBuffer: 1 << 24 }).catch(
+/** How far mastering may push peaks into the limiter. Past this a sparse, quiet mix stays under the target instead of being squashed. */
+const MAX_LIMITING_DB = 8;
+const CEILING_DB = -1.5;
+
+/** One gain for the whole file and a limiter for what pokes over, so the mix keeps the balance it was given. */
+const masterFilter = (gain: number) =>
+  `aresample=192000,volume=${gain.toFixed(2)}dB,alimiter=limit=${(10 ** (CEILING_DB / 20)).toFixed(4)}:attack=5:release=120:level=false,aresample=48000`;
+
+async function loudness(file: string, filter?: string): Promise<{ lufs: number; peak: number }> {
+  const { stderr } = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-vn", "-af", `${filter ? `${filter},` : ""}ebur128=peak=true`, "-f", "null", "-"], { maxBuffer: 1 << 24 }).catch(
     (err: { stderr?: string }) => ({ stderr: err.stderr ?? "" }),
   );
-  const json = /\{[^{}]*"input_i"[^{}]*\}/.exec(measure.stderr)?.[0];
-  if (!json) return undefined;
-  const m = JSON.parse(json) as Record<string, string>;
-  if (!Number.isFinite(Number(m.input_i)) || Number(m.input_i) < -70) return undefined; // silent
+  const summary = stderr.slice(stderr.lastIndexOf("Summary"));
+  return { lufs: Number(/I:\s*(-?[\d.]+)/.exec(summary)?.[1]), peak: Number(/Peak:\s*(-?[\d.]+)/.exec(summary)?.[1]) };
+}
+
+/**
+ * Loudness for social: -14 LUFS with peaks held under -1 dBTP, the picture copied untouched. A video without sound is
+ * left as it is. It's one steady gain: ffmpeg's loudnorm rides the level whenever peaks are in the way, which flattens a
+ * track that builds.
+ */
+export async function master(file: string, kind: ExportKind = "mp4"): Promise<{ lufs: number; peak: number } | undefined> {
+  const before = await loudness(file);
+  if (!Number.isFinite(before.lufs) || before.lufs < -69) return undefined; // silent
+  const most = Number.isFinite(before.peak) ? CEILING_DB - before.peak + MAX_LIMITING_DB : Infinity;
+  let gain = Math.min(-14 - before.lufs, most);
+  // The limiter takes a little loudness back; make it up once.
+  const trial = await loudness(file, masterFilter(gain));
+  if (Number.isFinite(trial.lufs)) gain = Math.min(gain + Math.max(0, -14 - trial.lufs), most);
   const tmp = file.replace(/(\.\w+)$/, ".mastering$1");
-  const af =
-    `loudnorm=I=-14:TP=-1.5:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true,` +
-    "aresample=192000,alimiter=limit=0.84:attack=1:release=60:level=false,aresample=48000";
   // The picture as it was; the sound in what suits the container.
   const audio = { mp4: ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"], hevc: ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"], prores: ["-c:a", "pcm_s24le"], alpha: ["-c:a", "pcm_s24le"], webm: ["-c:a", "libopus", "-b:a", "192k"], gif: [], wav: ["-c:a", "pcm_s24le"], mp3: ["-c:a", "libmp3lame", "-b:a", "320k"] }[kind];
-  await run("ffmpeg", ["-y", "-v", "error", "-i", file, ...(EXPORT_KINDS[kind].video ? ["-c:v", "copy"] : ["-vn"]), "-af", af, ...audio, tmp], { maxBuffer: 1 << 24 });
+  await run("ffmpeg", ["-y", "-v", "error", "-i", file, ...(EXPORT_KINDS[kind].video ? ["-c:v", "copy"] : ["-vn"]), "-af", masterFilter(gain), ...audio, tmp], { maxBuffer: 1 << 24 });
   renameSync(tmp, file);
-  const after = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], { maxBuffer: 1 << 24 }).catch((err: { stderr?: string }) => ({ stderr: err.stderr ?? "" }));
-  const summary = after.stderr.slice(after.stderr.lastIndexOf("Summary"));
-  return { lufs: Number(/I:\s*(-?[\d.]+)/.exec(summary)?.[1]), peak: Number(/Peak:\s*(-?[\d.]+)/.exec(summary)?.[1]) };
+  return loudness(file);
 }
 
 /** Several stills of a cut (or of `project`, a stand-in cut) in one go, as JPEG files in `dir`, in order. */

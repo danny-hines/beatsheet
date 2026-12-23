@@ -5,6 +5,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { AbsoluteFill } from "remotion";
 import { cleanWord } from "@beatsheet/schema";
+import { Stage, type StageTone } from "./stage.tsx";
 import { clamp01, ease, prog, rand, shakeAt, springAt, useAt, useLook, useScene, type At } from "./scene.tsx";
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -74,6 +75,7 @@ export function Background({ bg }: { bg?: string }) {
   if (bg === "paper-grid") return <Paper grid />;
   if (bg === "ink") return <Ink />;
   if (bg === "blueprint") return <Blueprint />;
+  if (bg === "stage" || bg.startsWith("stage-")) return <Stage tone={bg === "stage" ? undefined : (bg.slice(6) as StageTone)} />;
   return <Solid color={bg} />;
 }
 

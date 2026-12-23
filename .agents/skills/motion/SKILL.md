@@ -7,7 +7,16 @@ description: Design and build scenes in beatsheet, the shots that aren't footage
 
 Footage proves something is real; designed scenes explain it and make it memorable. The ones that make people stop are unmistakably *this* project's: its brand, its product's real parts and numbers, one visual idea that comes from what it is, finished with the restraint of a good motion designer. Scenes assembled from stock pieces in a stock style look like every other generated video, however well they move.
 
-## First, a design system for this project
+## First, the vibe
+
+Before the design system, decide what kind of film this is. A vibe says which pieces belong together (transitions, type animations, typefaces, devices, backgrounds, sounds), the pace, and what to leave out. `search_ingredients` lists the vibes, and `vibe: "<id>"` gives one in full with its pieces.
+
+- **Polished product demo** (`product-demo`): software, apps, launches, website heroes. Read [vibes/product-demo.md](vibes/product-demo.md) and work from it.
+- **Anything else:** no vibe is written for it yet, so work from the design system below. `search_ingredients` still says what each transition and piece is for and what to avoid it for.
+
+When a brief sits between two, pick one: half of each is neither. Take only pieces that belong to the vibe, and give each a reason. Two or three kinds of transition carry a whole video.
+
+## Then, a design system for this project
 
 Before any scene, decide how this video looks, from the project's own material, the way a designer starts a brand film. It starts with the look (`/look`), which titles, captions, scenes and the footage's grade all draw with:
 
@@ -34,7 +43,9 @@ Write the design system down as `DESIGN.md` with `write_scene` (a few lines on e
 
 The few moments that carry the video (the hook, the reveal, the "what's inside", the payoff, the end card) get scenes written for this project with `write_scene`, from its real parts, numbers, screens and photos, in its design system.
 
-The kit (`kit:…`) is for quick utility shots (a simple stat, a quote, a phone showing the site) and for sketching an idea before writing the real one. Its pieces take the project's look, but its layouts are the same in every project: if most designed shots are kit scenes, the video looks like every other beatsheet video, and `review_cut` says so.
+A vibe's own pieces (`kit:Type`, `kit:Device`, the stages and the transitions that move both shots) are made to carry a video of that kind, with the project's own words and screens in them. Write a scene when the idea needs something they don't do.
+
+The rest of the kit (`kit:…`) is for quick utility shots (a simple stat, a quote, a phone showing the site) and for sketching an idea before writing the real one. Its pieces take the project's look, but its layouts are the same in every project: if most designed shots are kit scenes, the video looks like every other beatsheet video, and `review_cut` says so.
 
 ## Designing one scene
 
@@ -43,7 +54,7 @@ Read [pitfalls.md](pitfalls.md) before coding a SaaS/product/brand motion sequen
 1. **Design backwards from the ending:** lock the final brand/CTA end card first (completely still for the last 1.0–1.5s, centered by visible ink bbox), then design the hook and middle beats so everything builds inevitably toward it.
 2. **Numbered storyboard gate (in `BEATS.md`):** before writing complex TSX, sketch a compact table (`# | Anchor | VO / Text | Visual & Motion | → Transition into Next`) so transitions are planned rather than patched with cross-dissolves.
 3. **The one idea,** in a sentence: what should someone understand or feel here? Think of three ways to show it and pick the one that could belong *only* to this project.
-4. **Build it** in the design system: background, picture, a few words of type, then details. Export pure **`events(props, duration, ctx)`** returning `{ name, t }[]` derived from your scene's exact timing constants so `/sfx` cues can bind via `{ "kind": "scene-event", "shot": "<id>", "event": "<name>" }` (never break sync when re-timing!).
+4. **Build it** in the design system: background, picture, a few words of type, then details. Export pure **`events(props, duration, ctx)`** (or `<Export>Events`, one per scene, when a file holds several) returning `{ name, t }[]` derived from your scene's exact timing constants so `/sfx` cues can bind via `{ "kind": "scene-event", "shot": "<id>", "event": "<name>" }` (never break sync when re-timing!).
 5. **Look at it** with `frame` at four moments: before anything lands, mid-move, just settled, and the last frame.
 6. **Critique it** against the checklist below and the Above-Board check in [pitfalls.md](pitfalls.md), and fix the weakest thing at least once for every hero scene.
 
@@ -68,6 +79,13 @@ Read [pitfalls.md](pitfalls.md) before coding a SaaS/product/brand motion sequen
   "content": { "kind": "coded", "component": "scenes/Inside.tsx#Inside", "props": { "at": "six" } },
   "captions": false }
 ```
+
+## Blender show kits
+
+- For a recurring sequence, call `list_show_kits` with the project. Match the kit direction and scene role to the brief. Use `insert_show_scene` with the reviewed `kit`, `version`, `scene`, a `start` anchor and a project `screen` asset for a display. Set `from` in seconds for a recording. Set `alignEvent` to place a named event on the anchor, such as Side A’s `cover` over a cut. For several placements in one edit, use `apply_show_kit` with `placements`. Leave room on both sides of each anchor in every format. After insertion, `scene-event` anchors can cue other shots and sounds. Use `swap_blender_screen` to change one placement.
+- For a new 3D scene, check `render_blender` with `status: true`. Work from original designs or source files the creator can share. Use a reference to describe motion, framing and pacing. Leave episode graphics out of the render and any packed source. Begin with a proof. Select an existing `camera`, adjust `materials` by name with #RRGGBB values on unlinked Principled base colors and set `transparent: true` for an overlay. Use `pack: true` on the final to keep an editable .blend with the shot.
+- To replace one flat display, point `screen` in **render_blender** at its Blender object. For Side A’s phone use `{"object":"Glass","width":2.6,"height":5.48888,"z":0.056}` with camera `Landscape` or `Portrait`, frames 1–60 at 30 fps (Side A v2). The dimensions are in local XY, centered on (0, 0, z), facing +Z. Keep the surface facing the camera and visible. Use a separate foreground layer for anything passing in front of it. Use timeline markers or explicit `events` with names and absolute Blender frame numbers. Check the opening, the fastest movement, the landing and the last frame in every format.
+- Pass the final render ids as `assets` to **insert_show_scene**. Group matching camera angles with the same event times and supply an image or recording id as `screen`. A project keeps its own files. Only if asked to publish, use `save_show_scene` with the shot, scene name, role and a new kit name or a reviewed personal kit id and version. The library omits the replacement. Check anything baked into the files before sharing.
 
 ## The scene API
 
@@ -106,7 +124,7 @@ import { useScene, useLook, prog, springAt, shakeAt, ease, rand, /* pieces: */ P
 - **One idea per scene,** with a few words of type, big. The narration says the rest.
 - **Layer it:** a background, then the picture, then type, then labels and details, each in the design system. Overlays on a track above footage (the motif, a frame, a label) tie footage and scenes together.
 - **Mark chapters** with a change the design system defines (the background shifts, the highlight changes), the same way every time.
-- **When a moment earns a hit,** give it weight once: the movement, an envelope-aligned sound cue (call `search_sfx` to pick from 327 built-in CC0 studio sounds + local SFX folders, using `align: "sync"` for curated built-in sync points, `"peak"` on whooshes, `"end"` on risers/reverse-whooshes, `pitch` variation across staggered clicks or tuned `tone-step-1..5`, bound to `scene-event` anchors exported from `events()`), and maybe a flash. Then let the next shots breathe.
+- **When a moment earns a hit,** give it weight once: the movement, an envelope-aligned sound cue (call `search_sfx`, and prefer a recording from the footage or a local SFX folder: the built-in one-shots are synthesised, and their whooshes and typing sound it; use `align: "sync"` for curated built-in sync points, `"peak"` on whooshes, `"end"` on risers/reverse-whooshes, `pitch` variation across staggered clicks or tuned `tone-step-1..5`, bound to `scene-event` anchors exported from `events()`), and maybe a flash. Then let the next shots breathe.
 - **Shape-morph transitions & monotonic motion:** prefer carrying a hero shape across a cut (8% anticipation squash → expand into incoming background → 93%→100% settle) over generic cross-dissolves; keep camera curves monotonic (no unintended overshoot/reversals) and cover ~80% of hero travel fast, then drift slowly for the rest of the beat. See [pitfalls.md](pitfalls.md) for canvas shadow scaling, ≥2.5u grid lines, 24fps posterisation, and vector-overlay cursors.
 - **Use what's real.**
   - `import_file` the product's CAD (STL, GLB) for an exploded view;
@@ -137,6 +155,8 @@ import { useScene, useLook, prog, springAt, shakeAt, ease, rand, /* pieces: */ P
 - Blueprint looks: a `Blueprint` background with `new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: 0xffffff }))` instead of solid meshes.
 
 ## Check it
+
+**Movement first, with `motion_strip`:** closely spaced frames of a transition (`into: "<shot>"`) or a shot, with how much changes between them. Stills can't show a jump, a dead stop, or a transition with nothing behind it. Do every transition and every camera move.
 
 `frame` at a few moments of each designed shot: before things land, mid-move and settled. Look for:
 - type cut off at the edges;

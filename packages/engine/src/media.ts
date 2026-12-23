@@ -3,7 +3,7 @@
  * photos, posters and filmstrips for thumbnails, and an average colour for placeholders. Renders use the originals.
  */
 import { execFile, spawn } from "node:child_process";
-import { filmFrames, PEAK_RATE } from "@beatsheet/schema";
+import { filmFrames, PEAK_RATE, type Asset } from "@beatsheet/schema";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -56,9 +56,19 @@ export function hardwareProxy(platform: NodeJS.Platform = process.platform): { d
   return { decode: ["-hwaccel", "videotoolbox"], encode: ["-c:v", "h264_videotoolbox", "-b:v", "3M", "-g", "15"] };
 }
 
-/** Short side 720, 30 fps, keyframe every 15 frames. Hardware encode, with a software fallback. */
-export function makeVideoProxy(src: string, out: string): Promise<void> {
-  const scale = "fps=30,scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'";
+/** Blender plates keep their exact frame cadence for tracking, and their alpha for compositing. */
+export function makeVideoProxy(src: string, out: string, blender?: Asset["blender"]): Promise<void> {
+  const scale = blender
+    ? "scale='if(gt(iw,ih),-2,min(iw,720))':'if(gt(iw,ih),min(ih,720),-2)'"
+    : "fps=30,scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'";
+  if (blender?.transparent) {
+    // FFmpeg's default VP9 decoder discards alpha. A ready-made transparent WebM is already a browser proxy.
+    if (/\.webm$/i.test(src)) return makeOnce(out, (tmp) => ffmpeg(["-i", src, "-an", "-c:v", "copy", tmp]));
+    return makeOnce(out, (tmp) => ffmpeg([
+      "-i", src, "-vf", scale, "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
+      "-crf", "24", "-b:v", "0", "-g", "15", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", tmp,
+    ]));
+  }
   const audio = ["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart"];
   return makeOnce(out, async (tmp) => {
     try {
@@ -114,9 +124,12 @@ export function makeFullPicture(src: string, out: string): Promise<void> {
   return makeOnce(out, async (tmp) => void (await sharp(await pictureBytes(src)).rotate().jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toFile(tmp)));
 }
 
-/** A screen-sized, upright JPEG of a photo (browsers can't show HEIC, and 50 MP photos scrub badly). */
+/** A screen-sized, upright JPEG of a photo, or PNG for transparent plates. */
 export function makeImageProxy(src: string, out: string): Promise<void> {
-  return makeOnce(out, async (tmp) => void (await sharp(await pictureBytes(src)).rotate().resize({ width: 1920, height: 1920, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 82 }).toFile(tmp)));
+  return makeOnce(out, async (tmp) => {
+    const image = sharp(await pictureBytes(src)).rotate().resize({ width: 1920, height: 1920, fit: "inside", withoutEnlargement: true });
+    await (out.endsWith(".png") ? image.png() : image.jpeg({ quality: 82 })).toFile(tmp);
+  });
 }
 
 export function makePoster(src: string, out: string, kind: "video" | "image", duration?: number): Promise<void> {
@@ -129,13 +142,14 @@ export function makePoster(src: string, out: string, kind: "video" | "image", du
 /** Eight evenly spaced frames side by side: what the agent looks at to log a clip without watching it. */
 export function makeStrip(src: string, out: string, duration: number, frames = 8): Promise<void> {
   const step = Math.max(0.1, duration / frames);
-  return makeOnce(out, (tmp) => ffmpeg(["-i", src, "-vf", `fps=1/${step.toFixed(3)},scale=-2:180,tile=${frames}x1`, "-frames:v", "1", "-q:v", "5", tmp]));
+  // Keep the final partial interval, including clips shorter than a single sampling interval.
+  return makeOnce(out, (tmp) => ffmpeg(["-i", src, "-vf", `fps=1/${step.toFixed(3)}:eof_action=pass,scale=-2:180,tile=${frames}x1`, "-frames:v", "1", "-q:v", "5", tmp]));
 }
 
 /** The timeline's filmstrip: a small frame every few seconds (filmFrames says how often), side by side. */
 export function makeFrames(src: string, out: string, duration: number): Promise<void> {
   const { step, count } = filmFrames(duration);
-  return makeOnce(out, (tmp) => ffmpeg(["-i", src, "-vf", `fps=1/${step},scale=-2:72,tile=${count}x1`, "-frames:v", "1", "-q:v", "6", tmp]));
+  return makeOnce(out, (tmp) => ffmpeg(["-i", src, "-vf", `fps=1/${step}:eof_action=pass,scale=-2:72,tile=${count}x1`, "-frames:v", "1", "-q:v", "6", tmp]));
 }
 
 /**

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@beatsheet/schema": "*",
+    "@remotion/media": "4.0.535",
     "react": "^19.3.0",
     "remotion": "4.0.535",
     "three": "^0.186.1"

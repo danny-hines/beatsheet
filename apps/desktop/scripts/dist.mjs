@@ -124,7 +124,7 @@ const carry = (path) => {
 
 carryBuilt("apps/desktop/dist");
 carryBuilt("apps/studio/dist");
-for (const dir of ["native", "py", "sfx", "comfy"]) carry(`packages/engine/${dir}`);
+for (const dir of ["native", "py", "sfx", "comfy", "show-kits"]) carry(`packages/engine/${dir}`);
 carry("examples");
 // What the workspace is given (workspace.ts): the instructions, the recipes, and the files they point at.
 carry("LICENSE");

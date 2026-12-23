@@ -4,6 +4,7 @@ import { useState } from "react";
 import { actions, useProject } from "../store";
 import { openBrandEditor } from "../brands";
 import { GraphicControls } from "./BrandGraphic";
+import { BlenderControls } from "./ShowKits";
 import { TextField } from "./ui";
 import { StyleSelect } from "./Cast";
 import { GradeControls } from "./GradeControls";
@@ -63,8 +64,8 @@ export function SceneProps({ shot }: { shot: Shot }) {
         <span>Scene</span>
         <span className="mono small">{c.component}</span>
       </div>
-      <GraphicControls key={shot.id} shot={shot} />
-      {c.brandFields === undefined && <TextField
+      {c.component === "kit:BlenderScene" ? <BlenderControls key={shot.id} shot={shot} /> : <GraphicControls key={shot.id} shot={shot} />}
+      {c.component !== "kit:BlenderScene" && c.brandFields === undefined && <TextField
         disabled={locked}
         multiline
         value={JSON.stringify(c.props ?? {}, null, 2)}

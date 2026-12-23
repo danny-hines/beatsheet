@@ -21,6 +21,7 @@ import {
   SFX_SECONDS,
   subjectAt,
   subjectFocus,
+  transitionOverlap,
   versionAt,
   type Asset,
   type Captions as CaptionSettings,
@@ -43,6 +44,10 @@ import { useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode
 import { AbsoluteFill, Audio, continueRender, delayRender, Freeze, getRemotionEnvironment, Img, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
 import { Grain, SceneContext, type SceneInfo } from "./kit/index.tsx";
 import { GradeDefs, gradeFilter, Vignette } from "./grade.tsx";
+import { Handover } from "./handover.tsx";
+import { devicePose, screenBox, type ScreenBox } from "./kit/device-pose.ts";
+import { timedMoves, type DeviceProps } from "./kit/device.tsx";
+import { wordTime } from "./kit/scene.tsx";
 import { RenderingInsert, SceneComponent } from "./runtime.tsx";
 
 export type MediaQuality = "proxy" | "original";
@@ -168,17 +173,23 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
         const list = tl.shots.filter((r) => r.track === track.id && Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start);
         return list.map((r, k) => {
           const shot = shots.get(r.id)!;
-          // The next shot dissolving in: this one carries on under it for as long as the dissolve takes.
-          const next = list[k + 1] && shots.get(list[k + 1]!.id);
-          const tail = next?.transition?.kind === "dissolve" && Math.abs(list[k + 1]!.start - r.end) < 0.01 ? dissolveSeconds(next) : 0;
+          // The next shot coming in with a move they share: this one carries on under it for as long as that takes.
+          const meets = (a: ResolvedShot | undefined, b: ResolvedShot | undefined) => !!a && !!b && Math.abs(b.start - a.end) < 0.01;
+          const next = meets(r, list[k + 1]) ? shots.get(list[k + 1]!.id) : undefined;
+          const tail = transitionOverlap(next);
+          const before = meets(list[k - 1], r) ? list[k - 1] : undefined;
+          const fmt = project.formats.find((x) => x.id === format) ?? project.formats[0]!;
+          const screenOf = (into: Shot | undefined, from: ResolvedShot | undefined) => (into?.transition?.kind === "expand" && typeof into.transition.from !== "object" && from ? deviceScreen(shots.get(from.id), from, tl, fmt.width, fmt.height) : undefined);
           return (
             // Premounting loads and seeks each shot's media a second early, so cuts don't stall playback.
             <Sequence key={r.id} from={f(r.start)} durationInFrames={Math.max(1, f(r.end + tail) - f(r.start))} premountFor={fps} name={`${r.id} ${shot.label ?? ""}`}>
-              <Placed shot={shot}>
-                <Entrance shot={shot} r={r} assets={assets} format={format} underlay={underlay}>
-                  <ShotView shot={shot} r={r} track={track} assets={assets} base={mediaBase} quality={quality} muteClips={hasMusic} format={format} underlay={underlay} scene={scene} loud={loudnessOf(project, track.id, solo)} tail={tail} />
-                </Entrance>
-              </Placed>
+              <Handover shot={shot} into={!!before} next={next} leavesAt={f(r.end) - f(r.start)} screen={screenOf(shot, before)} nextScreen={screenOf(next, r)}>
+                <Placed shot={shot}>
+                  <Entrance shot={shot} r={r} assets={assets} format={format} underlay={underlay}>
+                    <ShotView shot={shot} r={r} track={track} assets={assets} base={mediaBase} quality={quality} muteClips={hasMusic} format={format} underlay={underlay} scene={scene} loud={loudnessOf(project, track.id, solo)} tail={tail} />
+                  </Entrance>
+                </Placed>
+              </Handover>
             </Sequence>
           );
         });
@@ -219,9 +230,11 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
       {tl.sfx.map((x) => {
         if (!Number.isFinite(x.t) || sfx.muted) return null;
         const a = assets.get(x.sound);
-        const src = a ? assetUrl(mediaBase, a, "original") : isBuiltinSfx(x.sound) ? `${mediaBase}/sfx/${x.sound}` : undefined;
-        if (!src) return null;
+        const file = a ? assetUrl(mediaBase, a, "original") : isBuiltinSfx(x.sound) ? `${mediaBase}/sfx/${x.sound}` : undefined;
+        if (!file) return null;
         const pitch = x.pitch && x.pitch > 0 ? x.pitch : 1;
+        // The engine resamples it: `playbackRate` would stretch the sound in time and leave its pitch where it was.
+        const src = pitch === 1 ? file : `${file}?rate=${pitch}`;
         const natural = (a?.duration ?? SFX_SECONDS[x.sound as keyof typeof SFX_SECONDS] ?? 2) / pitch;
         const startSec = Math.max(0, x.t);
         const durSec =
@@ -237,9 +250,10 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
           <Sequence key={x.id} from={f(startSec)} durationInFrames={durFrames} name={`sound ${x.id}`}>
             <Audio
               src={src}
-              trimBefore={x.trimStart ? f(x.trimStart * pitch) : undefined}
-              playbackRate={pitch !== 1 ? pitch : undefined}
+              trimBefore={x.trimStart ? f(x.trimStart) : undefined}
               loop={x.type === "bed" ? true : undefined}
+              // Its fades and dips run over the whole bed, not again each time the sound loops.
+              loopVolumeCurveBehavior="extend"
               volume={hasDynamicGain ? (fr) => sfxGainAt(x, fr, durFrames, fps, baseGain) : baseGain}
               onError={mediaError(`sound ${x.sound}`)}
             />
@@ -249,6 +263,17 @@ export const BeatsheetVideo: React.FC<VideoProps> = ({ project, format, mediaBas
     </AbsoluteFill>
   );
 };
+
+/** Where a kit:Device shot's display is as the shot ends, for the next one to grow out of. */
+function deviceScreen(shot: Shot | undefined, r: ResolvedShot, tl: Timeline, width: number, height: number): ScreenBox | undefined {
+  const c = shot?.content;
+  if (c?.kind !== "coded" || c.component !== "kit:Device") return undefined;
+  const props = sceneProps(c.props, shot!.knobs) as DeviceProps;
+  const words = tl.lines.flatMap((l) => l.words.map((w) => ({ w: w.w, s: w.s - r.start, e: w.e - r.start, line: l.id })));
+  const kind = props.kind ?? "laptop";
+  const moves = timedMoves(props.moves, (w, nth) => wordTime(words, w, nth, r.end - r.start));
+  return screenBox(kind, devicePose({ kind, view: props.view, moves, drift: props.drift, aspect: width / height }, r.end - r.start), width, height);
+}
 
 /**
  * How loud the music plays at time t: full, or `level` (0.35 unless the cut says) while the narration speaks, easing
@@ -389,7 +414,7 @@ export function underlayFinder(project: Project, tl: Timeline): FindUnderlay {
   };
 }
 
-type SceneEnv = { project: Project; look: Look; tl: Pick<Timeline, "lines" | "beats">; assets: Map<string, Asset>; base: string; quality: MediaQuality; format: string; codeVersion?: string };
+type SceneEnv = { project: Project; look: Look; tl: Pick<Timeline, "lines" | "beats">; assets: Map<string, Asset>; base: string; quality: MediaQuality; format: string; codeVersion?: string; preview?: boolean };
 
 function ShotView(props: {
   shot: Shot;
@@ -434,16 +459,17 @@ function CodedShot({ component, props, knobs, grade, r, env, fallback }: {
       start: r.start,
       duration: r.end - r.start,
       format: env.format,
+      preview: env.preview,
       look: env.look,
       brand: env.project.brand,
       words,
       beats,
       assets: env.assets,
-      assetUrl: (id: string) => {
+      assetUrl: (id: string, quality?: "original") => {
         const a = env.assets.get(id);
         // Even in the studio use the exact artwork. Photo proxies can flatten transparency.
         const logo = id === env.look.logo || Object.values(env.project.brand?.logos ?? {}).includes(id);
-        return a ? assetUrl(env.base, a, logo ? "original" : env.quality) : "";
+        return a ? assetUrl(env.base, a, logo || quality === "original" ? "original" : env.quality) : "";
       },
       fileUrl: (path: string) => `${env.base}/scene-file/${path.split("/").map(encodeURIComponent).join("/")}`,
       props: sceneProps(props, knobs),
@@ -489,6 +515,8 @@ function previewFonts(look: Look, scope: string): Look {
 export type BrandPreviewProps = {
   project: Project;
   mediaBase: string;
+  /** Exact length in seconds, before the preview player rounds up to whole frames. */
+  duration?: number;
   component: string;
   props?: Record<string, unknown>;
   knobs?: Shot["knobs"];
@@ -497,17 +525,17 @@ export type BrandPreviewProps = {
 
 /** A single graphic in a Player, using the same scene, fonts and clock as the timeline.
  * The preview never plays the project's soundtrack or requires a shot to be inserted. */
-export function BrandPreview({ project, mediaBase, component, props, knobs, codeVersion }: BrandPreviewProps) {
+export function BrandPreview({ project, mediaBase, component, props, knobs, codeVersion, duration }: BrandPreviewProps) {
   const { width, height, fps, durationInFrames } = useVideoConfig();
   const scope = useId().replace(/\W/g, "");
   const look = useMemo(() => previewFonts(brandLook(project), scope), [project, scope]);
   const assets = useMemo(() => new Map(project.assets.map((a) => [a.id, a])), [project.assets]);
   const format = project.formats.find((f) => f.width === width && f.height === height)?.id ?? (height > width ? "vertical" : "horizontal");
-  const env: SceneEnv = { project, assets, look, format, base: mediaBase, codeVersion, quality: "proxy", tl: { lines: [], beats: [] } };
+  const env: SceneEnv = { project, assets, look, format, base: mediaBase, codeVersion, quality: "proxy", preview: true, tl: { lines: [], beats: [] } };
   return (
     <>
       <LookFonts look={look} base={mediaBase} />
-      <CodedShot key={component} component={component} props={props} knobs={knobs} r={{ start: 0, end: durationInFrames / fps }} env={env} />
+      <CodedShot key={component} component={component} props={props} knobs={knobs} r={{ start: 0, end: duration ?? durationInFrames / fps }} env={env} />
     </>
   );
 }
@@ -831,7 +859,7 @@ export const dissolveSeconds = (shot: Shot) => Math.max(0.05, shot.transition?.d
 
 /**
  * A clip's sound level, frame by frame from its shot's start: its own volume and its track's, its volume keys, its
- * fades, and dissolves (fading up as it dissolves in, and away over `tail` as the next one dissolves in over it).
+ * fades, and shared transitions (fading up as it comes in, and away over `tail` as the next one takes over).
  */
 export function clipVolume(shot: Shot, r: ResolvedShot, loud: Loudness, fps: number, tail = 0): number | ((fr: number) => number) | undefined {
   const c = shot.content;
@@ -839,7 +867,7 @@ export function clipVolume(shot: Shot, r: ResolvedShot, loud: Loudness, fps: num
   const fadeIn = c.kind === "clip" ? c.fadeIn : undefined;
   const fadeOut = c.kind === "clip" ? c.fadeOut : undefined;
   const keys = keyed(shot.keys, "volume");
-  const dissolve = shot.transition?.kind === "dissolve" ? dissolveSeconds(shot) : 0;
+  const dissolve = transitionOverlap(shot);
   const len = r.end - r.start;
   if (!fadeIn && !fadeOut && !keys && !dissolve && !tail) return level === 1 ? undefined : level;
   return (fr: number) => {

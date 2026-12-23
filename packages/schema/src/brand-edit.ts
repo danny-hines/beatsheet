@@ -4,7 +4,8 @@ import { resolveTimeline } from "./resolve.ts";
 import type { Anchor, BrandGraphic, Project, Shot, Track } from "./types.ts";
 
 /** Place an independent copy without overwriting footage or changing a chain on another track. */
-export function insertBrandGraphic(p: Project, graphic: BrandGraphic, start: Anchor): Shot {
+export function insertBrandGraphic(p: Project, graphic: BrandGraphic, start: Anchor, options?: { lane: string; appendAtEnd?: boolean }): Shot {
+  const laneLabel = options?.lane ?? "Brand graphics";
   if (p.stages.assemble.locked || p.stages.craft.locked) throw new Error("Unlock assembly and craft before adding graphics.");
   const duration = graphic.duration ?? 4;
   if (!(duration > 0 && Number.isFinite(duration))) throw new Error("Set a positive graphic duration.");
@@ -15,7 +16,7 @@ export function insertBrandGraphic(p: Project, graphic: BrandGraphic, start: Anc
   const makeTrack = (kind: "picture" | "overlay"): Track => {
     let key = "graphics";
     for (let i = 2; p.tracks.some((t) => t.id === key); i++) key = "graphics-" + i;
-    return { id: key, kind, label: "Brand graphics" };
+    return { id: key, kind, label: laneLabel };
   };
   let track = empty ? (first ?? makeTrack("picture")) : makeTrack("overlay");
   const shot: Shot = {
@@ -35,7 +36,19 @@ export function insertBrandGraphic(p: Project, graphic: BrandGraphic, start: Anc
     captions: graphic.captions,
   };
   const trial = { ...p, tracks: p.tracks.includes(track) ? p.tracks : [...p.tracks, track], shots: [...p.shots, shot] };
-  const timelines = p.formats.map((f) => resolveTimeline(trial, f.id));
+  let timelines = p.formats.map((f) => resolveTimeline(trial, f.id));
+  // With no music, voice or explicit end defining length, an insertion exactly at the end
+  // can extend a picture sequence. Bind to the previous shot, avoiding an end → end cycle.
+  const last = first && p.shots.filter((s) => s.track === first.id).at(-1);
+  const append = options?.appendAtEnd && first && last && !last.only && !p.end && !p.voice?.lines.length && !p.music?.cues.length
+    && timelines.every((tl) => Math.abs((tl.shots.find((s) => s.id === id)?.start ?? NaN) - tl.duration) < 1e-6);
+  if (append && first && last) {
+    if (first.locked || first.hidden) throw new Error("The main picture track is locked or hidden.");
+    track = first;
+    shot.track = first.id;
+    shot.start = { kind: "shot", shot: last.id, edge: "end" };
+    timelines = p.formats.map((f) => resolveTimeline({ ...trial, tracks: p.tracks }, f.id));
+  }
   for (const tl of timelines) {
     const r = tl.shots.find((x) => x.id === id);
     if (!r || !Number.isFinite(r.start) || r.start < 0 || !(r.start < tl.duration)) {
@@ -47,9 +60,9 @@ export function insertBrandGraphic(p: Project, graphic: BrandGraphic, start: Anc
   }
   // Reuse a lane only when it holds independent graphics in the same order in all formats.
   let before: string | undefined;
-  if (!empty) {
+  if (!empty && !append) {
     for (const lane of p.tracks) {
-      if (lane.kind !== "overlay" || lane.hidden || lane.locked || lane.label !== "Brand graphics") continue;
+      if (lane.kind !== "overlay" || lane.hidden || lane.locked || lane.label !== laneLabel) continue;
       const others = p.shots.filter((s) => s.track === lane.id);
       if (others.some((s) => s.locked || !s.start || !s.duration || s.only)) continue;
       const positions = timelines.map((tl) => {

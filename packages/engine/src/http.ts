@@ -9,7 +9,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node
 import { promisify } from "node:util";
 import { compTakes, EXPORT_KINDS, PEAK_RATE, resolveTimeline, SFX_CATALOG, SFX_CATEGORIES, slugify, VideoRef, type Brief, type CleanStrength, type CutSpec, type ExportKind, type ReangleBeat, type Rect, type RestoreSteps, type Spine, type TakeSlice } from "@beatsheet/schema";
 import { createHash } from "node:crypto";
-import { makeFrames, makeFullPicture, makePeaks, needsConverting } from "./media.ts";
+import { makeFrames, makeFullPicture, makePeaks, makeVideoProxy, needsConverting } from "./media.ts";
 import { cancelInstall, checkComfy, COMFY_DEFAULT, comfyUrl, connectComfy, disconnectComfy, installModels, installStatus, OWN_WORKFLOWS, recheckComfy } from "./comfy.ts";
 import { cancelToolInstall, installTool, removeTool, toolStatus, type ToolId } from "./fixtools.ts";
 
@@ -61,6 +61,7 @@ import {
 } from "./sounds.ts";
 import { addRecording, incomingPath, type RecordingKind } from "./record.ts";
 import { BrandConflictError, brandMediaFile, deleteBrand, detachBrand, importBrand, listBrands, saveBrand } from "./brands.ts";
+import { importShowScene, listShowKits, saveShowScene, showMediaFile, ShowKitConflictError } from "./show-kits.ts";
 import { MAX_BRAND_FILE, uploadBrandFile } from "./brand-files.ts";
 import { listVoices, previewFile, setVoiceSettings } from "./voices.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject, visionStatus, type CutOutOptions } from "./subjects.ts";
@@ -1625,6 +1626,21 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
       return json(res, 400, { error: said(err) });
     }
   }
+  if (section === "show-kits" && req.method === "GET") return json(res, 200, { kits: listShowKits() });
+  if (section === "projects" && id && action === "show-kit" && req.method === "POST") {
+    try {
+      const opts = JSON.parse(await readBody(req));
+      const { project, version } = loadProject(id, opts.cut);
+      if (opts.baseVersion !== version) throw new ConflictError(version);
+      if (opts.cut && project.cut.id !== opts.cut) throw new Error("No such cut.");
+      if (parts[3] === "import") return json(res, 200, importShowScene(project, opts));
+      if (parts[3] === "save") return json(res, 200, { kit: saveShowScene(project, opts) });
+      return json(res, 400, { error: "Unknown show kit action." });
+    } catch (err) {
+      if (err instanceof ConflictError || err instanceof InvalidProjectError || err instanceof NoProjectError) throw err;
+      return json(res, err instanceof ShowKitConflictError ? 409 : 400, { error: said(err) });
+    }
+  }
   if (section === "brands" && req.method === "GET") return json(res, 200, listBrands(id, !!id));
   if (section === "brands" && id === "inspect" && req.method === "POST") {
     try {
@@ -2002,8 +2018,33 @@ async function api(req: IncomingMessage, res: ServerResponse, parts: string[], p
   json(res, 404, { error: "not found" });
 }
 
+/** The sound at the speed a cue's `pitch` asks for (`?rate=`). */
+async function atRate(req: IncomingMessage, file: string): Promise<string> {
+  const rate = Number(new URL(req.url ?? "", "http://local").searchParams.get("rate"));
+  return rate ? (await import("./audio.ts")).resampled(file, rate) : file;
+}
+
 async function media(req: IncomingMessage, res: ServerResponse, parts: string[]) {
   const [id, what, ...rest] = parts;
+  if (id === "_shows" && what) {
+    // Previews can combine a library plate with a project recording and project fonts.
+    const project = rest[0] === "project" && rest[1] && isProjectId(rest[1]) ? rest[1] : undefined;
+    const path = project ? rest.slice(2) : rest;
+    const [type, key, quality] = path;
+    if (type === "asset" && key) {
+      const result = showMediaFile(what, key);
+      if (result) {
+        const { asset, file, dir } = result;
+        if (quality === "proxy" && asset.kind === "video" && asset.blender?.transparent && !file.endsWith(".webm")) {
+          await ensureCached({ sources: [] }, dir, asset);
+          return sendFile(req, res, cachePaths(dir, asset.id, true).proxy);
+        }
+        return sendFile(req, res, file);
+      }
+    }
+    if (project && (type === "asset" || type === "file" || type === "project-file")) return media(req, res, [project, ...path]);
+    return json(res, 404, { error: "Show kit media not found." });
+  }
   if (id === "_brands" && what) {
     const [kind, ...path] = rest;
     const ref = kind === "asset" ? path[0] : kind === "project-file" || kind === "file" ? path.join("/") : undefined;
@@ -2027,11 +2068,22 @@ async function media(req: IncomingMessage, res: ServerResponse, parts: string[])
     const [assetId, kind] = rest;
     const a = project.assets.find((x) => x.id === assetId);
     if (!a) return json(res, 404, { error: `no asset ${assetId}` });
-    const c = cachePaths(dir, a.id);
+    const c = cachePaths(dir, a.id, a.blender?.transparent);
     const original = assetPath(project, dir, a);
+    if (kind === "original" && req.url?.includes("rate=")) return sendFile(req, res, await atRate(req, original));
+    // A decoder can request separate byte ranges from the same URL. Don't switch from
+    // the original to a different bitstream halfway through a shot as thumbnails warm up.
+    if (kind === "proxy" && a.kind === "video" && a.blender && existsSync(original)) {
+      if (Math.min(a.width ?? Infinity, a.height ?? Infinity) <= 720 && /\.(mp4|webm)$/i.test(original)) {
+        return sendFile(req, res, original);
+      }
+      await makeVideoProxy(original, c.proxy, a.blender);
+      return sendFile(req, res, c.proxy);
+    }
     // Files added after import (by an agent, say) get their previews the first time one is asked for. One that's being
     // made already (by the import, or another request) is waited for, not made again.
-    const missing = (kind === "poster" && !existsSync(c.poster)) || (kind === "strip" && a.kind === "video" && !existsSync(c.strip));
+    const missing = (kind === "poster" && !existsSync(c.poster)) || (kind === "strip" && a.kind === "video" && !existsSync(c.strip))
+      || (a.blender?.transparent && kind === "image" && !existsSync(c.image));
     if (missing && existsSync(original)) await ensureCached(project, dir, a).catch(() => {});
     if (kind === "sound") {
       const { soundFile } = await import("./clean.ts");
@@ -2117,7 +2169,7 @@ async function media(req: IncomingMessage, res: ServerResponse, parts: string[])
     const name = rest[0] ?? "";
     const file = builtinSfxFile(name);
     if (!file) return json(res, 404, { error: `no sound "${name}"` });
-    return sendFile(req, res, file);
+    return sendFile(req, res, await atRate(req, file));
   }
   json(res, 404, { error: "not found" });
 }

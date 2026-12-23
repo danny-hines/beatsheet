@@ -35,6 +35,7 @@ import {
 import { measureImageTone, type SampleAt } from "./grade.ts";
 import { assetPath, cachePaths, WORKSPACE } from "./paths.ts";
 import { replaceFile } from "./platform.ts";
+import { sceneEventsForProject } from "./scenes.ts";
 import { loadProject } from "./store.ts";
 
 const run = promisify(execFile);
@@ -142,17 +143,20 @@ export async function analyzeReviewVideo(
   const freeze = await ffmpegLog(["-i", video, "-vf", "freezedetect=n=0.004:d=2", "-an", "-f", "null", "-"]);
   const starts = [...freeze.matchAll(/freeze_start: ([\d.]+)/g)].map((m) => Number(m[1]));
   const lengths = [...freeze.matchAll(/freeze_duration: ([\d.]+)/g)].map((m) => Number(m[1]));
-  if (starts.length) {
-    for (const [i, s] of starts.entries()) {
+  // An end card that comes to rest is how a designed cut should finish, so a short hold on its last designed shot is fine.
+  const last = tl.shots.filter((r) => project.tracks.find((t) => t.id === r.track)?.kind === "picture" && Number.isFinite(r.end)).sort((a, b) => a.end - b.end).at(-1);
+  const endCard = project.shots.find((x) => x.id === last?.id)?.content.kind === "coded";
+  const holds = starts.map((s, i) => ({ s, len: lengths[i] ?? span - s })).filter(({ s, len }) => !(endCard && len <= 3.5 && from + s >= last!.start && from + s + len >= tl.duration - 0.1));
+  if (holds.length) {
+    for (const { s, len } of holds) {
       const cutAt = from + s;
-      const len = lengths[i] ?? span - s;
       const shots = tl.shots.filter((r) => r.start < cutAt + len && r.end > cutAt && project.tracks.find((t) => t.id === r.track)?.kind === "picture").map((r) => r.id);
       const msg = `Nothing moves for ${len.toFixed(1)}s at ${formatTime(cutAt)}${shots.length ? ` (${shots.join(", ")})` : ""}: cut sooner, add motion (content.motion), or put something on top.`;
       notes.push(msg);
       checks.push({ id: "freeze-hold", category: "motion", status: "WARN", shot: shots[0], at: cutAt, summary: `Static frame for ${len.toFixed(1)}s at ${formatTime(cutAt)}`, detail: shots.join(", ") || undefined });
     }
   } else {
-    checks.push({ id: "freeze-hold", category: "motion", status: "PASS", summary: "No static freezes ≥ 2s" });
+    checks.push({ id: "freeze-hold", category: "motion", status: "PASS", summary: starts.length ? "No static freezes ≥ 2s, apart from the end card coming to rest" : "No static freezes ≥ 2s" });
   }
 
   // 2. Unintentional blank/black gaps (>= 0.4s inside the cut; ignores brief <0.5s fade at start/end).
@@ -375,7 +379,7 @@ export async function buildContinuitySheet(
 export async function reviewCut(projectId: string, opts: { cut?: string; format?: string; from?: number; to?: number; shots?: string[]; storyboard?: boolean } = {}): Promise<Review> {
   const { project, dir: projDir } = loadProject(projectId, opts.cut);
   const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
-  const tl = resolveTimeline(project, fmt.id);
+  const tl = resolveTimeline(project, fmt.id, { sceneEvents: await sceneEventsForProject(projectId, project, fmt.id) });
   const { from, to, ranged } = reviewRange(tl, opts);
   const kept = reviewPaths(projDir, project.cut.id, fmt.id, ranged ? { from, to } : undefined);
   const dir = join(tmpdir(), `beatsheet-review-${process.pid}-${Date.now().toString(36)}`);
@@ -568,7 +572,8 @@ export async function reviewCut(projectId: string, opts: { cut?: string; format?
 /** What the project itself says about the design of its designed shots. */
 export function designChecks(p: Project): string[] {
   const out: string[] = [];
-  const coded = p.shots.filter((s) => s.content.kind === "coded");
+  // Blender plates carry their own rendered art direction and can recur by design across episodes.
+  const coded = p.shots.filter((s) => s.content.kind === "coded" && s.content.component !== "kit:BlenderScene");
   const titled = coded.length || p.shots.some((s) => s.content.kind === "text") || !!p.captions;
   if (titled && !Object.keys(brandLook(p).colors ?? {}).length)
     out.push(
@@ -576,11 +581,13 @@ export function designChecks(p: Project): string[] {
     );
   if (!coded.length) return out;
   const component = (s: (typeof coded)[number]) => (s.content.kind === "coded" ? s.content.component : "");
-  const own = coded.filter((s) => !component(s).startsWith("kit:"));
+  // A vibe's pieces hold the project's own words and screens and are meant to recur; the rest of the kit is stock.
+  const pieces = new Set(["kit:Type", "kit:Device"]);
+  const own = coded.filter((s) => !component(s).startsWith("kit:") || pieces.has(component(s)));
   if (coded.length >= 3 && !own.length)
     out.push(`All ${coded.length} designed shots are stock kit scenes. The moments that carry the video (the hook, the reveal, the end card) should be scenes written for this project with write_scene, in its own design system; keep the kit for quick utility shots.`);
   const uses = new Map<string, string[]>();
-  for (const s of coded) if (component(s).startsWith("kit:")) uses.set(component(s), [...(uses.get(component(s)) ?? []), s.id]);
+  for (const s of coded) if (component(s).startsWith("kit:") && !pieces.has(component(s))) uses.set(component(s), [...(uses.get(component(s)) ?? []), s.id]);
   for (const [name, ids] of uses)
     if (ids.length >= 3) out.push(`${name} is used ${ids.length} times (${ids.join(", ")}): vary them, or make it a deliberate recurring device in the project's own style.`);
   const loud = p.shots.filter((s) => ["slam", "glitch", "flash", "whip"].includes(s.transition?.kind ?? "")).map((s) => s.id);
@@ -771,7 +778,7 @@ export async function storyboardSheet(
 ): Promise<StoryboardSheetResult> {
   const { project, dir: projDir } = loadProject(projectId, opts.cut);
   const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
-  const tl = resolveTimeline(project, fmt.id);
+  const tl = resolveTimeline(project, fmt.id, { sceneEvents: await sceneEventsForProject(projectId, project, fmt.id) });
   const pictureTracks = new Set(project.tracks.filter((t) => t.kind === "picture").map((t) => t.id));
   const shotsById = new Map(project.shots.map((s) => [s.id, s]));
   const assetsById = new Map(project.assets.map((a) => [a.id, a]));
@@ -1061,7 +1068,7 @@ async function resolveCompareFrame(
 export async function compareFrames(projectId: string, opts: CompareFramesRequest): Promise<CompareFramesResult> {
   const { project, dir: projDir } = loadProject(projectId, opts.cut);
   const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
-  const tl = resolveTimeline(project, fmt.id);
+  const tl = resolveTimeline(project, fmt.id, { sceneEvents: await sceneEventsForProject(projectId, project, fmt.id) });
 
   let pairs: ComparePairSpec[] = opts.pairs ? [...opts.pairs] : [];
   if (!pairs.length && opts.asset && opts.version) {

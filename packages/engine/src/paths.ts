@@ -137,11 +137,11 @@ export const faceTrackPath = (dir: string, assetId: string) => join(dir, "media"
 export const originalPath = (project: HasSources, dir: string, a: Asset) => mediaPath(project, dir, a.path, a.source);
 
 /** Derived files for an asset, all under the project's .cache folder. */
-export function cachePaths(dir: string, assetId: string) {
+export function cachePaths(dir: string, assetId: string, transparent = false) {
   const c = join(dir, ".cache");
   return {
-    proxy: join(c, "proxy", `${assetId}.mp4`),
-    image: join(c, "image", `${assetId}.jpg`),
+    proxy: join(c, "proxy", `${assetId}.${transparent ? "webm" : "mp4"}`),
+    image: join(c, "image", `${assetId}.${transparent ? "png" : "jpg"}`),
     /** A full-size JPEG of a photo browsers can't show (HEIC), for finished exports. */
     full: join(c, "full", `${assetId}.jpg`),
     poster: join(c, "poster", `${assetId}.jpg`),

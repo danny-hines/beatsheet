@@ -4,15 +4,22 @@
  */
 import { AbsoluteFill } from "remotion";
 import { Brand } from "./brand.tsx";
+import { BlenderScene } from "./blender.tsx";
 import { Background, Blueprint, Chip, Counter, Flash, Glitch, Grain, GridLines, Ink, isLight, Kicker, Paper, Pop, Rise, ScanLine, Shake, Slam, Solid, Stamp, Title, Typewriter, Viewfinder } from "./parts.tsx";
 import { Callouts, Cards, Code, Grid, Media, Phone, Polaroids, Quote, readable, Split, ThreeCanvas } from "./media.tsx";
 import { ClayHead, type ClayHeadProps } from "./clayhead.tsx";
 import { Previs, type PrevisProps } from "./previs.tsx";
 import { ScreenInsert, type ScreenInsertMode, type ScreenInsertProps } from "./screen.tsx";
 import { useLook, useScene } from "./scene.tsx";
+import { Device, type DeviceProps } from "./device.tsx";
+import { Stage } from "./stage.tsx";
+import { Type, type TypeProps } from "./type.tsx";
 
 export * from "./scene.tsx";
+export { Device, Stage, Type };
+export type { DeviceProps, TypeProps };
 export { Brand, type BrandProps } from "./brand.tsx";
+export { BlenderScene, type BlenderSceneProps } from "./blender.tsx";
 export { Background, Blueprint, Callouts, Cards, Chip, ClayHead, Code, Counter, Flash, Glitch, Grain, Grid, GridLines, Ink, isLight, Kicker, Media, Paper, Phone, Polaroids, Pop, Previs, Quote, readable, Rise, ScanLine, ScreenInsert, Shake, Slam, Solid, Split, Stamp, ThreeCanvas, Title, Typewriter, Viewfinder };
 export type { CalloutPoint, CardItem, ThreeContext } from "./media.tsx";
 export type { ClayHeadProps, PrevisProps, ScreenInsertMode, ScreenInsertProps };
@@ -70,6 +77,10 @@ const Overlay = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const KIT: Record<string, React.FC<any>> = {
   Brand,
+  BlenderScene,
+  Type,
+  Device,
+  Stage: ({ tone, glow }: Parameters<typeof Stage>[0]) => <Stage tone={tone} glow={glow} />,
   Title,
   Words,
   Slam: Words,

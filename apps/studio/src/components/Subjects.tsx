@@ -296,7 +296,8 @@ export async function followBox(projectId: string, assetId: string, at: number, 
 }
 
 const LOOK_OPTIONS = ["", "mono", "mono-dim", "dim", "blur", "warm", "cool", "faded"];
-const ENTRANCE_OPTIONS = ["", "dissolve", "pop", "fade", "slide-up", "zoom", "whip", "flash", "wipe", "glitch", "blur", "slam"];
+const ENTRANCE_OPTIONS = ["", "dissolve", "push", "through", "expand", "pop", "fade", "slide-up", "zoom", "whip", "flash", "wipe", "glitch", "blur", "slam"];
+const ENTRANCE_NAMES: Record<string, string> = { "": "Cut", through: "Fly through", expand: "Expand" };
 const EFFECT_LABEL: Record<ClipEffect["kind"], string> = { blur: "Blur", label: "Name tag", spotlight: "Spotlight" };
 
 /**
@@ -331,11 +332,23 @@ export function ShotLook({ shot }: { shot: Shot }) {
           >
             {ENTRANCE_OPTIONS.map((o) => (
               <option key={o} value={o}>
-                {o ? o[0]!.toUpperCase() + o.slice(1).replace("-", " ") : "Cut"}
+                {ENTRANCE_NAMES[o] ?? o[0]!.toUpperCase() + o.slice(1).replace("-", " ")}
               </option>
             ))}
           </select>
         </label>
+        {shot.transition?.kind === "push" && (
+          <label title="Which way both shots travel">
+            Going
+            <select value={shot.transition.direction ?? "left"} onChange={(e) => editShot((s) => s.transition && void (s.transition.direction = e.target.value as "left" | "right" | "up" | "down"))}>
+              {["left", "right", "up", "down"].map((o) => (
+                <option key={o} value={o}>
+                  {o[0]!.toUpperCase() + o.slice(1)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <MotionSelect shot={shot} />
         {c.kind === "clip" && p.assets.some((x) => x.version?.of === c.asset) && (
           <label title="A restored version of the clip shows in its place where it covers the shot; the sound stays the clip's">

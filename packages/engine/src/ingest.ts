@@ -363,7 +363,7 @@ export async function ensureCached(project: { sources: Project["sources"] }, dir
   // Old video plays from its copy, which everything else (the previews too) is then made from.
   if (a.playable) await makePlayable(originalPath(project, dir, a), playablePath(dir, a.id), a.playable);
   const src = assetPath(project, dir, a);
-  const c = cachePaths(dir, a.id);
+  const c = cachePaths(dir, a.id, a.blender?.transparent);
   // Cut-outs keep their transparency: the file itself plays (it's small already), and only thumbnails are made.
   if (a.cutout) {
     await makePoster(src, c.poster, a.kind === "video" ? "video" : "image", a.duration);
@@ -371,8 +371,8 @@ export async function ensureCached(project: { sources: Project["sources"] }, dir
     return;
   }
   if (a.kind === "video") {
-    await makeVideoProxy(src, c.proxy);
-    await makePoster(c.proxy, c.poster, "video", a.duration);
+    await makeVideoProxy(src, c.proxy, a.blender);
+    await makePoster(c.proxy, c.poster, "video", a.blender?.frames === 1 ? 0 : a.duration);
     await makeStrip(c.proxy, c.strip, a.duration ?? 1);
   } else if (a.kind === "image") {
     await makeImageProxy(src, c.image);
@@ -393,6 +393,7 @@ export async function addAsset(
     tags?: string[];
     rating?: number;
     provenance?: Asset["provenance"];
+    blender?: Asset["blender"];
     cutout?: Asset["cutout"];
     version?: Asset["version"];
     angle?: Asset["angle"];
@@ -405,20 +406,22 @@ export async function addAsset(
   const kind: Asset["kind"] = info.kind === "image" ? "image" : info.kind === "video" ? "video" : meta.tags?.includes("voice") ? "voice" : meta.tags?.includes("sfx") ? "sfx" : "audio";
   const audioMarkers = kind === "sfx" || kind === "audio" ? await computeAudioMarkers(path) : undefined;
   const { doc, dir } = loadFile(id);
+  const plate = kind === "video" ? meta.blender : undefined;
   const asset: Asset = {
     id: meta.id ? freeAssetId(meta.id, new Set(doc.assets.map((a) => a.id))) : assetId(basename(path), kind, info.capturedAt, new Set(doc.assets.map((a) => a.id))),
     kind,
     path,
     label: meta.label ?? basename(path, extname(path)),
-    duration: info.duration,
+    duration: plate ? plate.frames / plate.fps : info.duration,
     width: info.width,
     height: info.height,
-    fps: info.fps,
+    fps: plate?.fps ?? info.fps,
     capturedAt: meta.capturedAt,
     tags: meta.tags,
     rating: meta.rating,
     ...(audioMarkers ? { audioMarkers } : {}),
     provenance: meta.provenance ?? { source: "generated", createdAt: new Date().toISOString() },
+    ...(meta.blender ? { blender: meta.blender } : {}),
     cutout: meta.cutout,
     version: meta.version,
     ...(meta.angle ? { angle: meta.angle } : {}),

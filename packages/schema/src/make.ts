@@ -2514,6 +2514,8 @@ export function isAssetReferenced(file: Pick<ProjectFile, "assets" | "brief" | "
       const c = s.content;
       if (c.kind === "clip") {
         if (c.asset === assetId || c.version === assetId) return true;
+      } else if (c.kind === "coded" && c.component === "kit:BlenderScene") {
+        if (c.props?.screen === assetId || (Array.isArray(c.props?.plates) && c.props.plates.some((plate) => plate?.asset === assetId))) return true;
       } else if (c.kind === "generated") {
         if (
           c.take === assetId ||
