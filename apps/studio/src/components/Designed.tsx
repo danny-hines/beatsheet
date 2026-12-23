@@ -4,7 +4,7 @@ import { useState } from "react";
 import { actions, useProject } from "../store";
 import { openBrandEditor } from "../brands";
 import { GraphicControls } from "./BrandGraphic";
-import { BlenderControls } from "./ShowKits";
+import { BlenderControls } from "./BlenderScene";
 import { TextField } from "./ui";
 import { StyleSelect } from "./Cast";
 import { GradeControls } from "./GradeControls";

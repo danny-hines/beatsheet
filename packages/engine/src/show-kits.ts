@@ -22,7 +22,6 @@ const Save = z.object({
   shot: text, sceneName: text, role: text,
   kit: text.optional(), version: text.optional(), name: text.optional(), direction: text.optional(),
 });
-export class ShowKitConflictError extends Error {}
 
 function personalKits() {
   if (!existsSync(manifest())) return [];
@@ -44,7 +43,7 @@ function writeKits(kits: ShowKit[]) {
 
 function current(kits: ShowKit[], id: string, version?: string) {
   const kit = kits.find((k) => k.id === id);
-  if (!kit || kit.version !== version) throw new ShowKitConflictError("The show kit changed. Reopen Show kits and review the latest version.");
+  if (!kit || kit.version !== version) throw new Error("The show kit changed. List the show kits again and review the latest version.");
   return kit;
 }
 
@@ -68,14 +67,6 @@ function stored(kit: ShowKit, name: string, source = false) {
   const file = inside(dir, join(dir, name));
   if (!kit.builtin && fingerprint(file) !== basename(name, extname(name))) throw new Error("A show kit file has changed.");
   return file;
-}
-
-/** Only registered images and movies can be previewed. Source files are local to the library and project. */
-export function showMediaFile(kitId: string, assetId: string) {
-  if (!/^[a-z0-9-]+$/.test(assetId)) return undefined;
-  const kit = listShowKits().find((k) => k.id === kitId);
-  const a = kit?.assets.find((a) => a.id === assetId);
-  return kit && a ? { file: stored(kit, a.path), asset: a, dir: kit.builtin ? builtinRoot : root() } : undefined;
 }
 
 /** Copy only the selected scene. The caller adds its records and the shot together as a single undoable edit. */
