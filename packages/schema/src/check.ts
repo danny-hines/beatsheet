@@ -1,4 +1,5 @@
 /** Loading and integrity checks: schema validation plus the cross-references a schema can't express. */
+import { BlenderSceneProps, checkBlenderMedia } from "./show-kit.ts";
 import { cutView, upgrade } from "./cuts.ts";
 import { brandAssetIds, brandGraphics, graphicFields } from "./brand.ts";
 import { CAST_ID, lookAssets } from "./make.ts";
@@ -157,6 +158,15 @@ export function checkCut(p: Project): CheckIssue[] {
     anchor(`${path}.start`, s.start);
     anchor(`${path}.end`, s.end);
     const c = s.content;
+    if (c.kind === "coded" && c.component === "kit:BlenderScene") {
+      try {
+        const props = BlenderSceneProps.parse(c.props);
+        // Anchored shot lengths are checked at render time for the active format.
+        checkBlenderMedia(p.assets, props, s.duration);
+      } catch (e) {
+        add(path + ".content.props", e instanceof Error ? e.message : String(e));
+      }
+    }
     if (c.kind === "clip") {
       if (!ids.assets.has(c.asset)) add(path, `unknown asset "${c.asset}"`);
       anchor(`${path}.content.sync.at`, c.sync?.at);

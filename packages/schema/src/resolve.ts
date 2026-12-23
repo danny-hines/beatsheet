@@ -5,6 +5,7 @@
  * everything that does resolve and flag what doesn't.
  */
 import { builtinSfxEntry, SFX_MARKERS } from "./sfx.ts";
+import { BlenderEvents } from "./types.ts";
 import type { Anchor, Asset, Line, MusicCue, Project, SfxAlign, SfxSoundName, Shot } from "./types.ts";
 
 export type Diagnostic = { where: string; message: string };
@@ -316,7 +317,9 @@ export function resolveTimeline(project: Project, formatId?: string, opts?: Reso
         case "scene-event": {
           const s = shotById.get(a.shot);
           if (!s) throw new ResolveError(`no shot "${a.shot}" in the ${format} cut`);
-          const list = opts?.sceneEvents?.[a.shot];
+          const c = s.content;
+          const list = opts?.sceneEvents?.[a.shot] ?? (c.kind === "coded" && c.component === "kit:BlenderScene"
+            ? BlenderEvents.safeParse(c.props?.events).data : undefined);
           const hit = list?.find((ev) => ev.name === a.event);
           if (!hit || !Number.isFinite(hit.t)) throw new ResolveError(`shot "${a.shot}" has no scene event "${a.event}"`);
           const rel = a.quant ? Math.ceil(hit.t * a.quant - EPS) / a.quant : hit.t;

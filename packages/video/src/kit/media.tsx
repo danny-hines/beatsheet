@@ -419,6 +419,9 @@ export function ThreeCanvas<S>({
           camera.updateProjectionMatrix();
           camera.lookAt(sphere.center);
         };
+        // Headless Chrome 157 can abort a render ("Page crashed!") when a shape's sizes are whole numbers the first time
+        // and fractions later: V8 trips over the change in the sizes three keeps. Starting with fractions avoids it.
+        new THREE.PlaneGeometry(0.5, 0.5);
         const ctx: ThreeContext = { THREE, scene, camera, renderer, width: s.width, height: s.height, file: s.file, toScreen, fit };
         const state = await setup(ctx);
         if (!gone) setReady({ state, ctx });

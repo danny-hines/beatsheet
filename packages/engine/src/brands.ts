@@ -4,23 +4,18 @@
  */
 import { createHash } from "node:crypto";
 import {
-  closeSync,
-  constants,
-  copyFileSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { basename, extname, join, resolve, sep } from "node:path";
 import { buildSync } from "esbuild";
 import { z } from "zod";
 import { Asset, Brand, brandAssetIds, remapBrandAssets, slugify } from "@beatsheet/schema";
+import { copyLibraryFile, fingerprint as fileDigest } from "./library-files.ts";
 import { ensureCached } from "./ingest.ts";
 import { libraryDir, type CastLibrarySyncStatus } from "./library.ts";
 import { assetPath, expandHome, RESOURCES, samePath } from "./paths.ts";
@@ -74,27 +69,9 @@ function checkVersion(entry: Entry | undefined, expected?: string) {
   if (expected && expected !== entry?.version) throw new BrandConflictError("This brand changed in the library. Review its latest version and try again.");
 }
 
-// Hash only the files the brand uses. Stream long clips in bounded chunks, and skip rehashing unchanged
-// files when the studio reopens the library.
-const hashes = new Map<string, { stamp: string; digest: string }>();
 function fingerprint(file: string): string {
   if (!existsSync(file)) throw new Error(`Missing brand file: ${file}`);
-  const s = statSync(file);
-  if (!s.isFile()) throw new Error(`Expected a file at ${file}`);
-  const stamp = [s.mtimeMs, s.ctimeMs, s.size, s.ino].join(":");
-  const cached = hashes.get(file);
-  if (cached?.stamp === stamp) return cached.digest;
-  const h = createHash("sha256");
-  const fd = openSync(file, "r");
-  try {
-    const buffer = Buffer.allocUnsafe(Math.min(s.size, 1024 * 1024));
-    for (let n; (n = readSync(fd, buffer)); ) h.update(buffer.subarray(0, n));
-  } finally {
-    closeSync(fd);
-  }
-  const digest = h.digest("hex").slice(0, 24);
-  hashes.set(file, { stamp, digest });
-  return digest;
+  return fileDigest(file);
 }
 
 /** Every stored path is generated, including paths in a reloaded manifest. Never follow a library-supplied path outside its directory. */
@@ -109,17 +86,7 @@ function checkedFile(dir: string, name: string): string {
 type Files = Map<string, string | Uint8Array>;
 function copy(files: Files, name: string, dir: string, relative = name): string {
   const source = files.get(name) ?? checkedFile(root(), name);
-  const dest = join(dir, relative);
-  mkdirSync(dirname(dest), { recursive: true });
-  if (!inside(realpathSync(dir), realpathSync(dirname(dest)))) throw new Error(`Brand file outside the destination: ${name}`);
-  if (!existsSync(dest)) {
-    if (typeof source === "string") copyFileSync(source, dest, constants.COPYFILE_EXCL);
-    else writeFileSync(dest, source, { flag: "wx" });
-  }
-  if (!inside(realpathSync(dir), realpathSync(dest)) || fingerprint(dest) !== basename(name, extname(name))) {
-    throw new Error(`A conflicting file exists at ${dest}`);
-  }
-  return dest;
+  return copyLibraryFile(source, dir, relative);
 }
 
 /** Compile project-local imports into an editable JS module. Nothing from a scene is executed here.

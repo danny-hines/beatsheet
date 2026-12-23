@@ -291,6 +291,9 @@ const GRAPHIC_CARD_KIT_COMPONENTS = new Set([
   "kit:Paper",
   "kit:Ink",
   "kit:Blueprint",
+  "kit:Type",
+  "kit:Device",
+  "kit:Stage",
 ]);
 
 function isVisualShot(shot: Project["shots"][number] | undefined): boolean {

@@ -8,7 +8,8 @@
  * cameras.
  */
 import type { CSSProperties } from "react";
-import { AbsoluteFill, Img, OffthreadVideo } from "remotion";
+import { AbsoluteFill, Img } from "remotion";
+import { SyncedVideo } from "./synced-video.tsx";
 import { interpolateQuad, quadMatrix3d, type QuadCorners, type TrackedQuadKey } from "@beatsheet/schema";
 import { Background } from "./parts.tsx";
 import { clamp01, ease, useLook, useScene } from "./scene.tsx";
@@ -321,13 +322,7 @@ export function ScreenInsert({
           {resolvedMode === "asset" ? (
             a ? (
               a.kind === "video" ? (
-                <OffthreadVideo
-                  src={s.asset(a.id)}
-                  muted
-                  trimBefore={Math.round(from * s.fps)}
-                  style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-                  pauseWhenBuffering
-                />
+                <SyncedVideo src={s.asset(a.id)} fit="cover" trimBefore={Math.round(from * s.fps)} />
               ) : (
                 <Img
                   src={s.asset(a.id)}

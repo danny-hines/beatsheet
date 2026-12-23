@@ -5,17 +5,19 @@
  *      shot as a Realism Route camera blockout (`shot.content.camera`) with frame 1 extracted for board/still restyling.
  *   2. `proof` — renders 1 frame at target Cycles/EEVEE settings and measures exact render time + estimated sequence
  *      ETA (`frameRenderSec * totalFrames`), flagging when a render farm (`pack: true`) beats local rendering.
- *   3. `final` — renders full-resolution Cycles (GPU Metal/CUDA/OptiX with CPU fallback) or EEVEE sequence to H.264
- *      MP4 imported via `addAsset`, or packs all textures/HDRIs into a self-contained `.blend` for a render farm.
+ *   3. `final` — renders a Cycles or EEVEE sequence to MP4 or transparent ProRes. Reusable scenes can also carry
+ *      a packed `.blend`, frame-accurate surface projections and named events, without baking in episode footage.
  */
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { BlenderRenderData, frozen, resolveTimeline, ScreenKey, type Asset, type Project, type SceneEvent, type TrackedQuadKey } from "@beatsheet/schema";
+import { z } from "zod";
 import { addAsset } from "./ingest.ts";
 import { expandHome, sourceRoot, WORKSPACE } from "./paths.ts";
-import { IS_WINDOWS, replaceFile } from "./platform.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import { readSettings, updateSettings } from "./settings.ts";
 import { loadProject, updateProject } from "./store.ts";
 
@@ -33,6 +35,10 @@ export type BlenderStatus = {
 
 export type BlenderRenderMode = "animatic" | "proof" | "final";
 export type BlenderEngine = "EEVEE" | "CYCLES" | "WORKBENCH";
+
+export const BlenderScreen = BlenderRenderData.shape.surface.unwrap();
+export const BlenderMaterials = BlenderRenderData.shape.materials.unwrap();
+export const BlenderMarker = z.object({ name: z.string().trim().min(1), frame: z.number().int() });
 
 export type BlenderRenderOpts = {
   cut?: string;
@@ -60,6 +66,16 @@ export type BlenderRenderOpts = {
   width?: number;
   height?: number;
   fps?: number;
+  /** Flat display in the object's local XY plane, centered on (0, 0, z), facing local +Z. */
+  screen?: z.infer<typeof BlenderScreen>;
+  /** Override the active camera, including camera switches on timeline markers. */
+  camera?: string;
+  /** Named Principled BSDF materials to recolor from sRGB hex values. */
+  materials?: Record<string, string>;
+  /** Render transparent film to RGBA PNG or ProRes 4444. */
+  transparent?: boolean;
+  /** Named absolute Blender frames. Explicit names override the corresponding timeline markers. */
+  events?: { name: string; frame: number }[];
   /** Cycles compute preference ("GPU" auto-enables Metal/CUDA/OptiX with CPU fallback; "CPU" forces CPU). */
   device?: "GPU" | "CPU";
   /** Pack all external textures/HDRIs into a self-contained `.blend` under `made/blender/` for a render farm. */
@@ -99,6 +115,9 @@ export type BlenderRenderResult = {
   firstFrameAssetId?: string;
   /** Self-contained packed `.blend` path when `pack: true`. */
   packedBlendFile?: string;
+  /** Normalized screen coordinates (TL, TR, BR, BL) and marker times in seconds from frameStart. */
+  trackCorners?: TrackedQuadKey[];
+  events?: SceneEvent[];
   /** How the result was attached to `shot`, if requested. */
   attached?: { shot: string; as: "blockout" | "take" };
 };
@@ -140,12 +159,12 @@ export async function findBlender(customPath?: string): Promise<string | undefin
   const configured = customPath?.trim() || process.env.BEATSHEET_BLENDER?.trim() || readSettings().blender?.path?.trim();
   if (configured) {
     const expanded = expandHome(configured);
-    if (existsSync(expanded)) return expanded;
     // Allow macOS `.app` bundle path directly.
     if (expanded.endsWith(".app")) {
       const inner = join(expanded, "Contents", "MacOS", "Blender");
       if (existsSync(inner)) return inner;
     }
+    if (existsSync(expanded)) return expanded;
     if (customPath?.trim()) return undefined;
   }
   for (const cand of standardBlenderCandidates()) {
@@ -232,7 +251,82 @@ export type BlenderDriverConfig = {
   device: "GPU" | "CPU";
   outputPrefix: string;
   packedBlendPath?: string;
-};
+  metadataPath?: string;
+} & Pick<BlenderRenderOpts, "screen" | "camera" | "materials" | "transparent">;
+
+/** Input values are data even when a Blender object or material name contains Python punctuation. */
+function sceneOverrides(cfg: BlenderDriverConfig): string {
+  const overrides = {
+    camera: BlenderRenderData.shape.camera.parse(cfg.camera),
+    materials: cfg.materials && BlenderMaterials.parse(cfg.materials),
+    screen: cfg.screen && BlenderScreen.parse(cfg.screen),
+  };
+  return `import json
+overrides = json.loads(${JSON.stringify(JSON.stringify(overrides))})
+if "camera" in overrides:
+  cam = scene.objects.get(overrides["camera"])
+  if not cam or cam.type != "CAMERA":
+    raise ValueError("Missing Blender camera: " + overrides["camera"])
+  for marker in scene.timeline_markers:
+    if marker.camera: marker.camera = None
+  scene.camera = cam
+if not scene.camera:
+  raise ValueError("This Blender scene has no camera")
+
+def linear(channel):
+  x = int(channel, 16) / 255
+  return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+for name, color in overrides.get("materials", {}).items():
+  material = bpy.data.materials.get(name)
+  if not material:
+    raise ValueError("Missing Blender material: " + name)
+  if not material.node_tree: material.use_nodes = True
+  inputs = [n.inputs["Base Color"] for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED" and not n.inputs["Base Color"].is_linked]
+  if not inputs:
+    raise ValueError("Expected an unlinked Principled Base Color on " + name)
+  rgb = [linear(color[i:i+2]) for i in (1,3,5)]
+  for socket in inputs:
+    socket.default_value = rgb + [socket.default_value[3]]
+  material.diffuse_color = rgb + [material.diffuse_color[3]]`;
+}
+
+/** Project evaluated transforms (including parent motion, camera constraints and animated lenses).
+ * Changing the order, clipping the points to the frame or sampling a proxy at 30 fps would break a corner pin.
+ */
+function projectScreen(cfg: BlenderDriverConfig): string {
+  if (!cfg.metadataPath) return "";
+  const first = cfg.mode === "proof" ? cfg.proofFrame : cfg.frameStart;
+  const last = cfg.mode === "proof" ? cfg.proofFrame : cfg.frameEnd;
+  return `metadata_path = ${JSON.stringify(cfg.metadataPath)}
+metadata = {"markers": [{"name": m.name, "frame": m.frame} for m in scene.timeline_markers if m.name.strip()]}
+surface = overrides.get("screen")
+if surface:
+  from bpy_extras.object_utils import world_to_camera_view
+  from mathutils import Vector
+  obj = scene.objects.get(surface["object"])
+  if not obj:
+    raise ValueError("Missing Blender screen object: " + surface["object"])
+  w, h, z = surface["width"] / 2, surface["height"] / 2, surface.get("z", 0)
+  points = [Vector((x, y, z)) for x, y in [(-w,h),(w,h),(w,-h),(-w,-h)]]
+  keys = []
+  for frame in range(${first}, ${last + 1}):
+    scene.frame_set(frame)
+    deps = bpy.context.evaluated_depsgraph_get()
+    camera = scene.camera.evaluated_get(deps)
+    if camera.data.type not in ("PERSP", "ORTHO"):
+      raise ValueError("Screen tracking requires a perspective or orthographic camera")
+    matrix = obj.evaluated_get(deps).matrix_world
+    quad = [world_to_camera_view(scene, camera, matrix @ p) for p in points]
+    if any(p.z <= 0 for p in quad):
+      raise ValueError("Screen behind camera at frame " + str(frame))
+    if any((q-p).to_2d().cross((r-q).to_2d()) >= 0 for p,q,r in zip(quad,quad[1:]+quad[:1],quad[2:]+quad[:2])):
+      raise ValueError("Screen is edge-on or facing away at frame " + str(frame))
+    keys.append({"t": (frame - scene.frame_start) / ${cfg.fps}, "corners": [[p.x, 1-p.y] for p in quad]})
+  metadata["trackCorners"] = keys
+  scene.frame_set(${first})
+with open(metadata_path, 'w', encoding='utf-8') as file:
+  json.dump(metadata, file, allow_nan=False)`;
+}
 
 /**
  * Generates the self-contained Python driver passed via `--python` to Blender headless.
@@ -248,9 +342,15 @@ export function buildBlenderDriverScript(cfg: BlenderDriverConfig): string {
     `scene.render.resolution_x = ${Math.max(64, Math.round(cfg.width))}`,
     `scene.render.resolution_y = ${Math.max(64, Math.round(cfg.height))}`,
     "scene.render.resolution_percentage = 100",
-    `scene.render.fps = ${Math.max(1, Math.round(cfg.fps))}`,
+    `scene.render.fps = ${Math.ceil(cfg.fps)}`,
+    `scene.render.fps_base = ${Math.ceil(cfg.fps) / cfg.fps}`,
+    "scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1.0",
+    "scene.render.use_border = False",
+    "scene.render.use_file_extension = True",
+    `scene.render.film_transparent = ${cfg.transparent ? "True" : "False"}`,
     "scene.render.image_settings.file_format = 'PNG'",
     "scene.render.image_settings.color_mode = 'RGBA'",
+    "scene.frame_step = 1",
     `scene.frame_start = ${cfg.frameStart}`,
     `scene.frame_end = ${cfg.frameEnd}`,
     // Engine setup with Blender 3.x / 4.2+ / 5.x compatibility.
@@ -318,11 +418,16 @@ export function buildBlenderDriverScript(cfg: BlenderDriverConfig): string {
     "if scene.camera is None:",
     "  cams = [o for o in scene.objects if o.type == 'CAMERA']",
     "  if cams: scene.camera = cams[0]",
+    sceneOverrides(cfg),
+    projectScreen(cfg),
     // Optional self-contained render-farm pack.
     ...(cfg.packedBlendPath
       ? [
-          "try: bpy.ops.file.pack_all()",
-          "except Exception: pass",
+          "bpy.ops.file.pack_all()",
+          // Blender includes its own brush preferences in blend_paths, even if the scene contains no brushes.
+          "brushes = os.path.join(bpy.utils.system_resource('DATAFILES'), 'assets', 'brushes') + os.sep",
+          "unpacked = [p for p in bpy.utils.blend_paths(absolute=True, packed=False) if p and not os.path.normpath(p).startswith(brushes)]",
+          "if unpacked: raise ValueError('Blender could not pack all external references: ' + ', '.join(unpacked[:5]))",
           `bpy.ops.wm.save_as_mainfile(filepath=${esc(cfg.packedBlendPath)}, copy=True)`,
         ]
       : []),
@@ -343,11 +448,25 @@ export function buildBlenderDriverScript(cfg: BlenderDriverConfig): string {
 function resolveAllowedPath(project: ReturnType<typeof loadProject>["project"], projDir: string, input: string, kind: string): string {
   const expanded = expandHome(input);
   const full = isAbsolute(expanded) ? resolve(expanded) : resolve(projDir, expanded);
-  const allowedRoots = [projDir, WORKSPACE, ...project.sources.map((s) => sourceRoot(project, projDir, s.id))].map((r) => resolve(r));
-  const inside = allowedRoots.some((r) => full === r || full.startsWith(`${r}/`) || full.startsWith(`${r}\\`));
-  if (!inside) throw new Error(`${kind} path "${input}" is outside the project, sources, and workspace`);
   if (!existsSync(full)) throw new Error(`${kind} file not found: "${input}"`);
-  return full;
+  const real = realpathSync(full);
+  const allowedRoots = [projDir, WORKSPACE, ...project.sources.map((s) => sourceRoot(project, projDir, s.id))];
+  if (!allowedRoots.some((r) => existsSync(r) && real.startsWith(realpathSync(r) + sep))) {
+    throw new Error(`${kind} path "${input}" is outside the project, sources, and workspace`);
+  }
+  return real;
+}
+
+function attachmentTarget(project: Project, id: string, as: "blockout" | "take") {
+  const shot = project.shots.find((s) => s.id === id);
+  if (!shot) throw new Error(`Shot "${id}" not found`);
+  if (frozen(project, shot) || project.stages.assemble.locked || project.stages.craft.locked || (as === "blockout" && project.stages.board.locked)) {
+    throw new Error(`Can't attach to "${id}" because its shot, track or stage is locked`);
+  }
+  if (shot.content.kind !== "placeholder" && shot.content.kind !== "generated" && !(as === "take" && shot.content.kind === "clip")) {
+    throw new Error(`Can't attach a Blender ${as} to a ${shot.content.kind} shot`);
+  }
+  return shot;
 }
 
 /**
@@ -361,25 +480,37 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
   if (!status.ok || !status.path) throw new Error(status.detail);
 
   const { project, dir: projDir } = loadProject(projectId, opts.cut);
+  if (opts.cut && opts.cut !== project.cut.id) throw new Error(`Cut "${opts.cut}" not found`);
   const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
+  if (opts.format && opts.format !== fmt.id) throw new Error(`Format "${opts.format}" not found`);
   const mode: BlenderRenderMode = opts.mode ?? "animatic";
   const clay = Boolean(opts.clay);
   const engine: BlenderEngine = opts.engine ?? (mode === "animatic" ? (clay ? "WORKBENCH" : "EEVEE") : "CYCLES");
   const scale = opts.scale ?? (mode === "animatic" ? 0.5 : 1);
   const width = Math.max(64, Math.round((opts.width ?? fmt.width) * scale / 2) * 2);
   const height = Math.max(64, Math.round((opts.height ?? fmt.height) * scale / 2) * 2);
-  const fps = Math.max(1, Math.round(opts.fps ?? fmt.fps));
+  const fps = z.number().positive().parse(opts.fps ?? fmt.fps);
   const samples = opts.samples ?? (mode === "animatic" ? 16 : engine === "CYCLES" ? 64 : 32);
   const device = opts.device ?? "GPU";
 
-  const targetShot = opts.shot ? project.shots.find((s) => s.id === opts.shot) : undefined;
+  const as = opts.attachAs ?? (clay ? "blockout" : "take");
+  const targetShot = opts.shot && mode !== "proof"
+    ? attachmentTarget(project, opts.shot, as)
+    : project.shots.find((s) => s.id === opts.shot);
   if (opts.shot && !targetShot) throw new Error(`Shot "${opts.shot}" not found`);
 
   const frameStart = Math.max(0, Math.round(opts.frameStart ?? 1));
-  const defaultFrames = Math.max(1, Math.round((targetShot?.duration ?? 3) * fps));
+  const timed = targetShot && resolveTimeline(project, fmt.id).shots.find((s) => s.id === targetShot.id);
+  const duration = timed && Number.isFinite(timed.end - timed.start) && timed.end > timed.start ? timed.end - timed.start : targetShot?.duration;
+  const defaultFrames = Math.max(1, Math.round((duration ?? 3) * fps));
   const frameEnd = Math.max(frameStart, Math.round(opts.frameEnd ?? frameStart + defaultFrames - 1));
   const totalFrames = frameEnd - frameStart + 1;
   const proofFrame = Math.min(frameEnd, Math.max(frameStart, Math.round(opts.frame ?? Math.round((frameStart + frameEnd) / 2))));
+  const markers = z.array(BlenderMarker).parse(opts.events ?? []);
+  if (new Set(markers.map((m) => m.name)).size !== markers.length) throw new Error("Give each Blender event a unique name");
+  for (const marker of markers) {
+    if (marker.frame < frameStart || marker.frame > frameEnd) throw new Error(`Event "${marker.name}" lies outside the render range`);
+  }
 
   const blendFile = opts.blend ? resolveAllowedPath(project, projDir, opts.blend, "Blend") : undefined;
   const scriptFile = opts.script ? resolveAllowedPath(project, projDir, opts.script, "Script") : undefined;
@@ -387,13 +518,17 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
   const baseName = safeSlug(opts.label ?? opts.shot ?? (blendFile ? basename(blendFile, ".blend") : basename(scriptFile!, ".py")));
   const outDir = join(projDir, "made", "blender");
   mkdirSync(outDir, { recursive: true });
-  const packedBlendPath = opts.pack ? join(outDir, `${baseName}-packed.blend`) : undefined;
+  if (!realpathSync(outDir).startsWith(realpathSync(projDir) + sep)) throw new Error("Blender output directory must be inside the project");
 
-  const work = join(tmpdir(), `beatsheet-blender-${process.pid}-${Date.now().toString(36)}`);
+  const work = mkdtempSync(join(tmpdir(), "beatsheet-blender-"));
+  // A rerender with the same label must leave the original media, packed scene and undo history intact.
+  const stem = `${baseName}-${basename(work).slice(-6)}`;
+  const packedBlendPath = opts.pack ? join(outDir, `${stem}-packed.blend`) : undefined;
+  const metadataPath = join(work, "metadata.json");
   const framesDir = join(work, "frames");
-  mkdirSync(framesDir, { recursive: true });
 
   try {
+    mkdirSync(framesDir);
     const outputPrefix = mode === "proof" ? join(framesDir, "proof.png") : join(framesDir, "frame_####");
     const driverFile = join(work, "driver.py");
     writeFileSync(
@@ -411,18 +546,30 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
         proofFrame,
         device,
         outputPrefix,
-        packedBlendPath,
+        packedBlendPath: opts.pack ? join(work, "packed.blend") : undefined,
+        metadataPath,
+        camera: opts.camera,
+        materials: opts.materials,
+        screen: opts.screen,
+        transparent: opts.transparent,
       }),
     );
 
-    const args: string[] = ["--background"];
+    const args: string[] = ["--background", "--disable-autoexec", "--python-exit-code", "1"];
     if (blendFile) args.push(blendFile);
     else args.push("--factory-startup");
     if (scriptFile) args.push("--python", scriptFile);
     args.push("--python", driverFile);
 
     const startedAt = Date.now();
-    await exec(status.path, args, { maxBuffer: 1 << 25, timeout: mode === "final" ? 60 * 60 * 1000 : 10 * 60 * 1000 });
+    try {
+      await exec(status.path, args, { maxBuffer: 1 << 25, timeout: mode === "final" ? 60 * 60 * 1000 : 10 * 60 * 1000 });
+    } catch (error) {
+      const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+      const detail = [stderr, stdout].join("\n").match(/^\w+Error: .+/m)?.[0];
+      if (detail) throw new Error(`Blender: ${detail}`, { cause: error });
+      throw error;
+    }
     const renderSeconds = Math.max(0.01, Math.round(((Date.now() - startedAt) / 1000) * 100) / 100);
     const estimatedTotalSeconds = mode === "proof" ? Math.round(renderSeconds * totalFrames * 10) / 10 : renderSeconds;
     const recommendFarm = estimatedTotalSeconds > 600;
@@ -432,22 +579,55 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
     let proofImage: Buffer | undefined;
     let firstFrameAssetId: string | undefined;
 
-    if (mode === "proof") {
-      // Blender writes `proof.png` (or `proof.png.png` on older versions); locate the first PNG in framesDir.
-      const found = existsSync(outputPrefix)
-        ? outputPrefix
-        : readdirSync(framesDir)
-            .filter((f) => /\.png$/i.test(f))
-            .map((f) => join(framesDir, f))[0];
-      if (!found) throw new Error("Blender completed without writing a proof PNG frame");
-      savedFile = join(outDir, `${baseName}-proof-f${proofFrame}.png`);
-      const tmpDest = `${savedFile}.${process.pid}.tmp`;
-      copyFileSync(found, tmpDest);
-      replaceFile(tmpDest, savedFile);
+    const metadata = z.object({ markers: z.array(BlenderMarker), trackCorners: z.array(ScreenKey).optional() })
+      .parse(JSON.parse(readFileSync(metadataPath, "utf8")));
+    const trackCorners = metadata.trackCorners;
+    const seconds = (f: number) => (f - frameStart) / fps;
+    const proof = mode === "proof";
+    if (opts.screen && (
+      trackCorners?.length !== (proof ? 1 : totalFrames) ||
+      trackCorners.some((k, i) => Math.abs(k.t - seconds(proof ? proofFrame : frameStart + i)) > 1e-6)
+    )) throw new Error("Blender did not export one screen key for each rendered frame");
+    const byName = new Map<string, number>();
+    for (const { name, frame } of [...metadata.markers, ...markers]) {
+      if (frame >= frameStart && frame <= frameEnd) byName.set(name, frame);
+    }
+    const events = byName.size ? Array.from(byName, ([name, frame]) => ({ name, t: seconds(frame) })).sort((a, b) => a.t - b.t) : undefined;
+    function saveRender(source: string, suffix: string) {
+      const file = join(outDir, `${stem}-${suffix}`);
+      copyFileSync(source, file, constants.COPYFILE_EXCL);
+      if (packedBlendPath) copyFileSync(join(work, "packed.blend"), packedBlendPath, constants.COPYFILE_EXCL);
+      return file;
+    }
+    // A proof or extracted still is its own one-frame asset, with a zero-based clock.
+    function renderData(frame?: number): Asset["blender"] {
+      const t = frame === undefined ? undefined : seconds(frame);
+      const keys = t === undefined ? trackCorners : trackCorners?.filter((k) => Math.abs(k.t - t) < 1e-6).map((k) => ({ ...k, t: 0 }));
+      const cues = t === undefined ? events : events?.filter((e) => e.t === t).map((e) => ({ ...e, t: 0 }));
+      return BlenderRenderData.parse({
+        fps,
+        frames: frame === undefined ? totalFrames : 1,
+        frameStart: frame ?? frameStart,
+        camera: opts.camera,
+        surface: opts.screen,
+        materials: opts.materials,
+        transparent: opts.transparent,
+        trackCorners: keys,
+        events: cues?.length ? cues : undefined,
+        blend: packedBlendPath ? `made/blender/${basename(packedBlendPath)}` : undefined,
+      });
+    }
+    const tags = ["blender", engine.toLowerCase(), ...(clay ? ["clay"] : []), ...(opts.transparent ? ["alpha"] : [])];
+    if (proof) {
+      const found = existsSync(outputPrefix) ? outputPrefix : outputPrefix + ".png";
+      if (!existsSync(found)) throw new Error("Blender completed without writing a proof PNG frame");
+      savedFile = saveRender(found, `proof-f${proofFrame}.png`);
       proofImage = readFileSync(savedFile);
       const added = await addAsset(projectId, savedFile, {
+        id: `p-${stem}`,
         label: opts.label ?? `${baseName} · Blender proof (f${proofFrame})`,
-        tags: ["blender", "proof", engine.toLowerCase(), ...(clay ? ["clay"] : [])],
+        tags: [...tags, "proof"],
+        blender: renderData(proofFrame),
         provenance: {
           source: "generated",
           provider: "blender",
@@ -459,39 +639,31 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
       });
       assetId = added.id;
     } else {
-      const pngs = readdirSync(framesDir)
-        .filter((f) => /\.png$/i.test(f))
-        .sort();
-      if (!pngs.length) throw new Error("Blender completed without writing any PNG frames");
-
-      // Assemble rendered PNG frames into a clean H.264 MP4 via ffmpeg.
-      const listFile = join(work, "frames.txt");
-      const frameDur = (1 / fps).toFixed(6);
-      writeFileSync(
-        listFile,
-        pngs.map((f) => `file '${join(framesDir, f).replace(/'/g, "'\\''")}'\nduration ${frameDur}`).join("\n")
-          + `\nfile '${join(framesDir, pngs[pngs.length - 1]!).replace(/'/g, "'\\''")}'\n`,
-      );
-      const mp4Tmp = join(work, `${baseName}.mp4`);
+      const png = (frame: number) => join(framesDir, `frame_${String(frame).padStart(4, "0")}.png`);
+      for (let f = frameStart; f <= frameEnd; f++) {
+        if (!existsSync(png(f))) throw new Error(`Incomplete Blender render: missing frame ${f}`);
+      }
+      // A numbered sequence owns its frame clock. The concat demuxer rounds PNG durations to 1/25s.
+      const ext = opts.transparent ? "mov" : "mp4";
+      const movie = join(work, `movie.${ext}`);
+      const codec = opts.transparent
+        ? ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"]
+        : ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", mode === "final" ? "16" : "22"];
       await exec(
         "ffmpeg",
         [
-          "-v", "error", "-y",
-          "-f", "concat", "-safe", "0", "-i", listFile,
-          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", mode === "final" ? "16" : "22",
-          "-r", String(fps), "-movflags", "+faststart",
-          mp4Tmp,
+          "-v", "error", "-xerror", "-framerate", String(fps), "-start_number", String(frameStart),
+          "-i", join(framesDir, "frame_%04d.png"), "-frames:v", String(totalFrames), ...codec, "-movflags", "+faststart", movie,
         ],
         { maxBuffer: 1 << 24 },
       );
-      savedFile = join(outDir, `${baseName}-${mode}${clay ? "-clay" : ""}.mp4`);
-      const tmpDest = `${savedFile}.${process.pid}.tmp`;
-      copyFileSync(mp4Tmp, tmpDest);
-      replaceFile(tmpDest, savedFile);
+      savedFile = saveRender(movie, `${mode}${clay ? "-clay" : ""}.${ext}`);
 
       const added = await addAsset(projectId, savedFile, {
+        id: `v-${stem}`,
         label: opts.label ?? `${baseName} · Blender ${mode}${clay ? " clay" : ""}`,
-        tags: ["blender", mode, engine.toLowerCase(), ...(clay ? ["clay", "blockout"] : [])],
+        tags: [...tags, mode, ...(clay ? ["blockout"] : [])],
+        blender: renderData(),
         provenance: {
           source: "generated",
           provider: "blender",
@@ -505,14 +677,13 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
 
       // Optional frame-1 still for the Realism Route (Blender clay -> image restyle -> AI video).
       if (opts.extractFirstFrame) {
-        const firstPng = join(framesDir, pngs[0]!);
-        const firstDest = join(outDir, `${baseName}-frame1.png`);
-        const tmpFirst = `${firstDest}.${process.pid}.tmp`;
-        copyFileSync(firstPng, tmpFirst);
-        replaceFile(tmpFirst, firstDest);
+        const firstDest = join(outDir, `${stem}-frame1.png`);
+        copyFileSync(png(frameStart), firstDest, constants.COPYFILE_EXCL);
         const firstAdded = await addAsset(projectId, firstDest, {
+          id: `p-${stem}`,
           label: `${baseName} · Blender frame 1`,
-          tags: ["blender", "keyframe", ...(clay ? ["clay"] : [])],
+          tags: [...tags, "keyframe"],
+          blender: renderData(frameStart),
           provenance: { source: "generated", provider: "blender", op: "blender-frame1", createdAt: new Date().toISOString() },
         });
         firstFrameAssetId = firstAdded.id;
@@ -522,13 +693,14 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
     // Optional timeline attachment.
     let attached: { shot: string; as: "blockout" | "take" } | undefined;
     if (targetShot && assetId && mode !== "proof") {
-      const as = opts.attachAs ?? (clay ? "blockout" : "take");
-      const clipDuration = Math.round((totalFrames / fps) * 1000) / 1000;
+      const clipDuration = totalFrames / fps;
       updateProject(
         projectId,
         (draft) => {
-          const s = draft.shots.find((x) => x.id === targetShot.id);
-          if (!s) return;
+          const s = attachmentTarget(draft, targetShot.id, as);
+          if (draft.cut.id !== project.cut.id || !isDeepStrictEqual(s, targetShot)) {
+            throw new Error(`Shot "${s.id}" changed during rendering. The render is available as asset "${assetId}".`);
+          }
           if (as === "blockout") {
             if (s.content.kind === "placeholder") {
               s.content = {
@@ -555,7 +727,7 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
             }
           }
         },
-        opts.cut,
+        project.cut.id,
       );
       attached = { shot: targetShot.id, as };
     }
@@ -577,7 +749,9 @@ export async function renderBlender(projectId: string, opts: BlenderRenderOpts):
       file: savedFile,
       proofImage,
       firstFrameAssetId,
-      packedBlendFile: packedBlendPath && existsSync(packedBlendPath) ? packedBlendPath : undefined,
+      packedBlendFile: packedBlendPath,
+      trackCorners,
+      events,
       attached,
     };
   } finally {

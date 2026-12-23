@@ -1,6 +1,7 @@
 export * from "./types.ts";
 export * from "./brand.ts";
 export * from "./brand-edit.ts";
+export * from "./show-kit.ts";
 export * from "./resolve.ts";
 export * from "./timing.ts";
 export * from "./snap.ts";
@@ -8,6 +9,9 @@ export * from "./describe.ts";
 export * from "./check.ts";
 export * from "./cuts.ts";
 export * from "./templates.ts";
+export * from "./transitions.ts";
+export * from "./ingredients.ts";
+export * from "./motion.ts";
 export * from "./batch.ts";
 export * from "./assemble.ts";
 export * from "./formats.ts";

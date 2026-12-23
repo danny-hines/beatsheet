@@ -8,7 +8,8 @@
  * the untouched background music & ambience — ideal for character replacement (`swap`) and playful voice edits.
  */
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -474,4 +475,22 @@ export async function wrapAudioAsBlackVideo(
     { maxBuffer: 16 * 1024 * 1024 },
   );
   return { file: outMp4, seconds };
+}
+
+/**
+ * A sound cue's `pitch`: the file played faster or slower like tape, so a lower whoosh is also a longer one. The page
+ * can't do it itself: the renderer changes a sound's speed by time-stretching, which leaves its pitch alone and breaks
+ * noise and clicks into audible grains. Made once per file and rate, in the temporary folder.
+ */
+export async function resampled(file: string, rate: number): Promise<string> {
+  if (!(rate >= 0.25 && rate <= 4) || Math.abs(rate - 1) < 0.0005 || !existsSync(file)) return file;
+  const { size, mtimeMs } = statSync(file);
+  const dir = join(tmpdir(), "beatsheet-pitched");
+  const out = join(dir, `${createHash("sha1").update(`${file}|${size}|${mtimeMs}|${rate.toFixed(4)}`).digest("hex").slice(0, 20)}.wav`);
+  if (existsSync(out)) return out;
+  mkdirSync(dir, { recursive: true });
+  const part = join(dir, `${randomUUID()}.wav`);
+  await exec("ffmpeg", ["-y", "-v", "error", "-i", file, "-vn", "-af", `aresample=48000,asetrate=${Math.round(48_000 * rate)},aresample=48000`, "-c:a", "pcm_s24le", part], { maxBuffer: 16 * 1024 * 1024 });
+  renameSync(part, out);
+  return out;
 }

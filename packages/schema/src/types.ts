@@ -291,6 +291,35 @@ export type SubjectTrack = z.infer<typeof SubjectTrack>;
 export const CleanStrength = z.union([z.enum(["light", "full"]), z.number().min(0).max(1)]);
 export type CleanStrength = z.infer<typeof CleanStrength>;
 
+const point = z.tuple([z.number(), z.number()]);
+/** Top left first, then clockwise. A moving camera can put a corner outside the picture. */
+export const ScreenKey = z.object({
+  t: z.number().nonnegative(),
+  corners: z.tuple([point, point, point, point]).refine((q) => q.every(([x, y], i) => {
+    const [a, b] = q[(i + 1) % 4]!, [c, d] = q[(i + 2) % 4]!;
+    return (a - x) * (d - y) - (b - y) * (c - x) > 1e-10;
+  }), "Screen corners must form a visible clockwise rectangle in perspective"),
+});
+export const BlenderEvents = z.array(z.object({ name: z.string().trim().min(1), t: z.number().nonnegative() }))
+  .refine((events) => new Set(events.map((e) => e.name)).size === events.length, "Give each Blender event a unique name");
+export const BlenderRenderData = z.object({
+  frames: z.number().int().positive(),
+  fps: z.number().positive(),
+  frameStart: z.number().int().nonnegative().optional(),
+  camera: z.string().min(1).optional(),
+  surface: z.object({
+    object: z.string().min(1),
+    width: z.number().positive(),
+    height: z.number().positive(),
+    z: z.number().optional(),
+  }).optional().describe("Display plane in the Blender object's local XY coordinates, facing +Z"),
+  materials: z.record(z.string().min(1), z.string().regex(/^#[0-9a-f]{6}$/i, "Use #RRGGBB")).optional(),
+  transparent: z.boolean().optional(),
+  trackCorners: z.array(ScreenKey).min(1).refine((keys) => keys.every((k, i) => !i || k.t > keys[i - 1]!.t), "Screen keys must be in time order").optional(),
+  events: BlenderEvents.optional(),
+  blend: z.string().min(1).optional().describe("Project-relative path of the packed Blender scene"),
+});
+
 export const Asset = z.object({
   id: z.string(),
   kind: z.enum(["video", "image", "audio", "music", "voice", "sfx", "other"]),
@@ -316,6 +345,7 @@ export const Asset = z.object({
     .optional()
     .describe("Precomputed 10ms amplitude envelope markers for millisecond-accurate SFX cue alignment"),
   provenance: Provenance.optional(),
+  blender: BlenderRenderData.optional(),
   color: z.string().optional().describe("Stand-in swatch when no thumbnail exists yet"),
   subjects: z.array(SubjectTrack).optional().describe("Faces, people and things found or followed in it, for effects that follow them"),
   angle: z
@@ -890,8 +920,14 @@ export const Shot = z.object({
   fidelity: Fidelity,
   transition: z
     .object({
-      kind: z.string().describe("How it comes in: pop, fade, slide-up, zoom, whip, flash, wipe, glitch, blur, slam (with a shake), or dissolve (the shot before carries on under it as it fades in, and their sounds cross)"),
-      duration: z.number().optional().describe("Seconds, default 0.35"),
+      kind: z.string().describe("How it comes in: pop, fade, slide-up, zoom, whip, flash, wipe, glitch, blur, slam (with a shake), or one that moves both shots: dissolve (the shot before carries on under it as it fades in, and their sounds cross), push (the two travel together), through (the camera flies through the shot before into this one), expand (this one grows out of a box in the shot before, such as a device's screen)"),
+      duration: z.number().optional().describe("Seconds, default 0.35 (dissolve 0.5, push 0.8, through 0.9, expand 1)"),
+      direction: z.enum(["left", "right", "up", "down"]).optional().describe("push: the way both shots travel; default left"),
+      focus: z.object({ x: z.number(), y: z.number() }).optional().describe("through: the point flown into, 0..1 of the frame; default its middle"),
+      from: z
+        .union([z.literal("screen"), z.object({ x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive(), radius: z.number().nonnegative().optional().describe("Corner radius, 0..1 of the frame's short side") })])
+        .optional()
+        .describe('expand: the box in the shot before that this one grows from, 0..1 of the frame, or "screen" for the display of the kit:Device it follows (the default after one; elsewhere a card mid-frame)'),
     })
     .optional(),
   captions: z.boolean().optional().describe("false hides the narration captions while this shot plays (when it already shows the same words)"),

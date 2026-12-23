@@ -4,6 +4,7 @@ import { cutIdFor, cutView } from "./cuts.ts";
 import { eachAnchor, frozen } from "./edit.ts";
 import { resolveTimeline, type ResolvedShot } from "./resolve.ts";
 import { compareTiming } from "./timing.ts";
+import { transitionOverlap } from "./transitions.ts";
 import { pictureOf, type Cut, type Project, type ProjectFile } from "./types.ts";
 
 export type TemplateSlot = {
@@ -27,8 +28,7 @@ function shotLengths(p: Project) {
         continue;
       }
       const incoming = next.get(r.track);
-      const transition = incoming && Math.abs(incoming.start - r.end) < 0.01 ? shots.get(incoming.id)?.transition : undefined;
-      const tail = transition?.kind === "dissolve" ? Math.max(0.05, transition.duration ?? 0.5) : 0;
+      const tail = incoming && Math.abs(incoming.start - r.end) < 0.01 ? transitionOverlap(shots.get(incoming.id)) : 0;
       lengths.set(r.id, Math.max(lengths.get(r.id) ?? 0, r.end - r.start + tail));
       next.set(r.track, r);
     }

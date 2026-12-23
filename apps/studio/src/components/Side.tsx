@@ -11,6 +11,7 @@ import {
   switchAngle,
   type Shot,
   type Timeline,
+  transitionOverlap,
 } from "@beatsheet/schema";
 import { useMemo, useState } from "react";
 import { assetMap, FIDELITY_LABEL, KIND_LABEL, noteMatches, noteTime, runJob, selectionForTarget, shotSummary, targetFromSelection, WINDOWS, pathParts } from "../lib";
@@ -399,7 +400,7 @@ function ShotTiming({ shot }: { shot: Shot }) {
               min={0.05}
               step={0.05}
               value={shot.transition.duration ?? ""}
-              placeholder="0.35"
+              placeholder={String(transitionOverlap({ transition: { ...shot.transition, duration: undefined } }) || 0.35)}
               onChange={(e) => editShot((s) => s.transition && void ((s.transition.duration = num(e.target.value)) === undefined && delete s.transition.duration))}
             />
           </label>

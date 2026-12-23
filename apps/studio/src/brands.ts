@@ -1,6 +1,7 @@
 import type { BrandList } from "@beatsheet/engine";
-import { anchorAt, insertBrandGraphic, type Brand, type BrandGraphic } from "@beatsheet/schema";
-import { actions, getState, setState, timelineFor } from "./store";
+import { insertBrandGraphic, type Brand, type BrandGraphic } from "@beatsheet/schema";
+import { insertScene } from "./insertScene";
+import { actions, getState, setState } from "./store";
 export type { BrandList } from "@beatsheet/engine";
 
 export const brandMediaUrl = (id: string, ref: string) => "/media/_brands/" + encodeURIComponent(id) + "/file/" + encodeURIComponent(ref);
@@ -11,25 +12,8 @@ export function openBrandEditor(initialGraphicId?: string) {
 }
 
 export function insertGraphic(graphic: BrandGraphic) {
-  const { project, format, playhead } = getState();
-  if (!project) throw new Error("Open a project before inserting a graphic.");
-  const tl = timelineFor(project, format);
-  const at = anchorAt(tl, playhead);
-  let id = "";
-  actions.edit((draft) => {
-    id = insertBrandGraphic(draft, graphic, at).id;
-  });
-  actions.setMode("edit");
-  actions.select({ kind: "shot", id }, [], { inspect: true });
-  setState({ brandsOpen: false, source: undefined });
-  // Land on a readable frame, leaving the shot anchored exactly where the user inserted it.
-  requestAnimationFrame(() => {
-    const next = getState();
-    if (next.projectId !== project.id || next.cutId !== project.cut.id || !next.project) return;
-    const cut = timelineFor(next.project, next.format);
-    const r = cut.shots.find((s) => s.id === id);
-    if (r && next.playhead === playhead) actions.seek(r.start + Math.min(1, (Math.min(r.end, cut.duration) - r.start) / 2));
-  });
+  insertScene((draft, at) => insertBrandGraphic(draft, graphic, at));
+  setState({ brandsOpen: false });
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
