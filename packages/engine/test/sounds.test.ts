@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -74,6 +74,31 @@ describe("built-in FLAC SFX pack and local SFX library", () => {
       const f = sounds.builtinSfxFile(alias);
       expect(f, `missing file for alias ${alias}`).toBeTruthy();
       expect(existsSync(f!)).toBe(true);
+    }
+  });
+
+  it("keeps every catalog duration true to its 48 kHz 16-bit FLAC", () => {
+    for (const entry of SFX_CATALOG) {
+      // STREAMINFO is always first: 20 bits of sample rate, 3 of channels, 5 of bit depth, 36 of total samples.
+      const head = readFileSync(sounds.builtinSfxFile(entry.id)!).subarray(18, 26);
+      const bits = head.readBigUInt64BE(0);
+      expect(Number(bits >> 44n), entry.id).toBe(48_000);
+      expect(Number((bits >> 36n) & 31n) + 1, entry.id).toBe(16);
+      expect(Math.abs(Number(bits & 0xfffffffffn) / 48_000 - entry.duration), entry.id).toBeLessThan(0.002);
+    }
+  });
+
+  it("lists the source of every recorded one-shot, with markers measured from its file", async () => {
+    const { computeAudioMarkers } = await import("../src/audio.ts");
+    const license = readFileSync(join(sounds.SFX_DIR, "LICENSE.md"), "utf8");
+    const recorded = license.split("### Recorded one-shots")[1]!.split("\n### ")[0]!;
+    const ids = [...recorded.matchAll(/`([a-z0-9-]+)\.flac`/g)].map((m) => m[1]!);
+    expect(ids.length).toBe(10);
+    for (const id of ids) {
+      const entry = SFX_CATALOG.find((e) => e.id === id)!;
+      const measured = (await computeAudioMarkers(sounds.builtinSfxFile(id)!))!;
+      for (const k of ["onset", "peak", "tailEnd"] as const) expect(Math.abs(measured[k] - entry.markers[k]), `${id} ${k}`).toBeLessThan(0.005);
+      expect(entry.syncAt, id).toBe(entry.syncMeets === "action-start" ? entry.markers.onset : entry.markers.peak);
     }
   });
 
