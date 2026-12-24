@@ -3,6 +3,7 @@ export * from "./brand.ts";
 export * from "./brand-edit.ts";
 export * from "./show-kit.ts";
 export * from "./resolve.ts";
+export * from "./scene-clock.ts";
 export * from "./timing.ts";
 export * from "./snap.ts";
 export * from "./describe.ts";

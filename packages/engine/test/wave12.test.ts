@@ -182,6 +182,67 @@ export function DemoScene() { return null; }
     expect(tl.sfx[0]!.at).toBeCloseTo(shotStart + 1.5, 3);
   });
 
+  it("tells a scene's events() when words are spoken, from the start of its own shot", async () => {
+    const code = `
+export function SpokenEvents(props: unknown, duration: number, ctx: any) {
+  return [
+    { name: "said", t: ctx.word("Clockwise") ?? -1 },
+    { name: "first-word", t: ctx.words[0].s },
+    { name: "start", t: ctx.start },
+    { name: "size", t: ctx.width / 1000 },
+  ];
+}
+export function Spoken() { return null; }
+`;
+    const written = await scenes.writeScene(PROJECT, "Spoken.tsx", code);
+    expect("error" in written.result).toBe(false);
+    const { project } = store.loadProject(PROJECT);
+    const words = [{ w: "It", s: 0, e: 0.2 }, { w: "turns", s: 0.3, e: 0.6 }, { w: "clockwise,", s: 2.1, e: 2.7 }, { w: "again.", s: 2.8, e: 3.2 }];
+    const spoken: typeof project = {
+      ...project,
+      voice: { leadIn: 0.4, defaultGap: 0.3, tail: 1, lines: [{ id: "l1", text: "It turns clockwise, again.", file: "l1.wav", duration: 3.4, words }] } as typeof project.voice,
+      shots: [
+        { id: "before", track: "pic", fidelity: "final", duration: 1.5, content: { kind: "color", color: "#000" } },
+        { id: "spoken", track: "pic", fidelity: "final", duration: 4, content: { kind: "coded", component: `${written.path}#Spoken`, props: {} } },
+      ] as typeof project.shots,
+      sfx: [{ id: "tick", sound: "pop", at: { kind: "scene-event", shot: "spoken", event: "said" } }],
+    };
+    const lineStart = resolveTimeline(spoken, "landscape").lines[0]!.start;
+    const evs = await scenes.sceneEventsForProject(PROJECT, spoken, "landscape");
+    const at = Object.fromEntries((evs.spoken ?? []).map((e) => [e.name, e.t]));
+    expect(at.start).toBeCloseTo(1.5, 3);
+    expect(at.said).toBeCloseTo(lineStart + 2.1 - 1.5, 3);
+    expect(at.said! + at.start!).toBeCloseTo(lineStart + 2.1, 3);
+    expect(resolveTimeline(spoken, "landscape", { sceneEvents: evs }).sfx[0]!.t).toBeCloseTo(lineStart + 2.1, 2);
+  });
+
+  it("runs events() of a scene that builds with three at the top of its file, and says why when one fails", async () => {
+    const code = `
+import * as THREE from "three";
+import { Vector2 } from "three";
+import * as M from "@beatsheet/motion";
+import { useScene } from "@beatsheet/motion";
+const HUB = new THREE.Vector3(0, 1, 2), RIM = new Vector2(3, 4);
+const material = new THREE.MeshStandardMaterial({ color: "#fff" }), far = HUB.x * 2 + RIM.y;
+class Coil extends THREE.Curve<THREE.Vector3> { getPoint(u: number) { return new THREE.Vector3(u, 0, 0); } }
+const coil = new Coil(), flat = material instanceof THREE.MeshStandardMaterial;
+export function DeepEvents(props: { broken?: boolean }, duration: number) {
+  if (props.broken) throw new Error("no such wheel");
+  return [{ name: "turn", t: M.clamp(duration * 0.25, 0, 9) }];
+}
+export function Deep() { useScene(); return null; }
+`;
+    const written = await scenes.writeScene(PROJECT, "Deep.tsx", code);
+    expect("error" in written.result).toBe(false);
+    const { project } = store.loadProject(PROJECT);
+    const shot = (id: string, props: Record<string, unknown>) => ({ id, track: "pic", fidelity: "final" as const, duration: 4, content: { kind: "coded" as const, component: `${written.path}#Deep`, props } });
+    const ran = await scenes.runSceneEvents(PROJECT, { ...project, shots: [shot("ok", {}), shot("bad", { broken: true })] as typeof project.shots, sfx: [] }, "landscape");
+    expect(ran.problems.ok).toBeUndefined();
+    expect(ran.events.ok).toEqual([{ name: "turn", t: 1 }]);
+    expect(ran.events.bad).toBeUndefined();
+    expect(ran.problems.bad).toBe(`DeepEvents in ${written.path} stopped: no such wheel`);
+  });
+
   it("tracks sequential still editDepth, builds reangle & extend requests with proper padding/durations, and generates voicesheet + music briefs", async () => {
     const dir = join(projectsDir, PROJECT);
     const clipPath = join(dir, "sample-clip.mp4");

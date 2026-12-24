@@ -91,7 +91,7 @@ import { absentFrom, cancelJobs, connectedStates, describeJob, driveJobs, estima
 import { compareFrames, reviewCut, storyboardSheet } from "./review.ts";
 import { addFont } from "./fonts.ts";
 import { footagePalette, previewLooks } from "./looks.ts";
-import { importSceneFile, listScenes, sceneEventsForProject, writeScene } from "./scenes.ts";
+import { importSceneFile, listScenes, runSceneEvents, writeScene } from "./scenes.ts";
 import { generateSfx, planSfx, importSfx, listSoundFolders, searchSfx } from "./sounds.ts";
 import { narrate } from "./narrate.ts";
 import { cutOut, findSubjects, joinSubjects, trackSubject } from "./subjects.ts";
@@ -1495,14 +1495,14 @@ server.registerTool(
     }
     // The cut it names is the one written, whatever the ops did to `cut`.
     const saved = saveProject(id, { ...doc, cut: { ...doc.cut, id: project.cut.id } }, version);
-    const tl = resolveTimeline(saved.project, undefined, { sceneEvents: await sceneEventsForProject(id, saved.project) });
+    const scenes = await runSceneEvents(id, saved.project), tl = resolveTimeline(saved.project, undefined, { sceneEvents: scenes.events });
     const scopeWarn = audit.outOfScopeShots.length
       ? `\nNote-batch scope warning: edited unlocked shot${audit.outOfScopeShots.length === 1 ? "" : "s"} outside the active notes (${audit.outOfScopeShots.join(", ")}). Double-check nothing outside the person's notes changed unintentionally.`
       : "";
     return text(
       `Saved. ${formatTime(tl.duration)} long, ${tl.shots.length} shots.` +
         scopeWarn +
-        (tl.diagnostics.length ? `\nTiming problems:\n${tl.diagnostics.map((d) => `- ${d.where}: ${d.message}`).join("\n")}` : ""),
+        timingProblems(tl.diagnostics, scenes.problems),
     );
   },
 );
@@ -3268,10 +3268,16 @@ server.registerTool(
 );
 
 // ---------------------------------------------------------------------------------------------------------------
+/** What didn't resolve, and any scene whose events export failed, which is often why. */
+function timingProblems(diagnostics: { where: string; message: string }[], scenes: Record<string, string>): string {
+  const all = [...diagnostics.map((d) => `${d.where}: ${d.message}`), ...Object.entries(scenes).map(([shot, said]) => `shot ${shot}: ${said}`)];
+  return all.length ? `\nTiming problems:\n${all.map((l) => `- ${l}`).join("\n")}` : "";
+}
+
 async function overview(id: string, cut?: string, format?: string): Promise<string> {
   const { project: p, version, doc } = loadProject(id, cut);
   const fmt = p.formats.find((f) => f.id === format) ?? p.formats[0]!;
-  const tl = resolveTimeline(p, fmt.id, { sceneEvents: await sceneEventsForProject(id, p, fmt.id) });
+  const ran = await runSceneEvents(id, p, fmt.id), tl = resolveTimeline(p, fmt.id, { sceneEvents: ran.events });
   const lines: string[] = [];
   lines.push(`# ${p.title} (${p.id}, version ${version})`);
   if (doc.turn) lines.push(`Turn: ${doc.turn.who === "agent" ? "yours (the agent's)" : `the person's${doc.turn.ask ? `; you asked them to ${doc.turn.ask.kind}: ${doc.turn.ask.message}` : ""}`}`);
@@ -3404,7 +3410,8 @@ async function overview(id: string, cut?: string, format?: string): Promise<stri
   }
   const waiting = p.notes.filter((n) => n.status === "queued" || n.status === "working");
   if (waiting.length) lines.push(`\n${waiting.length} notes waiting (get_batch).`);
-  if (tl.diagnostics.length) lines.push(`\nTiming problems:\n${tl.diagnostics.map((d) => `- ${d.where}: ${d.message}`).join("\n")}`);
+  const timing = timingProblems(tl.diagnostics, ran.problems);
+  if (timing) lines.push(timing);
   return lines.join("\n");
 }
 

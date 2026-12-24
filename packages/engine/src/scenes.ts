@@ -7,7 +7,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { build, type Plugin } from "esbuild";
-import { resolveTimeline, sceneProps, type Project, type SceneEvent } from "@beatsheet/schema";
+import { resolveTimeline, sceneClock, sceneProps, wordTime, type Project, type SceneEvent, type SceneEventContext } from "@beatsheet/schema";
 import { expandHome, projectDir, RESOURCES } from "./paths.ts";
 import { loadFile } from "./store.ts";
 
@@ -160,18 +160,16 @@ export function listScenes(projectId: string): string[] {
 function sceneEventRequire(spec: string): unknown {
   const clamp = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
   const prog = (t: number, start: number, dur: number) => (dur <= 0 ? (t >= start ? 1 : 0) : clamp((t - start) / dur));
+  // Any member of a stand-in is another stand-in: it can be called, constructed, extended, and used as a number (0).
+  const member = (_t: unknown, prop: PropertyKey): unknown => (prop === "__esModule" ? true : prop === Symbol.toPrimitive ? () => 0 : noopProxy());
+  // `import * as THREE` copies a module onto an object that inherits from the module's prototype, so members have to be there too.
+  const inherited = () => new Proxy({}, { get: member });
   const noopProxy = (): unknown =>
     new Proxy(
       function () {
         return noopProxy();
       },
-      {
-        get(_t, prop) {
-          if (prop === "__esModule") return true;
-          if (prop === "default") return noopProxy();
-          return noopProxy();
-        },
-      },
+      { get: member, getPrototypeOf: inherited },
     );
   if (spec === "@beatsheet/motion") {
     return new Proxy(
@@ -193,6 +191,7 @@ function sceneEventRequire(spec: string): unknown {
           if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
           return noopProxy();
         },
+        getPrototypeOf: inherited,
       },
     );
   }
@@ -202,24 +201,24 @@ function sceneEventRequire(spec: string): unknown {
 /**
  * Evaluates optional pure `events(props, duration, ctx)` exports on every coded scene shot in `project` for `formatId`
  * and returns a map `shotId -> SceneEvent[]` that `resolveTimeline` uses to resolve `{ kind: "scene-event" }` anchors.
- * Never throws: any compile or runtime error in a scene simply yields no events for that shot.
+ * Never throws: any compile or runtime error in a scene simply yields no events for that shot. `runSceneEvents` says why.
  */
-export async function sceneEventsForProject(
-  projectId: string,
-  project: Project,
-  formatId?: string,
-): Promise<Record<string, SceneEvent[]>> {
+export async function sceneEventsForProject(projectId: string, project: Project, formatId?: string): Promise<Record<string, SceneEvent[]>> {
+  return (await runSceneEvents(projectId, project, formatId)).events;
+}
+
+/** The same events, and for each shot whose `events` export failed, what it said. */
+export async function runSceneEvents(projectId: string, project: Project, formatId?: string): Promise<{ events: Record<string, SceneEvent[]>; problems: Record<string, string> }> {
   const fmt = project.formats.find((f) => f.id === formatId) ?? project.formats[0];
-  if (!fmt) return {};
+  const out: Record<string, SceneEvent[]> = {}, problems: Record<string, string> = {}, done = { events: out, problems };
+  if (!fmt) return done;
   const codedShots = project.shots.filter((s) => s.content.kind === "coded" && !s.content.component.startsWith("kit:"));
-  if (!codedShots.length) return {};
+  if (!codedShots.length) return done;
 
   const baseTl = resolveTimeline(project, fmt.id);
   const byShotId = new Map(baseTl.shots.map((s) => [s.id, s]));
   const root = codeRoot(projectId);
   const nodeModules = [join(root, "node_modules")];
-  const out: Record<string, SceneEvent[]> = {};
-
   for (const shot of codedShots) {
     if (shot.content.kind !== "coded") continue;
     const [filePart, exportName] = shot.content.component.split("#");
@@ -251,20 +250,24 @@ export async function sceneEventsForProject(
       run(sceneEventRequire, mod.exports, mod);
       const fn = mod.exports[fnName];
       if (typeof fn !== "function") continue;
-      const raw = (fn as (props: Record<string, unknown>, duration: number, ctx: { fps: number; width: number; height: number }) => unknown)(
-        sceneProps(shot.content.props, shot.knobs),
-        duration,
-        { fps: fmt.fps, width: fmt.width, height: fmt.height },
-      );
+      const start = span && Number.isFinite(span.start) ? span.start : 0, clock = sceneClock(baseTl, start);
+      const raw = (fn as (props: Record<string, unknown>, duration: number, ctx: SceneEventContext) => unknown)(sceneProps(shot.content.props, shot.knobs), duration, {
+        fps: fmt.fps,
+        width: fmt.width,
+        height: fmt.height,
+        start,
+        ...clock,
+        word: (w, nth = 0) => wordTime(clock.words, w, nth, duration),
+      });
       if (!Array.isArray(raw)) continue;
       const clean: SceneEvent[] = raw
         .filter((e): e is { name: string; t: number } => !!e && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" && typeof (e as { t?: unknown }).t === "number" && Number.isFinite((e as { t: number }).t))
         .map((e) => ({ name: e.name, t: Math.round(e.t * 10000) / 10000 }))
         .sort((a, b) => a.t - b.t);
       if (clean.length) out[shot.id] = clean;
-    } catch {
-      // Never throw on a scene's events() export.
+    } catch (err) {
+      problems[shot.id] = `${fnName} in ${filePart} stopped: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
-  return out;
+  return done;
 }

@@ -3,12 +3,11 @@
  * words and the music's beats (in the shot's own seconds), and how to reach the project's files. Scenes read it with
  * useScene(); everything in the kit does too, so a title lands on a spoken word and draws in the brand's colours.
  */
-import { cleanWord, type Asset, type Look, type Project, type Shot } from "@beatsheet/schema";
+import { wordTime, type Asset, type Look, type Project, type SceneBeat, type SceneEventContext, type SceneWord, type Shot } from "@beatsheet/schema";
 import { createContext, useContext } from "react";
 import { useCurrentFrame, useVideoConfig } from "remotion";
 
-export type SceneWord = { w: string; s: number; e: number; line: string };
-export type SceneBeat = { t: number; bar: boolean };
+export { wordTime, type SceneBeat, type SceneEventContext, type SceneWord };
 
 export type SceneInfo = {
   /** When the shot starts in the cut, and how long it plays, in seconds. */
@@ -69,13 +68,6 @@ export function useScene() {
 }
 
 export type Scene = ReturnType<typeof useScene>;
-
-export function wordTime(words: SceneWord[], word: string, nth = 0, duration = Infinity): number | undefined {
-  const target = cleanWord(word);
-  const within = words.filter((w) => cleanWord(w.w) === target && w.s >= -0.05 && w.s < duration);
-  const any = words.filter((w) => cleanWord(w.w) === target);
-  return (within[nth] ?? any[nth])?.s;
-}
 
 /** A moment in a scene: seconds into the shot, or a spoken word ("chunky"), or "word#2" for its third time. */
 export type At = number | string;

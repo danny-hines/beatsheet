@@ -323,7 +323,8 @@ export async function importMedia(
 /**
  * Copies a song into the project, analyses its beats and sections, and makes it a cut's music (the first cut unless
  * named). With `use: false` it's only added to the project's music; `provenance` says where it came from (a generated
- * song, say).
+ * song, say). Setting a song the project already has keeps what's known about it: its name and where it came from. A
+ * different song with the same file name gets a name of its own.
  */
 export async function addSong(
   id: string,
@@ -334,22 +335,34 @@ export async function addSong(
 ): Promise<Asset> {
   const { project, dir, version } = loadProject(id, cut);
   const src = resolve(expandHome(song));
-  const dest = join(dir, "music", basename(src));
   mkdirSync(join(dir, "music"), { recursive: true });
+  const ext = extname(src), name = basename(src, ext);
+  let dest = join(dir, "music", basename(src));
+  for (let n = 2; src !== dest && existsSync(dest) && quickHash(src) !== quickHash(dest); n++) dest = join(dir, "music", `${name}-${n}${ext}`);
   if (!existsSync(dest)) copyFileSync(src, dest);
   log(`Analysing ${basename(src)}`);
   const a = await analyzeMusic(dest);
   log(`  ${a.grid.bpm} BPM · ${a.sections.map((s) => s.label).join(" → ")}`);
+  // The song as the project has it: the same file, or one it lost track of (the project folder has moved, say).
+  const before = project.assets.find((x) => {
+    if (x.kind !== "music") return false;
+    const at = resolve(dir, x.path);
+    return at === dest || (basename(at) === basename(dest) && !existsSync(at));
+  });
+  const wanted = "song-" + basename(dest, ext).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32);
+  let songId = before?.id ?? wanted;
+  for (let n = 2; !before && project.assets.some((x) => x.id === songId); n++) songId = `${wanted}-${n}`;
   const asset: Asset = {
-    id: "song-" + basename(src, extname(src)).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32),
+    ...before,
+    id: songId,
     kind: "music",
-    path: dest,
-    label: opts.label ?? basename(src, extname(src)),
+    path: before && resolve(dir, before.path) === dest ? before.path : dest,
+    label: opts.label ?? before?.label ?? basename(dest, ext),
     duration: a.duration,
     grid: a.grid,
     sections: a.sections,
-    provenance: opts.provenance ?? { source: "import" },
-    color: "#6b4f8f",
+    provenance: opts.provenance ?? before?.provenance ?? { source: "import" },
+    color: before?.color ?? "#6b4f8f",
   };
   project.assets = [...project.assets.filter((x) => x.id !== asset.id), asset];
   if (opts.use !== false) project.music = { cues: [{ id: "m1", asset: asset.id }] };

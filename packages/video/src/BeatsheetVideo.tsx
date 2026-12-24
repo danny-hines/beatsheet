@@ -16,6 +16,7 @@ import {
   type SaidWord,
   pictureOf,
   resolveTimeline,
+  sceneClock,
   sceneProps,
   isBuiltinSfx,
   SFX_SECONDS,
@@ -453,8 +454,7 @@ function CodedShot({ component, props, knobs, grade, r, env, fallback }: {
   fallback?: ReactNode;
 }) {
   const info = useMemo<SceneInfo>(() => {
-    const words = env.tl.lines.flatMap((l) => l.words.map((w) => ({ w: w.w, s: w.s - r.start, e: w.e - r.start, line: l.id })));
-    const beats = env.tl.beats.map((b) => ({ t: b.t - r.start, bar: b.bar }));
+    const { words, beats } = sceneClock(env.tl, r.start);
     return {
       start: r.start,
       duration: r.end - r.start,
