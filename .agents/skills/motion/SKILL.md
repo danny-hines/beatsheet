@@ -12,6 +12,7 @@ Footage proves something is real; designed scenes explain it and make it memorab
 Before the design system, decide what kind of film this is. A vibe says which pieces belong together (transitions, type animations, typefaces, devices, backgrounds, sounds), the pace, and what to leave out. `search_ingredients` lists the vibes, and `vibe: "<id>"` gives one in full with its pieces.
 
 - **Polished product demo** (`product-demo`): software, apps, launches, website heroes. Read [vibes/product-demo.md](vibes/product-demo.md) and work from it.
+- **One-trick social short** (`social-short`): Reels, TikTok and Shorts about something somebody made, sells or loves. Read [vibes/social-short.md](vibes/social-short.md) and work from it.
 - **Anything else:** no vibe is written for it yet, so work from the design system below. `search_ingredients` still says what each transition and piece is for and what to avoid it for.
 
 When a brief sits between two, pick one: half of each is neither. Take only pieces that belong to the vibe, and give each a reason. Two or three kinds of transition carry a whole video.

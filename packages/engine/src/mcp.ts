@@ -457,7 +457,7 @@ server.registerTool(
     description:
       "The pieces designed videos are made from (transitions, type animations, typefaces, 3D devices, camera moves, backgrounds), each with what it says to a viewer, what it's for, what to avoid it for, its JSON and the sounds that go with it; and the vibes that say which pieces belong together. Before designing, call it with no arguments to see the vibes, pick the one that fits the brief, then call it with that vibe and use only its pieces. Search by what the moment needs, e.g. \"next step\" or \"into the product\".",
     inputSchema: {
-      vibe: z.string().optional().describe("A vibe id (product-demo): its whole recipe, and only its pieces"),
+      vibe: z.string().optional().describe("A vibe id (product-demo, social-short): its whole recipe, and only its pieces"),
       query: z.string().optional().describe('What the moment needs, e.g. "reveal result", "headline", "device screen"'),
       kind: z.enum(INGREDIENT_KINDS).optional(),
       limit: z.number().int().min(1).max(60).optional(),

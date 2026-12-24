@@ -116,6 +116,14 @@ export const INGREDIENTS: readonly Ingredient[] = [
     use: '{ "kind": "coded", "component": "kit:Type", "props": { "text": "Notes land\\non the frame", "motion": "mask", "kicker": "Review", "side": "left", "bg": "stage" } }',
   },
   { id: "type-words", kind: "type", name: "Word by word", description: "Big words slammed in one at a time as they're spoken.", says: "Listen!", useFor: ["loud hooks", "social", "comedy"], avoidFor: ["sleek brands", "interface shots"], tags: ["kinetic", "slam", "words", "loud", "social"], character: "loud", use: '{ "kind": "coded", "component": "kit:Words", "props": { "text": "…" } }' },
+  {
+    id: "type-label", kind: "type", name: "Label",
+    description: "A few heavy words on a solid block of the product's colour. It sits in one place for the whole film and its words swap on a cut.",
+    says: "This is what you're looking at.",
+    useFor: ["words over fast-changing pictures", "names and facts", "social", "watching without sound"], avoidFor: ["sleek brands", "long sentences", "moving it about"],
+    tags: ["label", "caption", "block", "tape", "social", "short", "readable"], character: "blunt, friendly",
+    use: "a small scene of your own on a text track above the pictures, one shot per label, each starting on the same beat as its picture; no transition",
+  },
 
   // Typefaces.
   { id: "face-geist", kind: "typeface", name: "Geist", description: "A Swiss-style sans drawn for screens: even, precise, close-set.", says: "Built by people who care about detail.", useFor: ["developer tools", "AI", "infrastructure"], avoidFor: ["food", "family", "crafts"], tags: ["sans", "tech", "swiss", "neutral"], character: "precise", use: 'add_font "Geist" [400, 600]; fonts { "display": "Geist", "displayWeight": 600, "body": "Geist", "caps": false }' },
@@ -132,6 +140,14 @@ export const INGREDIENTS: readonly Ingredient[] = [
   { id: "move-focus", kind: "move", name: "Push in on a control", description: "The camera travels to one part of the display until it fills the frame, then holds still while something happens there.", says: "Watch this bit.", useFor: ["the button that matters", "typing", "a result appearing", "small text"], avoidFor: ["moving while there's something to read"], tags: ["camera", "zoom", "ui", "detail", "close-up"], character: "deliberate", use: '"moves": [{ "at": 1.2, "to": { "x": 0.30, "y": 0.42, "w": 0.36, "h": 0.36 }, "dur": 1.2 }]  (a box on the display, 0..1; read it off a frame of the recording)' },
   { id: "move-square", kind: "move", name: "Turn to face", description: "A turned device comes round square to the camera and stops.", says: "Ready.", useFor: ["before an expand", "before anything has to be read"], avoidFor: ["the end of a video"], tags: ["camera", "rotate", "device", "setup"], character: "deliberate", use: '"moves": [{ "at": 1.8, "to": "front" }]' },
   { id: "move-cursor", kind: "move", name: "Pointer", description: "A large drawn pointer glides to a control in one arc and presses it, with a ring.", says: "You do this.", useFor: ["showing the one action", "recordings made without a cursor"], avoidFor: ["recordings that show their own cursor", "more than three stops"], tags: ["cursor", "click", "ui", "demo"], character: "clear", use: '"cursor": [{ "at": 0.4, "x": 0.8, "y": 0.4 }, { "at": 1.6, "x": 0.55, "y": 0.6, "click": true }]', sounds: [{ sound: "click-mouse-medium", how: 'on the click\'s time, align "sync", gain 0.4' }] },
+  {
+    id: "move-anchor", kind: "move", name: "Match cut on one point",
+    description: "One point (a wheel's hub, a face, the tip of a knife) sits at the same place on screen in shot after shot while everything around it changes, by a hard cut or by going into the point and out of it in the next picture.",
+    says: "Same thing, and look what happened to it.",
+    useFor: ["the trick of a social short", "one subject in many versions", "before and after", "time-lapses", "very fast cutting"], avoidFor: ["pictures with nothing in common", "interfaces with something to read"],
+    tags: ["match cut", "match", "anchor", "aligned", "zoom", "beat", "montage", "social", "loop"], character: "satisfying",
+    use: "measure the point in every picture, then place each picture so it lands there: a clip or photo shot's reframe, or a scene of your own when the camera travels through it",
+  },
 
   // Backgrounds.
   { id: "stage-dark", kind: "background", name: "Dark stage", description: "Near-black with one soft light from above and a trace of the accent on the floor.", says: "Attention, please. Expensive.", useFor: ["dark interfaces", "developer tools", "cinematic launches"], avoidFor: ["light interfaces, which glare on it"], tags: ["dark", "studio", "light", "gradient"], character: "dramatic", use: '"bg": "stage-dark"' },
@@ -170,6 +186,37 @@ export const VIBES: readonly Vibe[] = [
       "Between shots, let the thread change into its next form where it can. Push, expand and through are for the joins it can't make.",
     ],
     guide: ".agents/skills/motion/vibes/product-demo.md",
+  },
+  {
+    id: "social-short",
+    name: "One-trick social short",
+    feel: "A friend grabbing your sleeve: look at this. One visual trick, understood in a second and repeated until you want to see it again.",
+    useFor: ["Reels, TikTok and Shorts", "something you made", "small brands and makers", "build and craft videos", "before and after", "teasers"],
+    avoidFor: ["website hero videos", "software that needs reading", "family films and weddings", "anything solemn"],
+    tags: ["social", "short", "reel", "tiktok", "shorts", "vertical", "hook", "loop", "trick", "match cut", "maker", "craft", "beat", "fast", "playful", "viral"],
+    pieces: ["move-anchor", "type-label", "through", "expand"],
+    pace: [
+      "12 to 20 seconds. The trick happens within 1 to 1.5 seconds, then every two beats, every beat, every half beat.",
+      "The anchor, one point on screen, holds the same place all the way through. That's what makes cuts this fast easy to follow.",
+      "One moment gets twice the time of its neighbours: the turn, or the finished thing.",
+    ],
+    light: ["The pictures' own light. One light grade brings the real footage together, with no filters or light leaks.", "Two or three flat colours from the object itself, for the words."],
+    words: ["Up to seven words on the first frame, as a friend would say them while handing you the phone. Then one to three at a time.", "One solid label in one place, changed on a cut, readable over anything and inside what the apps leave clear.", "Names and facts from the project, never praise. It has to make sense muted."],
+    sound: [
+      "The trick has one sound, the thing's own noise, recorded, landing on every repeat to the frame.",
+      "Laid-back house or techno, 118 to 130 beats a minute, that nearly stops before its drop: the turn goes there. Marimba, plucks, ukulele and bouncy claps make it a family album. No whooshes, added risers or meme sounds.",
+      "Repeats land on the notes the song really plays, which before the drums come in are rarely on every beat.",
+    ],
+    leaveOut: ["title cards, and a logo in the first three seconds", "a different transition on every cut", "whips, glitches, flashes, spins and shakes", "words that bounce or type themselves on", "blurred copies behind landscape footage", "progress bars, arrows, emoji", "\"wait for it\""],
+    shape: [
+      "First find the trick: one rule nobody else's product could have, said as \"every time this happens, that happens\". Then the anchor it turns around.",
+      "Open on the strangest picture there is, with the line already on it. It's the cover too.",
+      "The trick by 1.5s, then again and again, faster, each a bigger surprise, until about halfway.",
+      "The turn: it breaks its own rule once. It stops, reverses, or turns out to be real.",
+      "How it's really done: hands, tools and the thing itself, in quick cuts on the same anchor (3 to 5s).",
+      "The finished thing, still, with its name and one thing to do (1.5 to 2s). Then the trick once more, back into the first frame.",
+    ],
+    guide: ".agents/skills/motion/vibes/social-short.md",
   },
 ];
 

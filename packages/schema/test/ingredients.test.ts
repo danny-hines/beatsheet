@@ -29,6 +29,8 @@ describe("ingredients", () => {
     expect(searchIngredients({ query: "device screen", kind: "transition" })[0]!.id).toBe("expand");
     expect(searchIngredients({ vibe: "product-demo" }).some((x) => x.id === "glitch" || x.id === "slam")).toBe(false);
     expect(searchIngredients({ query: "glitch", vibe: "product-demo" })).toEqual([]);
+    expect(searchIngredients({ query: "match cut", vibe: "social-short" })[0]!.id).toBe("move-anchor");
+    expect(searchIngredients({ vibe: "social-short" }).some((x) => x.id === "whip" || x.id === "type-focus")).toBe(false);
   });
 });
 
