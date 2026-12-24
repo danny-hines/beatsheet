@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compileScene } from "../src/scenes.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "beatsheet-scenes-"));
@@ -31,6 +31,19 @@ describe("compiling scenes", () => {
     expect(r.code).toContain('require("three")');
     expect(r.code).toContain("STLLoader");
     expect(r.code).toContain("n * 2");
+  });
+
+  it("notices an edit to a file the scene imports, wherever the process was when it first compiled", async () => {
+    write("words.ts", 'export const words = "before";');
+    const file = write("Edited.tsx", 'import { words } from "./words"; export const Edited = () => words;');
+    // Remotion moves the process to another folder while it bundles, which is when a project's first scene compiles.
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(join(tmpdir(), "somewhere-else"));
+    const first = await compileScene(file);
+    cwd.mockRestore();
+    expect("code" in first && first.code).toContain('"before"');
+    write("words.ts", 'export const words = "after, and longer";');
+    const second = await compileScene(file);
+    expect("code" in second && second.code).toContain('"after, and longer"');
   });
 
   it("says where a scene doesn't compile", async () => {

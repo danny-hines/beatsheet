@@ -37,6 +37,7 @@ describe("ingredients", () => {
     expect(searchCases({ query: "crisp 3d" })[0]!.id).toBe("depth-chart");
     expect(searchCases({ query: "water ripple" })[0]!.id).toBe("depth-chart");
     expect(searchCases({ query: "stops too abruptly" })[0]!.id).toBe("depth-chart");
+    expect(searchCases({ query: "kinetic type" })[0]!.id).toBe("one-long-sentence");
     expect(searchCases({ vibe: "product-demo", query: "slideshow" })).toEqual([]);
   });
   it("finds a piece by what the moment needs, and keeps a vibe to its own", () => {

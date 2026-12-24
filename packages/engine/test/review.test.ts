@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import sharp from "sharp";
 import { adjacentGeneratedPairs, cutView, parseFile, resolveTimeline, SCHEMA_V1, STAGE_IDS, type Project, type Shot } from "@beatsheet/schema";
-import { analyzeReviewVideo, buildContinuitySheet, designChecks, isStillBlank, projectChecks, reviewPaths, reviewRange } from "../src/review.ts";
+import { analyzeReviewVideo, buildContinuitySheet, contactSheet, designChecks, isStillBlank, projectChecks, reviewPaths, reviewRange } from "../src/review.ts";
 import { trimLineSilence } from "../src/narrate.ts";
 
 const project = (shots: Shot[], look?: Project["look"]): Project => {
@@ -272,6 +272,26 @@ describe("programmatic video, still and voiceover verification", () => {
       // Only the same-place jump fires a lighting warning; the kitchen -> alley transition does not.
       expect(built.checks).toHaveLength(1);
       expect(built.checks[0]).toMatchObject({ id: "continuity-lighting", category: "continuity", status: "WARN", shot: "s2" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the contact sheet", () => {
+  it.each([
+    ["16:9", 576, 324, 320, 180],
+    ["9:16", 324, 576, 216, 384],
+    ["1:1", 324, 324, 320, 320],
+    ["4:5", 324, 404, 216, 270],
+  ])("keeps the shape of a %s cut", async (_shape, width, height, tileWidth, tileHeight) => {
+    const dir = mkdtempSync(join(tmpdir(), "beatsheet-sheet-"));
+    try {
+      const video = join(dir, "v.mp4"), sheet = join(dir, "sheet.jpg");
+      execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `testsrc=size=${width}x${height}:rate=10:duration=2`, "-pix_fmt", "yuv420p", video]);
+      await contactSheet(video, sheet, { every: 1, columns: 2, rows: 1, tileWidth });
+      const meta = await sharp(sheet).metadata();
+      expect([meta.width, meta.height]).toEqual([tileWidth * 2 + 4, tileHeight]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

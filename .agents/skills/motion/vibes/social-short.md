@@ -30,6 +30,7 @@ Write what you chose and why in `DESIGN.md`, and the shots in `BEATS.md`. `searc
 ## Cases
 
 - [Muse Cam, through the lens](../cases/muse-cam-short.md): every photo has a lens in it, and going in comes out in the next one. Read it for building a film on one repeated trick, for fitting an edit to a song, and for turning a 3D model into the real thing.
+- [One Long Sentence](../cases/one-long-sentence.md): a sentence that does what it says, in one looping shot. Read it for lettering that carries a film by itself, for music that stops and starts with the picture, and for finding an idea in the shape of the frame.
 
 ## Measurements that save time
 

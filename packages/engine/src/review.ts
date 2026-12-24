@@ -376,6 +376,12 @@ export async function buildContinuitySheet(
   return { sheet, file: outPath, rows, notes, checks };
 }
 
+/** One frame every so often, in rows. A tile's height follows the video's shape, so a square or 4:5 cut isn't squashed. */
+export async function contactSheet(video: string, out: string, opts: { every: number; columns: number; rows: number; tileWidth: number }): Promise<void> {
+  const { every, columns, rows, tileWidth } = opts;
+  await run("ffmpeg", ["-v", "error", "-y", "-i", video, "-vf", `fps=1/${every},scale=${tileWidth}:-2,tile=${columns}x${rows}:padding=4:color=gray`, "-frames:v", "1", "-q:v", "4", out], { maxBuffer: 1 << 24 });
+}
+
 export async function reviewCut(projectId: string, opts: { cut?: string; format?: string; from?: number; to?: number; shots?: string[]; storyboard?: boolean } = {}): Promise<Review> {
   const { project, dir: projDir } = loadProject(projectId, opts.cut);
   const fmt = project.formats.find((f) => f.id === opts.format) ?? project.formats[0]!;
@@ -400,11 +406,10 @@ export async function reviewCut(projectId: string, opts: { cut?: string; format?
     const every = span > 90 ? 2 : ranged && span <= 15 ? 0.5 : 1;
     const vertical = fmt.height > fmt.width;
     const columns = vertical ? 10 : 6;
-    const tile = vertical ? "216:384" : "320:180";
     const frames = Math.max(1, Math.ceil(span / every));
     const rows = Math.max(1, Math.ceil(frames / columns));
     const sheetFile = join(dir, "sheet.jpg");
-    await run("ffmpeg", ["-v", "error", "-y", "-i", video, "-vf", `fps=1/${every},scale=${tile},tile=${columns}x${rows}:padding=4:color=gray`, "-frames:v", "1", "-q:v", "4", sheetFile], { maxBuffer: 1 << 24 });
+    await contactSheet(video, sheetFile, { every, columns, rows, tileWidth: vertical ? 216 : 320 });
 
     const videoAudit = await analyzeReviewVideo(video, { from, span, tl, project });
     const structural = projectChecks(project, tl, fmt.id, fmt.width, fmt.height, ranged ? { from, to } : undefined);

@@ -290,6 +290,13 @@ export const CASES: readonly Case[] = [
     tags: ["title", "credits", "opening", "cinematic", "3d", "map", "chart", "contour", "sonar", "sea", "dark", "slow", "thriller", "shader", "camera", "ambient", "cello", "water", "ripple", "settle", "follow-through"],
     file: ".agents/skills/motion/cases/depth-chart.md",
   },
+  {
+    id: "one-long-sentence", name: "One Long Sentence", vibe: "social-short",
+    brief: "A sentence that does what it says, for a showcase. Lettering only, 1:1, 20 seconds, loops.",
+    readFor: ["type that has to carry a film by itself", "words that move for no reason", "stretching letters without distorting them", "a steady track that feels laid under the picture", "one shot that gets from one place to a very different one"],
+    tags: ["kinetic type", "typography", "lettering", "words", "sentence", "letters", "font", "stretch", "square", "loop", "one shot", "dot", "typing", "techno", "groove", "motion blur"],
+    file: ".agents/skills/motion/cases/one-long-sentence.md",
+  },
 ];
 
 /** Cases that match, best first. */

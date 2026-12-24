@@ -58,9 +58,13 @@ export async function compileScene(file: string, nodeModules: string[] = []): Pr
       });
     },
   };
+  // Paths are kept from the scene's own folder. The process's isn't fixed: Remotion moves it while it bundles, and inputs
+  // looked for in the wrong place never seem to change, so later edits would go unnoticed.
+  const from = dirname(file);
   let result: Compiled;
   try {
     const out = await build({
+      absWorkingDir: from,
       entryPoints: [file],
       bundle: true,
       write: false,
@@ -76,7 +80,7 @@ export async function compileScene(file: string, nodeModules: string[] = []): Pr
       sourcemap: "inline",
     });
     const meta = out.metafile!.outputs[Object.keys(out.metafile!.outputs)[0]!]!;
-    const inputs = Object.keys(out.metafile!.inputs).map((p) => (isAbsolute(p) ? p : resolve(p)));
+    const inputs = Object.keys(out.metafile!.inputs).map((p) => (isAbsolute(p) ? p : resolve(from, p)));
     const code = out.outputFiles[0]!.text;
     // CommonJS output lists its exports in one __export(...) call: { Name: () => Name, … }.
     const listed = /__export\(\w+, \{([\s\S]*?)\}\);/.exec(code)?.[1];
@@ -87,7 +91,7 @@ export async function compileScene(file: string, nodeModules: string[] = []): Pr
   } catch (err) {
     const errors = (err as { errors?: { text: string; location?: { file: string; line: number; column: number; lineText: string } }[] }).errors;
     const lines = errors?.length
-      ? errors.slice(0, 5).map((e) => (e.location ? `${relative(dirname(file), e.location.file) || basename(file)}:${e.location.line}:${e.location.column}: ${e.text}\n    ${e.location.lineText.trim()}` : e.text))
+      ? errors.slice(0, 5).map((e) => (e.location ? `${relative(from, resolve(from, e.location.file)) || basename(file)}:${e.location.line}:${e.location.column}: ${e.text}\n    ${e.location.lineText.trim()}` : e.text))
       : [err instanceof Error ? err.message : String(err)];
     result = { error: lines.join("\n") };
     return result;
