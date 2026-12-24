@@ -29,6 +29,17 @@ let serveUrl: Promise<string> | undefined;
 const getBundle = () =>
   (serveUrl ??= BUILT.video ? Promise.resolve(BUILT.video) : import("@remotion/bundler").then(({ bundle }) => bundle({ entryPoint: join(RESOURCES, "packages", "video", "src", "root.tsx") })));
 
+/**
+ * Whether Remotion can encode while it draws at this scale. That path refuses a size that isn't whole, and scaling can
+ * leave one: 1080×1350 at 0.3 is 404.4 high once Remotion has made it even. Drawing first and encoding after rounds it.
+ */
+export const encodesWhileDrawing = (width: number, height: number, scale = 1): boolean =>
+  [width, height].every((side) => {
+    let even = side;
+    while (Math.round(even * scale) % 2 !== 0) even--;
+    return Number.isInteger(even * scale);
+  });
+
 /** The composition for a cut, or for `override`: a stand-in cut made from the project's material (a look's preview, say). */
 export async function prepare(
   id: string, cut: string | undefined, format: string | undefined, quality: MediaQuality,
@@ -100,6 +111,7 @@ export async function renderProject(
     ...(kind === "alpha" ? { proResProfile: "4444" as const, imageFormat: "png" as const, pixelFormat: "yuva444p10le" as const } : {}),
     // A GIF at most 480 wide and every other frame: small enough to send.
     ...(kind === "gif" ? { everyNthFrame: 2, scale: Math.min(1, 480 / fmt.width) } : { scale: opts.scale }),
+    disallowParallelEncoding: !encodesWhileDrawing(fmt.width, fmt.height, opts.scale),
     frameRange,
     outputLocation: out,
     inputProps,

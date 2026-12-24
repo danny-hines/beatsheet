@@ -14,6 +14,7 @@ Before the design system, decide what kind of film this is. A vibe has the few t
 - **Polished product demo** (`product-demo`): software, apps, launches, website heroes. [vibes/product-demo.md](vibes/product-demo.md).
 - **Social short** (`social-short`): Reels, TikTok and Shorts about something somebody made, sells or loves. [vibes/social-short.md](vibes/social-short.md).
 - **Explainer** (`explainer`): how something works, science, maths, one idea taught with a narrator. [vibes/explainer.md](vibes/explainer.md).
+- **Title sequence** (`title-sequence`): the opening of a film, a series or an episode, credits, a title that needs more than a card. [vibes/title-sequence.md](vibes/title-sequence.md).
 - **Anything else:** no vibe is written for it yet, so work from the design system below. `search_ingredients` still says what each transition and piece is for and what to avoid it for.
 
 [cases/](cases/README.md) has films that worked, each with what was tried on the way. Read the nearest one for its reasons, and don't remake it.
@@ -156,6 +157,7 @@ import { useScene, useLook, prog, springAt, shakeAt, ease, rand, /* pieces: */ P
 - `ctx.fit(object, { margin })` frames the camera on anything.
 - CAD files are Z-up, so turn the group `-Math.PI / 2` on X.
 - Light it like a product shot: a key light, a soft fill, a rim to separate it from the background, and a ground shadow. Flat ambient light looks like a preview.
+- Drawn once per frame, as `ThreeCanvas` does, 3D comes out equally sharp everywhere, with hard edges and no blur when it moves, and people read that as a web page. A camera has a lens and a shutter. For a shot that carries the film, draw each frame many times and average them in linear light: each time from a slightly different point on the lens, at a slightly different instant, shifted by less than a pixel. On lit objects move the light a little too, which softens the shadows. Then add a little glow and grain. [cases/depth-chart.md](cases/depth-chart.md) used 40 views a frame. Keep anything that has to be read inside the sharp part.
 - Blueprint looks: a `Blueprint` background with `new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: 0xffffff }))` instead of solid meshes.
 
 ## Check it

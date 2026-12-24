@@ -128,8 +128,8 @@ export const INGREDIENTS: readonly Ingredient[] = [
     id: "type-in-world", kind: "type", name: "Words in the world",
     description: "One to three words, or a number, as solid letters standing in the scene beside what they name, with its light and its shadows.",
     says: "This, here, is forty degrees.",
-    useFor: ["measurements", "naming a part", "the answer at the end of an explainer", "3D scenes"], avoidFor: ["headlines", "sentences", "repeating the narration", "footage with no model in it"],
-    tags: ["3d", "label", "number", "measure", "explainer", "diagram", "sign", "letters"], character: "plain, physical",
+    useFor: ["measurements", "naming a part", "the answer at the end of an explainer", "credits and a title made of the film's own world", "3D scenes"], avoidFor: ["headlines", "sentences", "repeating the narration", "footage with no model in it"],
+    tags: ["3d", "label", "number", "measure", "explainer", "diagram", "sign", "letters", "credits", "title"], character: "plain, physical",
     use: "extruded letters in the scene's own 3D world (write_scene), placed beside the thing they measure and arriving on the word that says it",
   },
 
@@ -237,6 +237,25 @@ export const VIBES: readonly Vibe[] = [
     ],
     guide: ".agents/skills/motion/vibes/explainer.md",
   },
+  {
+    id: "title-sequence",
+    name: "Title sequence",
+    feel: "The names go by, and by the end you know what kind of film this is and want to see it.",
+    useFor: ["opening titles for a film, series or episode", "credits", "a title that needs more than a card", "a mood piece with a few words in it"],
+    avoidFor: ["explaining a product", "a feed, where the first second has to stop somebody", "anything with a call to action"],
+    tags: ["title", "titles", "sequence", "opening", "credits", "film", "cinematic", "atmosphere", "mood", "slow", "dark", "thriller", "trailer", "main title"],
+    pieces: ["type-in-world", "type-mask", "type-focus", "move-one-shot", "face-instrument", "dissolve", "fade", "blur", "stage-dark"],
+    pace: ["The film's own. Every name stays up long enough to read twice."],
+    light: ["From the film. Dark ones lose their detail first on a small or bright screen, so check there."],
+    words: ["Names spelled as given and in the order given: on a real production, size and order may be agreed in contracts.", "The title gets its own moment."],
+    sound: ["The film's music, if there is any: ask before making some.", "With no beat to cut to, find the notes and swells and time the names to those."],
+    leaveOut: ["the plot", "names that go before they can be read", "a style that would suit any other title as well"],
+    shape: [
+      "Open by design: the guide lists the choices (what carries it, how the names live in it, where the title comes, pace, lettering, sound) and what might decide each. Think of three sequences that differ in what carries them before choosing.",
+      "Whatever the form, it belongs to this film, and it ends where the film's first shot can begin.",
+    ],
+    guide: ".agents/skills/motion/vibes/title-sequence.md",
+  },
 ];
 
 /** A film somebody was happy with, written up: evidence of what worked once, not a way everything should be made. */
@@ -263,6 +282,13 @@ export const CASES: readonly Case[] = [
     readFor: ["an explanation that has turned into a row of diagrams", "showing something unseen, like time, as a direction in space", "handing over from a generated clip to a 3D model", "footage that has to show a movement exactly"],
     tags: ["explainer", "3d", "narrated", "diagram", "slideshow", "generated clip", "blockout", "composite", "illusion", "camera"],
     file: ".agents/skills/motion/cases/backwards-wheel.md",
+  },
+  {
+    id: "depth-chart", name: "Depth Chart", vibe: "title-sequence",
+    brief: "The opening titles of an invented slow thriller about a survey ship. Three credits and a title, no narration, 2.39:1, 24 seconds.",
+    readFor: ["words that look laid on top of the picture", "holding attention while slow and dark", "timing to music with no beat", "an ending that gives the rest a second meaning", "atmosphere with no footage", "3D that looks hard, too crisp and computer-made", "a movement that stops too abruptly", "water, ripples and other effects that look drawn on top"],
+    tags: ["title", "credits", "opening", "cinematic", "3d", "map", "chart", "contour", "sonar", "sea", "dark", "slow", "thriller", "shader", "camera", "ambient", "cello", "water", "ripple", "settle", "follow-through"],
+    file: ".agents/skills/motion/cases/depth-chart.md",
   },
 ];
 

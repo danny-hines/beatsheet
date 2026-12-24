@@ -33,6 +33,10 @@ describe("ingredients", () => {
     expect(searchCases({ query: "slideshow" })[0]!.id).toBe("backwards-wheel");
     expect(searchCases({ query: "generic music" })[0]!.id).toBe("beatsheet-demo");
     expect(searchCases({ query: "exploded view" })[0]!.id).toBe("muse-cam-short");
+    expect(searchCases({ query: "opening credits" })[0]!.id).toBe("depth-chart");
+    expect(searchCases({ query: "crisp 3d" })[0]!.id).toBe("depth-chart");
+    expect(searchCases({ query: "water ripple" })[0]!.id).toBe("depth-chart");
+    expect(searchCases({ query: "stops too abruptly" })[0]!.id).toBe("depth-chart");
     expect(searchCases({ vibe: "product-demo", query: "slideshow" })).toEqual([]);
   });
   it("finds a piece by what the moment needs, and keeps a vibe to its own", () => {
@@ -43,6 +47,7 @@ describe("ingredients", () => {
     expect(searchIngredients({ query: "match cut", vibe: "social-short" })[0]!.id).toBe("move-anchor");
     expect(searchIngredients({ vibe: "social-short" }).some((x) => x.id === "whip" || x.id === "type-focus")).toBe(false);
     expect(searchIngredients({ query: "camera diagram", vibe: "explainer" })[0]!.id).toBe("move-one-shot");
+    expect(searchIngredients({ query: "credits", vibe: "title-sequence" })[0]!.id).toBe("type-in-world");
   });
 });
 
