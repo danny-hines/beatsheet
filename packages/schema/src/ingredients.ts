@@ -34,15 +34,15 @@ export type Vibe = {
   useFor: string[];
   avoidFor: string[];
   tags: string[];
-  /** Ingredient ids that belong. */
+  /** Ingredient ids that tend to suit it. */
   pieces: string[];
   pace: string[];
   light: string[];
   words: string[];
   sound: string[];
-  /** What would break it. */
+  /** What would break any film of this kind, whatever its style. */
   leaveOut: string[];
-  /** The order it tells a story in; each line is a shot or two. */
+  /** What to decide, and what holds however it's decided. One film's order of shots belongs in its case. */
   shape: string[];
   /** The full guide, beside the motion recipe. */
   guide: string;
@@ -124,6 +124,14 @@ export const INGREDIENTS: readonly Ingredient[] = [
     tags: ["label", "caption", "block", "tape", "social", "short", "readable"], character: "blunt, friendly",
     use: "a small scene of your own on a text track above the pictures, one shot per label, each starting on the same beat as its picture; no transition",
   },
+  {
+    id: "type-in-world", kind: "type", name: "Words in the world",
+    description: "One to three words, or a number, as solid letters standing in the scene beside what they name, with its light and its shadows.",
+    says: "This, here, is forty degrees.",
+    useFor: ["measurements", "naming a part", "the answer at the end of an explainer", "3D scenes"], avoidFor: ["headlines", "sentences", "repeating the narration", "footage with no model in it"],
+    tags: ["3d", "label", "number", "measure", "explainer", "diagram", "sign", "letters"], character: "plain, physical",
+    use: "extruded letters in the scene's own 3D world (write_scene), placed beside the thing they measure and arriving on the word that says it",
+  },
 
   // Typefaces.
   { id: "face-geist", kind: "typeface", name: "Geist", description: "A Swiss-style sans drawn for screens: even, precise, close-set.", says: "Built by people who care about detail.", useFor: ["developer tools", "AI", "infrastructure"], avoidFor: ["food", "family", "crafts"], tags: ["sans", "tech", "swiss", "neutral"], character: "precise", use: 'add_font "Geist" [400, 600]; fonts { "display": "Geist", "displayWeight": 600, "body": "Geist", "caps": false }' },
@@ -148,6 +156,22 @@ export const INGREDIENTS: readonly Ingredient[] = [
     tags: ["match cut", "match", "anchor", "aligned", "zoom", "beat", "montage", "social", "loop"], character: "satisfying",
     use: "measure the point in every picture, then place each picture so it lands there: a clip or photo shot's reframe, or a scene of your own when the camera travels through it",
   },
+  {
+    id: "move-one-shot", kind: "move", name: "One camera, no cuts",
+    description: "The whole explanation is one place with one object in it. The camera travels between thoughts, closer to measure, round the side to see depth, back to see it all, and is still while there's something to read.",
+    says: "Come round here, you'll see it.",
+    useFor: ["how something works", "science and maths", "one object seen several ways", "narrated explainers"], avoidFor: ["lists of unrelated points", "fast social cuts", "real screens with a lot to read"],
+    tags: ["camera", "3d", "continuous", "oner", "explainer", "explain", "diagram", "orbit"], character: "curious, unhurried",
+    use: "one write_scene component with the object and the camera's stops keyed to spoken words, used by every shot in a row with the same props; useScene().start says where in the film each shot is",
+  },
+  {
+    id: "move-real-ground", kind: "move", name: "Model on real ground",
+    description: "A 3D object stands in filmed or generated footage, lit from the same side, with its shadow on the ground. Then the footage goes out of focus and brightens to a plain floor while the object stays exactly where it was.",
+    says: "This real thing. Let's take a look at it.",
+    useFor: ["going from the question to the explanation", "coming back at the end", "hiding a cut between a clip and a model"], avoidFor: ["scenery built from simple shapes", "clips whose ground can't be measured"],
+    tags: ["3d", "footage", "composite", "shadow", "match", "handover", "explainer", "blockout", "generated"], character: "seamless",
+    use: "a write_scene component with the clip under a transparent 3D canvas: a floor that only takes shadows, a key light placed as in the clip, and anything on the ground moved by the clip's own measured scroll",
+  },
 
   // Backgrounds.
   { id: "stage-dark", kind: "background", name: "Dark stage", description: "Near-black with one soft light from above and a trace of the accent on the floor.", says: "Attention, please. Expensive.", useFor: ["dark interfaces", "developer tools", "cinematic launches"], avoidFor: ["light interfaces, which glare on it"], tags: ["dark", "studio", "light", "gradient"], character: "dramatic", use: '"bg": "stage-dark"' },
@@ -159,66 +183,95 @@ export const VIBES: readonly Vibe[] = [
   {
     id: "product-demo",
     name: "Polished product demo",
-    feel: "Calm confidence. One product in one well-lit room, a camera that knows where it's going, and time to read.",
+    feel: "Somebody who'd never heard of it understands what it does, and it felt good to watch.",
     useFor: ["software launches", "SaaS and app demos", "feature announcements", "website hero videos", "developer tools"],
     avoidFor: ["family footage", "comedy", "event recaps", "anything whose charm is being rough"],
     tags: ["product", "demo", "saas", "software", "app", "launch", "sleek", "polished", "premium", "ui", "screen recording", "feature", "website"],
     pieces: ["type-focus", "type-mask", "face-geist", "face-instrument", "face-hanken", "face-figtree", "device-laptop", "device-phone", "device-window", "move-focus", "move-square", "move-cursor", "push", "expand", "through", "stage-dark", "stage-light", "stage-accent"],
-    pace: [
-      "A shot lasts 2 to 4 seconds: about 0.8 to arrive, then a hold to read, then the next move.",
-      "One thing moves at a time. While the camera travels nothing on screen asks to be read; once there's something to read, the camera is still.",
-      "Moves leave gently, cross fast and settle for a long time. Nothing bounces, shakes or turns back.",
-    ],
-    light: ["One stage for the whole video, dark for a dark interface and light for a light one, so every transition stays in the same room.", "One accent, on one word or control at a time."],
-    words: ["Two to five words a line, sentence case, one full stop's worth of thought.", "Say what the viewer can do, never what the product \"is\". No \"revolutionary\", \"seamless\" or \"supercharge\".", "Show a claim within the next shot, or cut it."],
-    sound: [
-      "Music carries it: percussion or a synth with character, a build and an ending, its beats on the camera moves and its last hit on the name. Never a generic pad on a loop.",
-      "Then only sounds with a visible source, best taken from the product's own footage. No whoosh on a camera move, and typing only when it's on screen. Two to four cues in 20 seconds.",
-    ],
-    leaveOut: ["slams, shakes, glitches, flashes, bounces", "capitals and heavy weights", "more than one typeface family", "dissolves between designed shots", "a second accent colour", "emoji, confetti, sparkles", "stock footage of people at laptops"],
+    pace: ["Reading and a moving camera compete, so give each its time."],
+    light: ["From the interface: a light one glares in a dark room, and a dark one in a dark room can leave the frame nearly black."],
+    words: ["None, a few per shot or a narrator, by how much the picture says and whether it's watched with sound.", "Every claim is seen, not only said."],
+    sound: ["From the product and its audience. Try more than one track and let the person hear them.", "The built-in whooshes, keyboard and mouse sounds are real recordings; other built-in objects are made by code and can sound it."],
+    leaveOut: ["a drawn, fake interface", "claims with no shot behind them", "shots that could swap places without anyone noticing", "an interface too small to read where it's watched"],
     shape: [
-      "First find the thread: one thing that only this product has on its screen, which travels through the film and changes as it goes.",
-      "Open on the most striking picture there is, moving from the first frame, with up to five words (2 to 2.5s).",
-      "Show the product whole, once, and how it belongs to what we just saw (3s).",
-      "One action, large and readable, from start to finish: the camera goes into the display, or the recording fills the frame (3 to 5s).",
-      "What that action changed, seen and not only claimed (3 to 5s), then the finished thing, big (2 to 3s).",
-      "End card: the thread comes to rest in the name, with one line, still for 1.5s or more.",
-      "Between shots, let the thread change into its next form where it can. Push, expand and through are for the joins it can't make.",
+      "Open by design: the guide lists the choices (what holds it together, where it opens, how the product appears, the room, the pace) and what might decide each. Think of three films that differ in what holds them together before choosing.",
+      "Whatever the form, show the real product, make one thing clear, and leave the name up long enough to read.",
     ],
     guide: ".agents/skills/motion/vibes/product-demo.md",
   },
   {
     id: "social-short",
-    name: "One-trick social short",
-    feel: "A friend grabbing your sleeve: look at this. One visual trick, understood in a second and repeated until you want to see it again.",
+    name: "Social short",
+    feel: "Somebody scrolling stops, gets it, and wants to send it to a friend.",
     useFor: ["Reels, TikTok and Shorts", "something you made", "small brands and makers", "build and craft videos", "before and after", "teasers"],
     avoidFor: ["website hero videos", "software that needs reading", "family films and weddings", "anything solemn"],
     tags: ["social", "short", "reel", "tiktok", "shorts", "vertical", "hook", "loop", "trick", "match cut", "maker", "craft", "beat", "fast", "playful", "viral"],
-    pieces: ["move-anchor", "type-label", "through", "expand"],
-    pace: [
-      "12 to 20 seconds. The trick happens within 1 to 1.5 seconds, then every two beats, every beat, every half beat.",
-      "The anchor, one point on screen, holds the same place all the way through. That's what makes cuts this fast easy to follow.",
-      "One moment gets twice the time of its neighbours: the turn, or the finished thing.",
-    ],
-    light: ["The pictures' own light. One light grade brings the real footage together, with no filters or light leaks.", "Two or three flat colours from the object itself, for the words."],
-    words: ["Up to seven words on the first frame, as a friend would say them while handing you the phone. Then one to three at a time.", "One solid label in one place, changed on a cut, readable over anything and inside what the apps leave clear.", "Names and facts from the project, never praise. It has to make sense muted."],
-    sound: [
-      "The trick has one sound, the thing's own noise, recorded, landing on every repeat to the frame.",
-      "Laid-back house or techno, 118 to 130 beats a minute, that nearly stops before its drop: the turn goes there. Marimba, plucks, ukulele and bouncy claps make it a family album. No whooshes, added risers or meme sounds.",
-      "Repeats land on the notes the song really plays, which before the drums come in are rarely on every beat.",
-    ],
-    leaveOut: ["title cards, and a logo in the first three seconds", "a different transition on every cut", "whips, glitches, flashes, spins and shakes", "words that bounce or type themselves on", "blurred copies behind landscape footage", "progress bars, arrows, emoji", "\"wait for it\""],
+    pieces: ["move-anchor", "move-one-shot", "type-label", "type-words", "through", "expand", "push", "wipe"],
+    pace: ["Faster and faster, steady on the beat, or one long take: whether people need to compare, follow or wait."],
+    light: ["The pictures' own. Phone footage is often HDR and looks grey if it's pulled out without converting."],
+    words: ["It has to make sense muted.", "At 1080 x 1920, anything to be read sits 270 to 1250 from the top, at least 65 from the left and 130 from the right."],
+    sound: ["From who's watching and what it's about: playful, sleek and funny are different films. Start with a song the person already uses for the subject, if there is one.", "Find the notes the song really plays, and where its low end arrives, before placing cuts on it."],
+    leaveOut: ["a first frame nobody would stop for", "a second subject", "words the apps cover up"],
     shape: [
-      "First find the trick: one rule nobody else's product could have, said as \"every time this happens, that happens\". Then the anchor it turns around.",
-      "Open on the strangest picture there is, with the line already on it. It's the cover too.",
-      "The trick by 1.5s, then again and again, faster, each a bigger surprise, until about halfway.",
-      "The turn: it breaks its own rule once. It stops, reverses, or turns out to be real.",
-      "How it's really done: hands, tools and the thing itself, in quick cuts on the same anchor (3 to 5s).",
-      "The finished thing, still, with its name and one thing to do (1.5 to 2s). Then the trick once more, back into the first frame.",
+      "Open by design: the guide lists the choices (what carries it, the first second, rhythm, words, music, the end) and what might decide each. Think of three films that differ in what carries them before choosing.",
+      "Whatever the form, show the real thing at some point, and have one moment worth sending to somebody.",
     ],
     guide: ".agents/skills/motion/vibes/social-short.md",
   },
+  {
+    id: "explainer",
+    name: "Explainer",
+    feel: "At the end, somebody can say why.",
+    useFor: ["how something works", "science, maths and engineering", "teaching one idea", "why something looks or behaves oddly", "narrated films"],
+    avoidFor: ["feature tours", "lists of benefits", "event recaps"],
+    tags: ["explainer", "explain", "how it works", "science", "education", "teaching", "concept", "diagram", "narrated", "voiceover", "curious"],
+    pieces: ["move-one-shot", "move-real-ground", "move-focus", "move-anchor", "type-in-world", "type-mask", "type-focus", "type-label", "face-geist", "face-instrument", "face-hanken", "face-figtree", "device-laptop", "device-phone", "device-window", "push", "expand", "through", "wipe", "stage-light", "stage-dark"],
+    pace: ["One claim at a time, and room to look: reading, listening and following a movement compete."],
+    light: ["From the subject and where the viewer meets it: a real place, a studio, a page, a screen. A change between them needs a reason."],
+    words: ["Labels, lines, captions or none, by where it's watched and how busy the picture is.", "Every fact has a source and every sum has been checked."],
+    sound: ["From the subject and who it's for: curious, calm, urgent, or only a voice."],
+    leaveOut: ["pictures that only decorate the voice", "a second question", "parts that could swap places"],
+    shape: [
+      "Open by design: the guide lists the choices (what carries it, where it starts, how it holds together, when the term comes) and what might decide each. Think of three films that differ in what carries them before choosing.",
+      "Whatever the form, each part uses the one before, and the picture explains with the sound off.",
+    ],
+    guide: ".agents/skills/motion/vibes/explainer.md",
+  },
 ];
+
+/** A film somebody was happy with, written up: evidence of what worked once, not a way everything should be made. */
+export type Case = { id: string; name: string; vibe: string; /** What it had to do. */ brief: string; /** What reading it helps with. */ readFor: string[]; tags: string[]; file: string };
+
+export const CASES: readonly Case[] = [
+  {
+    id: "beatsheet-demo", name: "beatsheet's own demo", vibe: "product-demo",
+    brief: "What beatsheet does, for people who make videos and have never heard of it. No narration, 16:9, 20 seconds.",
+    readFor: ["a demo that has become a row of nice shots", "joining shots with something from the product", "choosing music for a calm film, after three tracks that didn't fit"],
+    tags: ["product", "demo", "software", "screen recording", "timeline", "camera", "one shot", "music", "percussion", "whoosh", "typing", "generic"],
+    file: ".agents/skills/motion/cases/beatsheet-demo.md",
+  },
+  {
+    id: "muse-cam-short", name: "Muse Cam, through the lens", vibe: "social-short",
+    brief: "A homemade camera that takes every photo in another style, for people scrolling. Muted-friendly, 9:16, 17 seconds, loops.",
+    readFor: ["many versions of one thing in a few seconds", "going from pictures of a thing to the thing itself", "fitting an edit to a song with a quiet bar before its drop", "an ending that leads back to the start"],
+    tags: ["social", "short", "vertical", "loop", "trick", "match cut", "lens", "zoom", "exploded view", "3d model", "maker", "beat", "drop", "stop motion", "techno"],
+    file: ".agents/skills/motion/cases/muse-cam-short.md",
+  },
+  {
+    id: "backwards-wheel", name: "The Backwards Wheel", vibe: "explainer",
+    brief: "Why a bicycle's wheels can seem to turn backwards on camera, for curious viewers. Narrated, 16:9, 34.5 seconds.",
+    readFor: ["an explanation that has turned into a row of diagrams", "showing something unseen, like time, as a direction in space", "handing over from a generated clip to a 3D model", "footage that has to show a movement exactly"],
+    tags: ["explainer", "3d", "narrated", "diagram", "slideshow", "generated clip", "blockout", "composite", "illusion", "camera"],
+    file: ".agents/skills/motion/cases/backwards-wheel.md",
+  },
+];
+
+/** Cases that match, best first. */
+export function searchCases(opts: { query?: string; vibe?: string } = {}): Case[] {
+  const tokens = sfxQueryTokens(opts.query), raw = opts.query?.trim().toLowerCase() ?? "";
+  return CASES.map((x, i) => ({ x, i, score: scoreSfxMatch({ id: x.id, name: x.name, category: x.vibe, tags: x.tags, useFor: x.readFor, description: x.brief }, tokens, raw) }))
+    .filter(({ x, score }) => score > 0 && (!opts.vibe || x.vibe === opts.vibe)).sort((a, b) => b.score - a.score || a.i - b.i).map(({ x }) => x);
+}
 
 const byId = new Map(INGREDIENTS.map((x) => [x.id, x]));
 export const ingredient = (id: string): Ingredient | undefined => byId.get(id);

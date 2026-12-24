@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { builtinSfxEntry, INGREDIENTS, motionProfile, OVERLAPS, sampleFrames, searchIngredients, TRANSITION_KINDS, transitionOverlap, VIBES } from "../src/index.ts";
+import { builtinSfxEntry, CASES, INGREDIENTS, motionProfile, OVERLAPS, sampleFrames, searchCases, searchIngredients, TRANSITION_KINDS, transitionOverlap, VIBES } from "../src/index.ts";
 
 const root = join(import.meta.dirname, "../../..");
 
@@ -24,6 +24,17 @@ describe("ingredients", () => {
       expect(existsSync(join(root, v.guide)), v.guide).toBe(true);
     }
   });
+  it("has cases that are written up, belong to a vibe and can be found by the problem they help with", () => {
+    for (const c of CASES) {
+      expect(existsSync(join(root, c.file)), c.file).toBe(true);
+      expect(VIBES.some((v) => v.id === c.vibe), c.id).toBe(true);
+    }
+    expect(new Set(CASES.map((c) => c.vibe))).toEqual(new Set(VIBES.map((v) => v.id)));
+    expect(searchCases({ query: "slideshow" })[0]!.id).toBe("backwards-wheel");
+    expect(searchCases({ query: "generic music" })[0]!.id).toBe("beatsheet-demo");
+    expect(searchCases({ query: "exploded view" })[0]!.id).toBe("muse-cam-short");
+    expect(searchCases({ vibe: "product-demo", query: "slideshow" })).toEqual([]);
+  });
   it("finds a piece by what the moment needs, and keeps a vibe to its own", () => {
     expect(searchIngredients({ query: "next feature" })[0]!.id).toBe("push");
     expect(searchIngredients({ query: "device screen", kind: "transition" })[0]!.id).toBe("expand");
@@ -31,6 +42,7 @@ describe("ingredients", () => {
     expect(searchIngredients({ query: "glitch", vibe: "product-demo" })).toEqual([]);
     expect(searchIngredients({ query: "match cut", vibe: "social-short" })[0]!.id).toBe("move-anchor");
     expect(searchIngredients({ vibe: "social-short" }).some((x) => x.id === "whip" || x.id === "type-focus")).toBe(false);
+    expect(searchIngredients({ query: "camera diagram", vibe: "explainer" })[0]!.id).toBe("move-one-shot");
   });
 });
 

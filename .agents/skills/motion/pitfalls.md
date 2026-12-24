@@ -9,6 +9,7 @@ Distilled craft rules for crisp, agency-grade SaaS, product, and brand motion de
   2. **Rapid expansion** filling the viewport while shifting to the incoming background color;
   3. **93% → 100% gentle ease-in** settling the incoming composition inside the expanded canvas.
 - **Monotonic Non-Reversing Camera Curves:** Never let a camera keyframe spline overshoot or rock backwards between stops. Keep camera drift, pan, zoom, and rotation **monotonic** between beats — if a camera eases in, let it glide continuously rather than stopping dead or bouncing back.
+- **No People Built from Primitives:** Capsule limbs and a ball for a head look goofy beside a well-made object. Show the object without anyone, or use real footage, a generated clip or a properly modelled figure. A primitive figure is fine as a grey blockout that nobody sees in the finished film.
 - **"Fast, Then Slow for Longer":** Hero arrivals should cover ~80% of their distance in the first ~25–35% of the move (`ease.expo` / `ease.out`), then **drift softly for the remaining 65–75%** so the eye can read the frame without feeling frozen.
 - **Zero End-Card Drift & True Visible-Bbox Centering:**
   - The final brand lockup / CTA card must **stop completely still** for the last 1.0–1.5 seconds (zero micro-creep, zero floating wobble).
@@ -26,9 +27,10 @@ Distilled craft rules for crisp, agency-grade SaaS, product, and brand motion de
 
 - **Export pure `events(props, duration, ctx)` from coded scenes:** Derive every animation hit time (`card-enter`, `badge-lock`, `chart-peak`, `morph-fill`) from the exact same constants your React component renders with, and export them:
   ```tsx
-  export function events(props: Props, duration: number) {
+  export function events(props: Props, duration: number, ctx: SceneEventContext) {
     return [
       { name: "card-enter", t: 0.35 },
+      { name: "total", t: ctx.word("total") ?? 1.2 }, // spoken words and beats, as useScene() gives them
       { name: "badge-lock", t: 1.6 },
     ];
   }

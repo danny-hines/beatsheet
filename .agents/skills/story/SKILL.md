@@ -7,6 +7,8 @@ description: Make a narrated video in beatsheet. A product or project showcase, 
 
 A story video is written before it's cut. The voiceover carries it, and every line gets a picture worth looking at: footage that proves it's real, or a designed scene that explains it (the `motion` skill).
 
+For a film that answers one question about how something works, rather than showing off a project, read the motion skill's `vibes/explainer.md` too. It sets out the choices to make, with cases of what worked.
+
 What separates a great one from an edit anyone could do in 20 minutes:
 
 - **An idea, not a sequence.** One line that makes someone stop scrolling ("This camera can't take a normal photo."), then everything serves it.

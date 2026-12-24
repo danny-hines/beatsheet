@@ -5,7 +5,7 @@ description: Make or improve a beat-synced montage (vacation reel, event recap, 
 
 # Montage recipe
 
-A montage's timing hangs off the music: cuts land on beats, and the song's energy sets the pace. For a short about one thing somebody made, sells or loves, rather than a day or a trip, read the motion skill's `vibes/social-short.md` first: it's built on one visual trick instead of a selection of highlights. You work through the `beatsheet` MCP tools; the person watches in the beatsheet studio, where every change shows up live.
+A montage's timing hangs off the music: cuts land on beats, and the song's energy sets the pace. For a short about one thing somebody made, sells or loves, rather than a day or a trip, read the motion skill's `vibes/social-short.md` first: it sets out other ways to carry a short than a selection of highlights. You work through the `beatsheet` MCP tools; the person watches in the beatsheet studio, where every change shows up live.
 
 beatsheet is turn-based. When it's your turn, do everything you can on your own; the person isn't approving each step. End every turn with `hand_off`, asking for exactly one thing: a pick (`choose`), a look at a playable cut (`review`), or something only they have (`provide`, like a song). Keep hand-off messages short and concrete.
 

@@ -9,13 +9,16 @@ Footage proves something is real; designed scenes explain it and make it memorab
 
 ## First, the vibe
 
-Before the design system, decide what kind of film this is. A vibe says which pieces belong together (transitions, type animations, typefaces, devices, backgrounds, sounds), the pace, and what to leave out. `search_ingredients` lists the vibes, and `vibe: "<id>"` gives one in full with its pieces.
+Before the design system, decide what kind of film this is. A vibe has the few things any film of that kind has to do, the choices to make with what might decide each, and the pieces that tend to suit it. It isn't a recipe: two good films in one vibe can have nothing else in common. `search_ingredients` lists the vibes, and `vibe: "<id>"` gives one in full.
 
-- **Polished product demo** (`product-demo`): software, apps, launches, website heroes. Read [vibes/product-demo.md](vibes/product-demo.md) and work from it.
-- **One-trick social short** (`social-short`): Reels, TikTok and Shorts about something somebody made, sells or loves. Read [vibes/social-short.md](vibes/social-short.md) and work from it.
+- **Polished product demo** (`product-demo`): software, apps, launches, website heroes. [vibes/product-demo.md](vibes/product-demo.md).
+- **Social short** (`social-short`): Reels, TikTok and Shorts about something somebody made, sells or loves. [vibes/social-short.md](vibes/social-short.md).
+- **Explainer** (`explainer`): how something works, science, maths, one idea taught with a narrator. [vibes/explainer.md](vibes/explainer.md).
 - **Anything else:** no vibe is written for it yet, so work from the design system below. `search_ingredients` still says what each transition and piece is for and what to avoid it for.
 
-When a brief sits between two, pick one: half of each is neither. Take only pieces that belong to the vibe, and give each a reason. Two or three kinds of transition carry a whole video.
+[cases/](cases/README.md) has films that worked, each with what was tried on the way. Read the nearest one for its reasons, and don't remake it.
+
+When a brief sits between two, pick one: half of each is neither. Give every piece you take a reason. Two or three kinds of transition carry a whole video.
 
 ## Then, a design system for this project
 
@@ -55,7 +58,7 @@ Read [pitfalls.md](pitfalls.md) before coding a SaaS/product/brand motion sequen
 1. **Design backwards from the ending:** lock the final brand/CTA end card first (completely still for the last 1.0–1.5s, centered by visible ink bbox), then design the hook and middle beats so everything builds inevitably toward it.
 2. **Numbered storyboard gate (in `BEATS.md`):** before writing complex TSX, sketch a compact table (`# | Anchor | VO / Text | Visual & Motion | → Transition into Next`) so transitions are planned rather than patched with cross-dissolves.
 3. **The one idea,** in a sentence: what should someone understand or feel here? Think of three ways to show it and pick the one that could belong *only* to this project.
-4. **Build it** in the design system: background, picture, a few words of type, then details. Export pure **`events(props, duration, ctx)`** (or `<Export>Events`, one per scene, when a file holds several) returning `{ name, t }[]` derived from your scene's exact timing constants so `/sfx` cues can bind via `{ "kind": "scene-event", "shot": "<id>", "event": "<name>" }` (never break sync when re-timing!).
+4. **Build it** in the design system: background, picture, a few words of type, then details. Export pure **`events(props, duration, ctx)`** (or `<Export>Events`, one per scene, when a file holds several) returning `{ name, t }[]` derived from your scene's exact timing constants (`ctx` has the shot's `start`, and the same `words`, `beats` and `word("clockwise")` that `useScene()` gives, so sounds follow a line that's read again) so `/sfx` cues can bind via `{ "kind": "scene-event", "shot": "<id>", "event": "<name>" }` (never break sync when re-timing!).
 5. **Look at it** with `frame` at four moments: before anything lands, mid-move, just settled, and the last frame.
 6. **Critique it** against the checklist below and the Above-Board check in [pitfalls.md](pitfalls.md), and fix the weakest thing at least once for every hero scene.
 

@@ -52,6 +52,7 @@ import {
   INGREDIENT_KINDS,
   INGREDIENTS,
   VIBES,
+  searchCases,
   searchIngredients,
   vibeOf,
   followTakes,
@@ -455,9 +456,9 @@ server.registerTool(
   "search_ingredients",
   {
     description:
-      "The pieces designed videos are made from (transitions, type animations, typefaces, 3D devices, camera moves, backgrounds), each with what it says to a viewer, what it's for, what to avoid it for, its JSON and the sounds that go with it; and the vibes that say which pieces belong together. Before designing, call it with no arguments to see the vibes, pick the one that fits the brief, then call it with that vibe and use only its pieces. Search by what the moment needs, e.g. \"next step\" or \"into the product\".",
+      "The pieces designed videos are made from (transitions, type animations, typefaces, 3D devices, camera moves, backgrounds), each with what it says to a viewer, what it's for, what to avoid it for, its JSON and the sounds that go with it; the vibes, one per kind of film, with the choices to make and the pieces that tend to suit it; and cases, films that worked, written up with what was tried on the way. Before designing, call it with no arguments to see the vibes, pick the one that fits the brief, then call it with that vibe and read its guide and nearest case. Search by what the moment needs, e.g. \"next step\" or \"into the product\".",
     inputSchema: {
-      vibe: z.string().optional().describe("A vibe id (product-demo, social-short): its whole recipe, and only its pieces"),
+      vibe: z.string().optional().describe("A vibe id (product-demo, social-short, explainer): the choices it asks for, its cases, and the pieces that tend to suit it"),
       query: z.string().optional().describe('What the moment needs, e.g. "reveal result", "headline", "device screen"'),
       kind: z.enum(INGREDIENT_KINDS).optional(),
       limit: z.number().int().min(1).max(60).optional(),
@@ -474,6 +475,8 @@ server.registerTool(
         `# ${chosen.name} (${chosen.id})\n${chosen.feel}\nFull guide: ${chosen.guide}. Read it before building.`,
         list("Shape", chosen.shape), list("Pace", chosen.pace), list("Light", chosen.light), list("Words", chosen.words), list("Sound", chosen.sound), list("Leave out", chosen.leaveOut),
       );
+    const cases = kind ? [] : searchCases({ query, vibe });
+    if (cases.length) parts.push(list("Cases (films that worked: take the reasons, not the look)", cases.map((c) => `${c.name}: ${c.brief} Read for ${c.readFor.join("; ")}. ${c.file}`)));
     if (!vibe && !query && !kind) {
       parts.push(`Vibes (pick one, then call again with it):\n${VIBES.map((v) => `- ${v.id}: ${v.name}. ${v.feel} For ${v.useFor.join(", ")}. Not for ${v.avoidFor.join(", ")}.`).join("\n")}`);
       parts.push(`Pieces: ${INGREDIENT_KINDS.map((k) => `${k} (${INGREDIENTS.filter((x) => x.kind === k).map((x) => x.id).join(", ")})`).join("; ")}. Search with query or kind for details.`);
