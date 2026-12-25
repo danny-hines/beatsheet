@@ -96,7 +96,8 @@ export function metadataFor(props: VideoProps) {
   const fmt = props.project.formats.find((f) => f.id === props.format) ?? props.project.formats[0]!;
   const tl = resolveTimeline(props.project, fmt.id, { sceneEvents: props.sceneEvents });
   const seconds = Number.isFinite(tl.duration) && tl.duration > 0 ? tl.duration : 1;
-  return { width: fmt.width, height: fmt.height, fps: fmt.fps, durationInFrames: Math.max(1, Math.ceil(seconds * fmt.fps)) };
+  // Rounded the way shots are: rounding up left a black frame after the last shot whenever a cut ran just past a frame.
+  return { width: fmt.width, height: fmt.height, fps: fmt.fps, durationInFrames: Math.max(1, Math.round(seconds * fmt.fps)) };
 }
 
 /** Evaluates fade-in, fade-out, and piecewise dB envelope automation for a shaped SFX or bed cue at frame `fr`. */
