@@ -3,7 +3,7 @@
  * them belong together. An agent picks the vibe first and takes only pieces that fit it: a good transition in the wrong
  * film is a bad transition. Searched the way the sound library is.
  */
-import { scoreSfxMatch, sfxQueryTokens } from "./sfx.ts";
+import { everyWordThenAny, scoreSfxMatch, sfxQueryTokens } from "./sfx.ts";
 
 export const INGREDIENT_KINDS = ["transition", "type", "typeface", "device", "move", "background"] as const;
 export type IngredientKind = (typeof INGREDIENT_KINDS)[number];
@@ -302,8 +302,10 @@ export const CASES: readonly Case[] = [
 /** Cases that match, best first. */
 export function searchCases(opts: { query?: string; vibe?: string } = {}): Case[] {
   const tokens = sfxQueryTokens(opts.query), raw = opts.query?.trim().toLowerCase() ?? "";
-  return CASES.map((x, i) => ({ x, i, score: scoreSfxMatch({ id: x.id, name: x.name, category: x.vibe, tags: x.tags, useFor: x.readFor, description: x.brief }, tokens, raw) }))
-    .filter(({ x, score }) => score > 0 && (!opts.vibe || x.vibe === opts.vibe)).sort((a, b) => b.score - a.score || a.i - b.i).map(({ x }) => x);
+  return everyWordThenAny(tokens, (anyWord) =>
+    CASES.map((x, i) => ({ x, i, score: scoreSfxMatch({ id: x.id, name: x.name, category: x.vibe, tags: x.tags, useFor: x.readFor, description: x.brief }, tokens, raw, anyWord) }))
+      .filter(({ x, score }) => score > 0 && (!opts.vibe || x.vibe === opts.vibe)),
+  ).found.sort((a, b) => b.score - a.score || a.i - b.i).map(({ x }) => x);
 }
 
 const byId = new Map(INGREDIENTS.map((x) => [x.id, x]));
@@ -314,9 +316,11 @@ export const vibeOf = (id: string): Vibe | undefined => VIBES.find((v) => v.id =
 export function searchIngredients(opts: { query?: string; kind?: IngredientKind; vibe?: string; limit?: number } = {}): Ingredient[] {
   const tokens = sfxQueryTokens(opts.query), raw = opts.query?.trim().toLowerCase() ?? "";
   const vibe = opts.vibe ? vibeOf(opts.vibe) : undefined;
-  return INGREDIENTS.map((x, i) => ({ x, i, score: scoreSfxMatch({ ...x, category: x.kind, description: `${x.description} ${x.says}` }, tokens, raw) }))
-    .filter(({ x, score }) => score > 0 && (!opts.kind || x.kind === opts.kind) && (!vibe || vibe.pieces.includes(x.id)))
-    .sort((a, b) => b.score - a.score || a.i - b.i)
+  return everyWordThenAny(tokens, (anyWord) =>
+    INGREDIENTS.map((x, i) => ({ x, i, score: scoreSfxMatch({ ...x, category: x.kind, description: `${x.description} ${x.says}` }, tokens, raw, anyWord) }))
+      .filter(({ x, score }) => score > 0 && (!opts.kind || x.kind === opts.kind) && (!vibe || vibe.pieces.includes(x.id))),
+  )
+    .found.sort((a, b) => b.score - a.score || a.i - b.i)
     .slice(0, opts.limit ?? 40)
     .map(({ x }) => x);
 }

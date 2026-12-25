@@ -602,7 +602,7 @@ server.registerTool(
       const peak = h.markers ? `, peak=${h.markers.peak.toFixed(3)}s` : "";
       return `- [project] ${h.id} (${dur}${peak}): ${h.name}${h.description ? ` — ${h.description}` : ""}`;
     });
-    return text(`${header[0]}\nShowing ${r.hits.length} match${r.hits.length === 1 ? "" : "es"}:\n${rows.join("\n")}`);
+    return text(`${header[0]}\n${r.closest ? `Nothing matches every word. The ${r.hits.length} closest:` : `Showing ${r.hits.length} match${r.hits.length === 1 ? "" : "es"}:`}\n${rows.join("\n")}`);
   },
 );
 

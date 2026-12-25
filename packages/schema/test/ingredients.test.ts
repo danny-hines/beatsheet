@@ -35,6 +35,7 @@ describe("ingredients", () => {
     expect(searchCases({ query: "exploded view" })[0]!.id).toBe("muse-cam-short");
     expect(searchCases({ query: "opening credits" })[0]!.id).toBe("depth-chart");
     expect(searchCases({ query: "crisp 3d" })[0]!.id).toBe("depth-chart");
+    expect(searchCases({ query: "slow dark credits for a submarine documentary" })[0]!.id).toBe("depth-chart");
     expect(searchCases({ query: "water ripple" })[0]!.id).toBe("depth-chart");
     expect(searchCases({ query: "stops too abruptly" })[0]!.id).toBe("depth-chart");
     expect(searchCases({ query: "kinetic type" })[0]!.id).toBe("one-long-sentence");

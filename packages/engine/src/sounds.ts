@@ -12,6 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import {
   resolveBuiltinSfxId,
+  everyWordThenAny,
   scoreSfxMatch,
   searchBuiltinSfx,
   SFX_CATALOG,
@@ -120,6 +121,8 @@ export type UnifiedSfxSearchResult = {
   localCategories: string[];
   counts: { builtin: number; local: number; project: number };
   folders: SoundFolderStatus[];
+  /** No sound matched every word, so these match some of them. */
+  closest?: boolean;
 };
 
 type CachedProbe = { size: number; mtimeMs: number; duration?: number };
@@ -459,77 +462,84 @@ export async function searchSfx(opts: UnifiedSfxSearchOpts = {}): Promise<Unifie
     }
   }
 
-  const scored: { hit: UnifiedSfxHit; score: number; localEntry?: LocalSfxEntry }[] = [];
-
-  if (source === "all" || source === "builtin") {
-    const builtinHits = searchBuiltinSfx({
-      query: opts.query,
-      category: opts.category,
-      loopable: opts.loopable,
-      minSeconds: opts.minSeconds,
-      maxSeconds: opts.maxSeconds,
-      limit: limit * 2,
-    });
-    for (const [idx, e] of builtinHits.entries()) {
-      const base = tokens.length ? scoreSfxMatch(e, tokens, raw) || 100 : 10;
-      scored.push({ hit: builtinToHit(e), score: base + (builtinHits.length - idx) * 0.01 });
+  const aliasTarget = raw ? resolveBuiltinSfxId(raw) : undefined;
+  type Scored = { hit: UnifiedSfxHit; score: number; localEntry?: LocalSfxEntry };
+  const { found: scored, closest } = everyWordThenAny(tokens, (anyWord) => {
+    const scored: Scored[] = [];
+    if (source === "all" || source === "builtin") {
+      const builtinHits = searchBuiltinSfx({
+        query: opts.query,
+        category: opts.category,
+        loopable: opts.loopable,
+        minSeconds: opts.minSeconds,
+        maxSeconds: opts.maxSeconds,
+        limit: limit * 2,
+        anyWord,
+      }).filter((e) => anyWord || scoreSfxMatch(e, tokens, raw) > 0 || aliasTarget === e.id);
+      for (const [idx, e] of builtinHits.entries()) {
+        const base = tokens.length ? scoreSfxMatch(e, tokens, raw, anyWord) || 100 : 10;
+        scored.push({ hit: builtinToHit(e), score: base + (builtinHits.length - idx) * 0.01 });
+      }
     }
-  }
 
-  if (source === "all" || source === "local") {
-    for (const e of localAll) {
-      if (opts.loopable) {
-        const isLoop = e.tags.some((t) => t === "loop" || t === "ambience" || t === "ambient" || t === "bed" || t === "room");
-        if (!isLoop) continue;
+    if (source === "all" || source === "local") {
+      for (const e of localAll) {
+        if (opts.loopable) {
+          const isLoop = e.tags.some((t) => t === "loop" || t === "ambience" || t === "ambient" || t === "bed" || t === "room");
+          if (!isLoop) continue;
+        }
+        if (catFilter && e.category.toLowerCase() !== catFilter && !e.category.toLowerCase().includes(catFilter) && !e.folderLabel.toLowerCase().includes(catFilter)) {
+          continue;
+        }
+        if (e.duration !== undefined) {
+          if (opts.minSeconds !== undefined && e.duration < opts.minSeconds) continue;
+          if (opts.maxSeconds !== undefined && e.duration > opts.maxSeconds) continue;
+        }
+        const sc = scoreSfxMatch(
+          { id: e.relPath, name: e.name, category: e.category, tags: e.tags, folderPath: `${e.folderLabel}/${e.relPath}` },
+          tokens,
+          raw,
+          anyWord,
+        );
+        if (sc <= 0) continue;
+        // Slightly prefer local matches when a user explicitly has local SFX matching the query.
+        scored.push({ hit: localToHit(e), score: tokens.length ? sc + 2 : 5, localEntry: e });
       }
-      if (catFilter && e.category.toLowerCase() !== catFilter && !e.category.toLowerCase().includes(catFilter) && !e.folderLabel.toLowerCase().includes(catFilter)) {
-        continue;
-      }
-      if (e.duration !== undefined) {
-        if (opts.minSeconds !== undefined && e.duration < opts.minSeconds) continue;
-        if (opts.maxSeconds !== undefined && e.duration > opts.maxSeconds) continue;
-      }
-      const sc = scoreSfxMatch(
-        { id: e.relPath, name: e.name, category: e.category, tags: e.tags, folderPath: `${e.folderLabel}/${e.relPath}` },
-        tokens,
-        raw,
-      );
-      if (sc <= 0) continue;
-      // Slightly prefer local matches when a user explicitly has local SFX matching the query.
-      scored.push({ hit: localToHit(e), score: tokens.length ? sc + 2 : 5, localEntry: e });
     }
-  }
 
-  if ((source === "all" || source === "project") && projectSfx.length) {
-    for (const a of projectSfx) {
-      if (opts.loopable) continue;
-      if (catFilter && catFilter !== "project") continue;
-      if (a.duration !== undefined) {
-        if (opts.minSeconds !== undefined && a.duration < opts.minSeconds) continue;
-        if (opts.maxSeconds !== undefined && a.duration > opts.maxSeconds) continue;
+    if ((source === "all" || source === "project") && projectSfx.length) {
+      for (const a of projectSfx) {
+        if (opts.loopable) continue;
+        if (catFilter && catFilter !== "project") continue;
+        if (a.duration !== undefined) {
+          if (opts.minSeconds !== undefined && a.duration < opts.minSeconds) continue;
+          if (opts.maxSeconds !== undefined && a.duration > opts.maxSeconds) continue;
+        }
+        const desc = a.provenance?.prompt;
+        const sc = scoreSfxMatch(
+          { id: a.id, name: a.label ?? a.id, category: "project", tags: a.tags ?? [], description: desc },
+          tokens,
+          raw,
+          anyWord,
+        );
+        if (sc <= 0) continue;
+        scored.push({
+          hit: {
+            source: "project",
+            id: a.id,
+            name: a.label ?? a.id,
+            category: "project",
+            description: desc,
+            tags: a.tags ?? ["sfx"],
+            duration: a.duration,
+            markers: a.audioMarkers,
+          },
+          score: tokens.length ? sc + 4 : 8,
+        });
       }
-      const desc = a.provenance?.prompt;
-      const sc = scoreSfxMatch(
-        { id: a.id, name: a.label ?? a.id, category: "project", tags: a.tags ?? [], description: desc },
-        tokens,
-        raw,
-      );
-      if (sc <= 0) continue;
-      scored.push({
-        hit: {
-          source: "project",
-          id: a.id,
-          name: a.label ?? a.id,
-          category: "project",
-          description: desc,
-          tags: a.tags ?? ["sfx"],
-          duration: a.duration,
-          markers: a.audioMarkers,
-        },
-        score: tokens.length ? sc + 4 : 8,
-      });
     }
-  }
+    return scored;
+  });
 
   scored.sort((a, b) => b.score - a.score || a.hit.name.localeCompare(b.hit.name));
   const picked = scored.slice(0, limit);
@@ -562,6 +572,7 @@ export async function searchSfx(opts: UnifiedSfxSearchOpts = {}): Promise<Unifie
       project: projectSfx.length,
     },
     folders,
+    ...(closest && { closest }),
   };
 }
 

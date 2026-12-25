@@ -47,6 +47,16 @@ describe("built-in SFX catalog and sync alignment", () => {
     expect(shortClicks.every((c) => c.category === "interface" && c.duration <= 0.05)).toBe(true);
   });
 
+  it("falls back to the closest sounds when none matches every word", () => {
+    expect(searchBuiltinSfx({ query: "drawer close open wood", limit: 3 }).map((s) => s.id)).toContain("mechanical-slider-heavy");
+    expect(searchBuiltinSfx({ query: "room tone quiet evening ambience", limit: 1 })[0]?.id).toBe("bed-room-tone");
+    // A query that does match keeps to the sounds that have every word.
+    expect(searchBuiltinSfx({ query: "whoosh fast hard" }).every((s) => /fast/.test(s.id))).toBe(true);
+    // One unknown word is still nothing, and filler words alone don't count as a match.
+    expect(searchBuiltinSfx({ query: "xylophonist" })).toEqual([]);
+    expect(searchBuiltinSfx({ query: "xylophonist with the" })).toEqual([]);
+  });
+
   it("resolves align:'sync' using hand-authored syncAt independently of acoustic peak", () => {
     const p: Project = {
       id: "sfx-sync-test",
