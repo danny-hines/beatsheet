@@ -297,6 +297,13 @@ export const CASES: readonly Case[] = [
     tags: ["kinetic type", "typography", "lettering", "words", "sentence", "letters", "font", "stretch", "square", "loop", "one shot", "dot", "typing", "techno", "groove", "motion blur"],
     file: ".agents/skills/motion/cases/one-long-sentence.md",
   },
+  {
+    id: "continue", name: "Continue?", vibe: "product-demo",
+    brief: "An arcade cabinet its maker designed for a discontinued smart display, for people who have never heard of either. Blender, no narration, 16:9, 44 seconds.",
+    readFor: ["a subject most viewers won't recognise", "a story that starts with something ending", "an assembly that has to be believed, one part at a time", "a page of text the viewer needs one word of", "a screen in a close-up that looks like a screenshot", "a song with no build, for a film that needs one", "a long render that has to be checked"],
+    tags: ["product", "maker", "physical", "object", "hardware", "3d print", "cad", "blender", "cycles", "build", "assembly", "countdown", "arcade", "game", "retro", "article", "monitor", "drawer", "dark", "story", "unfamiliar", "discontinued", "piano", "techno"],
+    file: ".agents/skills/motion/cases/continue.md",
+  },
 ];
 
 /** Cases that match, best first. */

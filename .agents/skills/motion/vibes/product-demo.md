@@ -2,7 +2,7 @@
 
 Somebody who'd never heard of it understands what it does, and it felt good to watch. For software launches, app demos, feature announcements and website hero videos. This file has the little that seems to hold for all of them, the choices to make, how to handle beatsheet's pieces, and [cases](../cases/README.md): films that worked, and what they went through on the way.
 
-**How much to trust it:** one demo has been judged so far. Leave any of this when the product gives you a reason.
+**How much to trust it:** one software demo and one film about a physical object have been judged so far. Leave any of this when the product gives you a reason.
 
 ## What any product demo has to do
 
@@ -31,6 +31,7 @@ Write what you chose and why in `DESIGN.md`, and the shots in `BEATS.md`. `searc
 ## Cases
 
 - [beatsheet's own demo](../cases/beatsheet-demo.md): twenty seconds, no narration. A film put together from ready-made pieces lost to one that was a single camera move along the product's timeline, and it took four soundtracks to find the right one. Read it for finding what connects the shots, and for choosing music.
+- [Continue?](../cases/continue.md): 44 seconds about an arcade cabinet built round a discontinued smart display, rendered in Blender. A countdown runs through it, and one part goes on at a time. Read it for a subject most viewers won't recognise, for an assembly people can believe, for text on a screen shot close up, and for making a song with no build have one.
 
 ## Handling the pieces
 

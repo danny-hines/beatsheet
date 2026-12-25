@@ -9,6 +9,7 @@ Distilled craft rules for crisp, agency-grade SaaS, product, and brand motion de
   2. **Rapid expansion** filling the viewport while shifting to the incoming background color;
   3. **93% → 100% gentle ease-in** settling the incoming composition inside the expanded canvas.
 - **Monotonic Non-Reversing Camera Curves:** Never let a camera keyframe spline overshoot or rock backwards between stops. Keep camera drift, pan, zoom, and rotation **monotonic** between beats — if a camera eases in, let it glide continuously rather than stopping dead or bouncing back.
+- **Cut to a Clearly Different Angle, or Don't Cut:** Two nearly equal views of the same thing side by side read as a glitch. Put the last frame of each shot beside the first of the next. If they're close, make it one move, or change the angle and the size.
 - **No People Built from Primitives:** Capsule limbs and a ball for a head look goofy beside a well-made object. Show the object without anyone, or use real footage, a generated clip or a properly modelled figure. A primitive figure is fine as a grey blockout that nobody sees in the finished film.
 - **"Fast, Then Slow for Longer":** Hero arrivals should cover ~80% of their distance in the first ~25–35% of the move (`ease.expo` / `ease.out`), then **drift softly for the remaining 65–75%** so the eye can read the frame without feeling frozen.
 - **Zero End-Card Drift & True Visible-Bbox Centering:**
@@ -55,6 +56,7 @@ Distilled craft rules for crisp, agency-grade SaaS, product, and brand motion de
 | **Canvas shadows shrinking or blowing out at different resolutions** | Scale `shadowBlur`, `shadowOffsetY`, and stroke widths strictly by `u` (`width/height` short-side unit), never raw pixels. |
 | **Thin 1–2px grid/hairline shimmer under H.264 compression** | Keep animated background grid lines and thin vector rules `≥ 2.5–3.5u` with lower opacity (`0.08–0.16`) rather than 1px full-opacity lines. |
 | **Posterised stop-motion / 8-fps or 12-fps look jittering at 30fps** | Use a **24 fps** format (divides evenly by 12, 8, and 6) whenever doing posterised boil/illustration motion, and pass `quant` on `scene-event` anchors to snap SFX onto the exact quantized frame. |
+| **A long Blender render going wrong partway** (a colour turned black for the last 15 frames of one film) | Keep the approved rough's frames and compare every final frame with them at a small size. Picking out a few to look at misses it. Render bad frames again in a fresh process. |
 | **Abrupt linear opacity cuts on glows or beds** | Use smoothstep or half-sine fades (`0.5 - 0.5 * Math.cos(Math.PI * k)`) instead of linear `0 → 1` ramps. |
 | **Blurry zoomed-in UI icons / cursors** | Render zoomed UI callouts, cursors, and badges as crisp inline SVG vectors over the screenshot rather than scaling a raster crop past 1.5×. |
 | **Text fighting captions** | Set `captions: false` on any scene whose on-screen kinetic type already speaks the line, and keep vertical frames' bottom 20% clear. |
