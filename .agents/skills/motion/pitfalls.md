@@ -47,7 +47,7 @@ Distilled craft rules for crisp, agency-grade SaaS, product, and brand motion de
   - Avoid cliché cash-register dings or long mechanical typing loops on sleek SaaS videos.
   - **Vary `pitch` (`0.94–1.18`) and `gain`** across repeated UI clicks/staggered cards (e.g. subtle ascending `0.95 → 1.02 → 1.10` ratchet) so lists feel musical instead of robotic.
   - Layer a quiet looping ambient bed (`type: "bed"`, `sound: "bed-room-tone"` or `"bed-pad-warm"` — legacy aliases `"air-bed"`/`"pad-warm"` also work — `gain: 0.12–0.25`, with `fadeIn`/`fadeOut` and anchor-bound `env` dips) underneath sparse motion sections so silence never feels like an audio drop. Call `search_sfx` to find the exact CC0 studio sound or local library match before calling `generate_sfx`.
-  - Sit music **8–10 dB below** narration/SFX; pass `fromCut: true` to `generate_music` so beat/section turns match your cut's actual shot cadence.
+  - Sit music **8–10 dB below** narration/SFX; pass `fromCut: true` to `generate_music` so beat/section turns match your cut's actual shot cadence. If the picture is already timed to a beat, ask for that tempo: a song at another one has to be rebuilt or made again.
 
 ## 4. Technical Rendering Pitfalls Checklist
 
@@ -56,7 +56,7 @@ Distilled craft rules for crisp, agency-grade SaaS, product, and brand motion de
 | **Canvas shadows shrinking or blowing out at different resolutions** | Scale `shadowBlur`, `shadowOffsetY`, and stroke widths strictly by `u` (`width/height` short-side unit), never raw pixels. |
 | **Thin 1–2px grid/hairline shimmer under H.264 compression** | Keep animated background grid lines and thin vector rules `≥ 2.5–3.5u` with lower opacity (`0.08–0.16`) rather than 1px full-opacity lines. |
 | **Posterised stop-motion / 8-fps or 12-fps look jittering at 30fps** | Use a **24 fps** format (divides evenly by 12, 8, and 6) whenever doing posterised boil/illustration motion, and pass `quant` on `scene-event` anchors to snap SFX onto the exact quantized frame. |
-| **A long Blender render going wrong partway** (a colour turned black for the last 15 frames of one film) | Keep the approved rough's frames and compare every final frame with them at a small size. Picking out a few to look at misses it. Render bad frames again in a fresh process. |
+| **A long Blender render going wrong partway** (a colour turned black for the last 15 frames of one film, and one window lost its picture in a test of another) | Keep the approved rough's frames and compare every final frame with them at a small size. Picking out a few to look at misses it. Render bad frames again in a fresh process. |
 | **Abrupt linear opacity cuts on glows or beds** | Use smoothstep or half-sine fades (`0.5 - 0.5 * Math.cos(Math.PI * k)`) instead of linear `0 → 1` ramps. |
 | **Blurry zoomed-in UI icons / cursors** | Render zoomed UI callouts, cursors, and badges as crisp inline SVG vectors over the screenshot rather than scaling a raster crop past 1.5×. |
 | **Text fighting captions** | Set `captions: false` on any scene whose on-screen kinetic type already speaks the line, and keep vertical frames' bottom 20% clear. |

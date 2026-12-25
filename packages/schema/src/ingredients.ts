@@ -304,6 +304,13 @@ export const CASES: readonly Case[] = [
     tags: ["product", "maker", "physical", "object", "hardware", "3d print", "cad", "blender", "cycles", "build", "assembly", "countdown", "arcade", "game", "retro", "article", "monitor", "drawer", "dark", "story", "unfamiliar", "discontinued", "piano", "techno"],
     file: ".agents/skills/motion/cases/continue.md",
   },
+  {
+    id: "one-in-a-hundred", name: "One in a Hundred", vibe: "explainer",
+    brief: "Who else is awake at 3 a.m., from a national time use survey, told with an apartment block of a hundred windows. No narration, 9:16, 34 seconds, loops.",
+    readFor: ["a percentage nobody would remember", "a chart that feels like a slide", "statistics about people, with no people in them", "a figure that needs a footnote to be true", "a still that looks frozen because the film spends time on it", "a loop that goes through somebody moving", "music for a film whose timing is already fixed"],
+    tags: ["data", "data story", "statistics", "survey", "chart", "graph", "numbers", "percent", "percentages", "infographic", "count", "people", "windows", "building", "city", "night", "day", "clock", "time", "blender", "cycles", "one shot", "vertical", "loop", "generated clip", "techno"],
+    file: ".agents/skills/motion/cases/one-in-a-hundred.md",
+  },
 ];
 
 /** Cases that match, best first. */

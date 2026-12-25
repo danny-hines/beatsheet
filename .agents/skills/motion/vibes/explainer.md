@@ -2,7 +2,7 @@
 
 At the end, somebody can say why. That's the whole job, and there are many ways to do it. This file has the little that seems to hold for all of them, the choices to make, and [cases](../cases/README.md): films that worked, and what they went through on the way.
 
-**How much to trust it:** one explainer has been judged so far. What follows is a place to start from, so leave it whenever the subject gives you a reason.
+**How much to trust it:** two explainers have been judged so far, one narrated and one silent apart from music and sounds. What follows is a place to start from, so leave it whenever the subject gives you a reason.
 
 ## What any explainer has to do
 
@@ -31,6 +31,7 @@ Write what you chose and why in `DESIGN.md`. `search_ingredients` with `vibe: "e
 ## Cases
 
 - [The Backwards Wheel](../cases/backwards-wheel.md): why wheels seem to turn backwards on film. A slideshow of diagrams became one camera move round a single wheel, between a real road and a plain studio. Read it for turning time into space, for handing over from a generated clip to a 3D model, and for what three earlier versions got wrong.
+- [One in a Hundred](../cases/one-in-a-hundred.md): who else is awake at 3 a.m., from a national survey. An apartment block with one person per window is the chart, in one looping shot with no narration. Read it for turning percentages into something a viewer can count, and for giving statistics people.
 
 ## Check it
 
