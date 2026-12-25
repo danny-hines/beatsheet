@@ -311,6 +311,13 @@ export const CASES: readonly Case[] = [
     tags: ["data", "data story", "statistics", "survey", "chart", "graph", "numbers", "percent", "percentages", "infographic", "count", "people", "windows", "building", "city", "night", "day", "clock", "time", "blender", "cycles", "one shot", "vertical", "loop", "generated clip", "techno"],
     file: ".agents/skills/motion/cases/one-in-a-hundred.md",
   },
+  {
+    id: "slow-train", name: "Slow Train", vibe: "title-sequence",
+    brief: "A real railway crossed from the sea to the high Andes over a relief map, in one day's light. No narration, 16:9, 35 seconds, one shot.",
+    readFor: ["a route or journey that has to be shown on a map", "a number that climbs and means nothing by itself", "a model that looks like basic shapes", "something big that has to follow a winding path", "one long camera move that has to stay interesting", "a sound from the subject that could carry the rhythm", "a proud claim with one source"],
+    tags: ["map", "route", "journey", "travel", "trip", "place", "geography", "terrain", "relief", "mountains", "height", "altitude", "landscape", "train", "railway", "vehicle", "path", "day", "night", "sun", "sunset", "3d", "model", "primitives", "detail", "camera", "one shot", "counter", "shader", "techno"],
+    file: ".agents/skills/motion/cases/slow-train.md",
+  },
 ];
 
 /** Cases that match, best first. */

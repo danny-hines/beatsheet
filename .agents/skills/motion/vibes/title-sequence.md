@@ -31,6 +31,7 @@ Write what you chose and why in `DESIGN.md`. `search_ingredients` with `vibe: "t
 ## Cases
 
 - [Depth Chart](../cases/depth-chart.md): a slow thriller about a survey ship. Sonar pings raise the credits out of the seabed as land on a chart. Read it for names made from the film's own world, for holding attention while slow and dark, for timing to music that has no beat, and for letting a big movement come to rest.
+- [Slow Train](../cases/slow-train.md): a real railway climbing from the sea into the Andes, crossed in one shot over a relief map. It isn't a title sequence. It's here because it's the nearest: a slow picture with a few words in it. Read it for showing a route on a map, for a number people can feel, and for a model that has to stand up to a full screen.
 
 ## Check it
 

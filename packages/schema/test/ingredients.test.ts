@@ -43,6 +43,8 @@ describe("ingredients", () => {
     expect(searchCases({ query: "physical product nobody recognises" })[0]!.id).toBe("continue");
     expect(searchCases({ query: "statistics" })[0]!.id).toBe("one-in-a-hundred");
     expect(searchCases({ query: "survey chart with percentages" })[0]!.id).toBe("one-in-a-hundred");
+    expect(searchCases({ query: "travel route on a map" })[0]!.id).toBe("slow-train");
+    expect(searchCases({ query: "model looks like basic shapes" })[0]!.id).toBe("slow-train");
     expect(searchCases({ vibe: "product-demo", query: "slideshow" })).toEqual([]);
   });
   it("finds a piece by what the moment needs, and keeps a vibe to its own", () => {
